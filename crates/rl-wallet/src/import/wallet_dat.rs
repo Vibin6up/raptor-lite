@@ -26,21 +26,23 @@
 //! - a `minversion` above `FEATURE_LATEST` (120200) — Core checks this
 //!   before its record loop (LoadWallet, walletdb.cpp:626-631) and returns
 //!   `TOO_NEW`; checked first here as well;
-//! - both plain `key` and `ckey` records ([`ImportError::MixedKeyCkey`] —
-//!   checked before the encrypted case so the more specific diagnosis
-//!   wins);
+//! - plain `key` records beside crypted ones, `ckey` or `chdchain`
+//!   ([`ImportError::MixedKeyCkey`] — checked before the encrypted case so
+//!   the more specific diagnosis wins);
 //! - any `wkey` record ([`ImportError::Wkey`]; Core actually warns and
 //!   continues — this importer refuses, per the card);
-//! - an encrypted file with NO `mkey` record but crypted material
-//!   (a `ckey` or `chdchain`) — Core's CheckCrypto cannot unlock an
-//!   empty master-key map (crypter.cpp:237-300), so the only honest
-//!   answer is [`ImportError::WrongPassword`];
+//! - an encrypted file (it holds a `ckey` or a `chdchain`; an `mkey` alone
+//!   encrypts nothing, as in Core) with NO `mkey` record — Core's
+//!   CheckCrypto cannot unlock an empty master-key map
+//!   (crypter.cpp:237-300), so the only honest answer is
+//!   [`ImportError::WrongPassword`];
 //! - an `mkey` record with an unsupported derivation method
 //!   ([`ImportError::UnsupportedMethod`]; method 0 only), a duplicate
 //!   `nID` ([`ImportError::DuplicateMkey`], walletdb.cpp:406-409) or an
 //!   unusable iteration count ([`ImportError::BadKdfIterations`]: 0, or
-//!   above 100,000,000 — a crafted file must not hang the app); refused
-//!   before any SHA runs;
+//!   above 100,000,000 for all of them together — a crafted file must not
+//!   hang the app); refused before any SHA runs, like more than 16 `mkey`
+//!   records;
 //! - a password that opens no master key ([`ImportError::WrongPassword`]
 //!   — one error for a wrong password, bad padding and a key that does
 //!   not match its public key, the way Core's Unlock just fails);
@@ -55,10 +57,12 @@
 //!   file, never a partial import);
 //! - a damaged `hdchain`/`chdchain` ([`ImportError::HdCorrupt`]: wrong
 //!   version, seed that does not match its stored id, truncated value, or
-//!   a crypted field that will not decrypt) — Core calls `hdchain` a key
-//!   type (IsKeyType, walletdb.cpp:614-618) and aborts;
-//! - a needed record with a broken shape (`minversion` not 4 bytes,
-//!   `cscript` whose script does not sit under its stored hash, a
+//!   a crypted field that will not decrypt, a counter past
+//!   `MAX_DERIVATION_INDEX` as in a dump, an account above 255) — Core
+//!   calls `hdchain` a key type (IsKeyType, walletdb.cpp:614-618) and
+//!   aborts;
+//! - a file without any private key ([`ImportError::NoPrivateKeys`]);
+//! - a needed record with a broken shape (`minversion` not 4 bytes, a
 //!   `defaultkey` whose public key will not parse, a `flags` record that is
 //!   not 8 bytes, an `mkey` whose value is truncated) —
 //!   [`ImportError::MalformedRecord`]. Core treats
@@ -71,9 +75,10 @@
 //! has no metadata (time 1 = unknown), a broken `hdpubkey` is left out (the
 //! words still regenerate its key), a broken `watchmeta` means the script
 //! has no time. A readable `hdpubkey` whose key the stored seed does not
-//! give, or one without any `hdchain`, is refused
-//! ([`ImportError::HdCorrupt`]): Core throws for it too (CWallet::GetKey,
-//! wallet.cpp:459-480), and its private key is nowhere in the file.
+//! give under any coin type Core has used ([`COIN_TYPES`]), or one without
+//! any `hdchain`, is refused ([`ImportError::HdCorrupt`]): its private key
+//! is nowhere in the file. (Core itself throws without a chain, and signs
+//! with a wrong key for a mismatch; CWallet::GetKey, wallet.cpp:452-477.)
 //!
 //! ## Keys
 //!
@@ -97,10 +102,8 @@
 //! record's password-derived key decrypts its crypted blob to the STORED
 //! master (wallet.cpp:754), and that master must open the first `ckey`
 //! with a matching public key; the first record that does counts, none
-//! does → [`ImportError::WrongPassword`]. A file with `mkey` records but
-//! no `ckey` (Core can leave one behind once all keys are imported)
-//! selects the first master whose blob decrypts — Core's CheckKey round
-//! trip (crypter.cpp:110-128) then has nothing to check.
+//! does → [`ImportError::WrongPassword`]. Without a `ckey` the master must
+//! open the `chdchain` instead (DecryptHDChain, crypter.cpp:260-272).
 //!
 //! The result is the same [`DumpKey`] a dump file gives — WIF, time from
 //! `keymeta` (1 when absent, as Core's `nTimeFirstKey` "unknown"), address
@@ -170,7 +173,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bitcoin::bip32::{ChildNumber, Xpriv};
 use zeroize::Zeroizing;
 
-use crate::keys::{Keychain, Mnemonic};
+use crate::keys::{Keychain, MAX_DERIVATION_INDEX, Mnemonic};
 use rl_primitives::address::{Address, wif_encode};
 use rl_primitives::hash::{Hash160, Hash256, hash160, sha256d};
 use rl_primitives::network::Params;
@@ -188,6 +191,17 @@ use super::wallet_crypt::{MAX_KDF_ROUNDS, decrypt_cbc, derive_master_key};
 /// FEATURE_HD` (wallet.h:136). A `minversion` above it makes Core return
 /// `TOO_NEW` before touching any record.
 const FEATURE_LATEST: i32 = 120_200;
+
+/// At most 16 `mkey` records (Core writes one).
+const MAX_MKEYS: usize = 16;
+/// The BIP44 coin types Core's chains have used: 200 (mainnet), 10226
+/// (mainnet in the 1.3.15.99 build of 2021), 10227 (testnet, and some devnet
+/// builds), 1 (testnet before 2021, devnet, regtest), 5 (Dash, whose code it
+/// comes from). Core's `-extcoinindex` can set any. A key of another type is
+/// the same wallet's all the same: Core only needs the option again.
+const COIN_TYPES: [u32; 5] = [200, 10_226, 10_227, 1, 5];
+/// The highest HD account read (Core uses account 0 only).
+const MAX_ACCOUNT: u32 = 255;
 
 /// Serialized size of a compressed `CPrivKey` DER (key.h `COMPRESSED_SIZE`).
 const PRIV_COMPRESSED: usize = 214;
@@ -229,7 +243,6 @@ const KNOWN_TYPES: &[&str] = &[
 
 /// One classified record: its type string, the key bytes after the type
 /// string, and the value.
-#[derive(Debug)]
 struct Rec<'a> {
     /// `true` when the type is not on Core's list (counted, skipped).
     unknown: bool,
@@ -256,7 +269,6 @@ struct NameRec {
 }
 
 /// The parsed `hdchain` value (a plain wallet's unencrypted form).
-#[derive(Debug)]
 struct HdChain {
     /// The stored seed (16..=64 bytes).
     seed: Zeroizing<Vec<u8>>,
@@ -293,6 +305,19 @@ pub(crate) enum HdFallback {
     NoMatchingKey,
 }
 
+/// The records whose value nothing here reads: the transactions (nearly all
+/// of a big file) and the pre-generated key list. They are left out while the
+/// file is walked, so a 2 GB wallet costs what its keys cost.
+fn unneeded(key: &[u8]) -> bool {
+    matches!(
+        split_type(key),
+        Some((
+            "tx" | "pool" | "destdata" | "g_object" | "acentry" | "aentry",
+            _
+        ))
+    )
+}
+
 /// Read a whole `wallet.dat` and classify its records into the same
 /// [`DumpFile`] a dump file gives. Pure: no file access happens here.
 ///
@@ -308,7 +333,7 @@ pub fn parse_wallet_dat(
     password: &str,
     on_progress: impl FnMut(u32) -> bool,
 ) -> Result<DumpFile, ImportError> {
-    let file = read_main(bytes)?;
+    let file = read_main(bytes, unneeded)?;
     Ok(parse_records(&file.records, params, password, on_progress)?.0)
 }
 
@@ -319,19 +344,25 @@ pub fn parse_wallet_dat(
 /// empty password as just another wrong one.)
 ///
 /// Same test the importer applies (the `encrypted` classification in
-/// `parse_records`): a well-formed `mkey`, `ckey` or `chdchain` record.
+/// `parse_records`): a well-formed `ckey` or `chdchain` record. An `mkey`
+/// alone encrypts nothing (Core's IsCrypted isn't set by one).
 /// The bdb structure is read (bounds-checked, no KDF) — a file that is
 /// not a Berkeley DB 4.8 environment fails here with the same typed
 /// error the import would fail with, so the arm never reads twice.
 pub fn wallet_dat_is_encrypted(bytes: &[u8]) -> Result<bool, ImportError> {
-    let file = read_main(bytes)?;
+    let file = read_main(bytes, unneeded)?;
     Ok(file.records.iter().any(|(k, _)| {
         matches!(
             split_type(k),
-            Some((t, _)) if t == "mkey" || t == "ckey" || t == "chdchain"
+            Some((t, _)) if t == "ckey" || t == "chdchain"
         )
     }))
 }
+
+/// The warning for a file that Core had not closed (see
+/// [`BdbFile::flushed`](super::bdb::BdbFile)): what Core wrote last can sit
+/// in its log only.
+pub const COPIED_WHILE_OPEN: &str = "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure.";
 
 /// The full `wallet.dat` import (plain AND encrypted wallets): parse, then
 /// run the shared ingest half of every importer. The birthday's time set
@@ -344,12 +375,18 @@ pub fn import_wallet_dat(
     password: &str,
     on_progress: impl FnMut(u32) -> bool,
 ) -> Result<ImportResult, ImportError> {
-    let file = read_main(bytes)?;
+    let file = read_main(bytes, unneeded)?;
     let (dump, fallback) = parse_records(&file.records, params, password, on_progress)?;
+    if dump.keys.is_empty() && dump.hd.is_none() {
+        return Err(ImportError::NoPrivateKeys);
+    }
     // One unknown time (1) means the whole history, whatever the others
     // say: an imported private key carries exactly that in Core.
     let times: Vec<i64> = dump.keys.iter().map(|k| k.time).collect();
     let mut result = super::dumpwallet::import_file(&dump, params, &times)?;
+    if !file.flushed {
+        result.warnings.push(COPIED_WHILE_OPEN.to_string());
+    }
     if let Some(reason) = fallback {
         let line = match reason {
             HdFallback::NoMnemonic => {
@@ -431,10 +468,12 @@ pub(crate) fn parse_records(
     if has("wkey") {
         return Err(ImportError::Wkey);
     }
-    if has("ckey") && has("key") {
+    // P6-X147: an `mkey` alone encrypts nothing (Core's IsCrypted isn't set
+    // by one): such a file's keys are plain `key` records.
+    let encrypted = has("ckey") || has("chdchain");
+    if encrypted && has("key") {
         return Err(ImportError::MixedKeyCkey);
     }
-    let encrypted = has("mkey") || has("ckey") || has("chdchain");
     if let Some(r) = recs.iter().find(|r| r.ty == "minversion" && !r.unknown) {
         let v = i32le(r.value).ok_or(ImportError::MalformedRecord {
             rtype: "minversion",
@@ -542,9 +581,19 @@ pub(crate) fn parse_records(
         None
     } else {
         let mut mkeys: Vec<MasterKeyRecord> = Vec::new();
+        // All records together stay under the cap for one: a wrong password
+        // tries every one of them.
+        let mut rounds: u32 = 0;
         for r in &recs {
             if r.ty == "mkey" && !r.unknown {
                 let mk = parse_mkey_record(r)?;
+                if mkeys.len() == MAX_MKEYS {
+                    return Err(ImportError::MalformedRecord { rtype: "mkey" });
+                }
+                rounds = rounds.saturating_add(mk.iterations);
+                if rounds > MAX_KDF_ROUNDS {
+                    return Err(ImportError::BadKdfIterations { iterations: rounds });
+                }
                 // Core aborts on a duplicate nID (walletdb.cpp:406-409).
                 if mkeys.iter().any(|m| m.id == mk.id) {
                     return Err(ImportError::DuplicateMkey { id: mk.id });
@@ -561,6 +610,7 @@ pub(crate) fn parse_records(
             return Err(ImportError::WrongPassword);
         }
         let first_ckey = recs.iter().find(|r| r.ty == "ckey" && !r.unknown);
+        let chdchain = recs.iter().find(|r| r.ty == "chdchain" && !r.unknown);
         let mut chosen: Option<Zeroizing<[u8; 32]>> = None;
         for mk in &mkeys {
             let (key, iv) = derive_master_key(
@@ -588,10 +638,14 @@ pub(crate) fn parse_records(
             // And THAT master — not the KDF key — must open the stored
             // crypted keys (wallet.cpp:756-757 passes the decrypted
             // _vMasterKey into CheckCrypto → DecryptKey): the FIRST ckey
-            // decides (card point 3; crypter.cpp:170-183).
-            if let Some(ck) = first_ckey
-                && !ckey_opens(&master, ck.extra, ck.value)
-            {
+            // decides (card point 3; crypter.cpp:170-183). Without one it is
+            // the HD chain's turn (crypter.cpp:260-272).
+            let opens = match (first_ckey, chdchain) {
+                (Some(ck), _) => ckey_opens(&master, ck.extra, ck.value),
+                (None, Some(hd)) => parse_hdchain_value(hd.value, Some(&master)).is_ok(),
+                (None, None) => true,
+            };
+            if !opens {
                 continue;
             }
             chosen = Some(master);
@@ -652,7 +706,10 @@ pub(crate) fn parse_records(
         key_scalars.push((parsed.scalar, parsed.compressed));
     }
 
-    // cscript (+ watchmeta times): the script under its stored hash.
+    // cscript (+ watchmeta times): the script under its own hash. Core never
+    // looks at the stored hash, and an unreadable record costs it that script
+    // only (walletdb.cpp:476-484, 650-660): one broken record must not cost
+    // every key in the file (P7-W3-f2-R M3).
     let mut script_times: BTreeMap<[u8; 20], i64> = BTreeMap::new();
     for r in &recs {
         if r.ty == "watchmeta" && !r.unknown {
@@ -681,23 +738,15 @@ pub(crate) fn parse_records(
         if r.ty != "cscript" || r.unknown {
             continue;
         }
-        if r.extra.len() != 20 {
-            return Err(ImportError::MalformedRecord { rtype: "cscript" });
-        }
         // value = <compact len><script>
-        let (n, c) =
-            compact_size(r.value).ok_or(ImportError::MalformedRecord { rtype: "cscript" })?;
-        let script = match take_bytes(r.value, c, n) {
-            Some((s, _rest)) => s,
-            None => return Err(ImportError::MalformedRecord { rtype: "cscript" }),
+        let Some((script, _rest)) =
+            compact_size(r.value).and_then(|(n, c)| take_bytes(r.value, c, n))
+        else {
+            continue;
         };
         let script = script.to_vec();
-        // The script must sit under the hash the record is keyed by.
         let h = hash160(&script);
-        if &h[..] != r.extra {
-            return Err(ImportError::MalformedRecord { rtype: "cscript" });
-        }
-        let address = Address::p2sh(Hash160::from_stored(hash160(&script)))
+        let address = Address::p2sh(Hash160::from_stored(h))
             .display(params)
             .to_string();
         scripts.push(DumpScript {
@@ -724,10 +773,8 @@ pub(crate) fn parse_records(
     // record — Core's EncryptHDChain erases the plain one at encryption
     // time — and decrypts under the selected master key.
     let mut hdchain: Option<HdChain> = None;
-    if let Some(r) = recs
-        .iter()
-        .find(|r| (r.ty == "chdchain" || r.ty == "hdchain") && !r.unknown)
-    {
+    let stored_chain = |ty: &str| recs.iter().find(|r| r.ty == ty && !r.unknown);
+    if let Some(r) = stored_chain("chdchain").or_else(|| stored_chain("hdchain")) {
         hdchain = Some(parse_hdchain_value(r.value, master.as_deref())?);
     }
     let mut hdpubs: Vec<HdPubKey> = Vec::new();
@@ -746,7 +793,7 @@ pub(crate) fn parse_records(
         None if hdpubs.is_empty() => Vec::new(),
         None => return Err(ImportError::HdCorrupt),
     };
-    for (p, scalar) in hdpubs.iter().zip(&scalars) {
+    for (p, (scalar, coin)) in hdpubs.iter().zip(&scalars) {
         let m = meta.get(&pubkey_key(&p.pubkey));
         let address = Address::p2pkh(Hash160::from_stored(hash160(&p.pubkey)))
             .display(params)
@@ -763,7 +810,7 @@ pub(crate) fn parse_records(
             address,
             hd_keypath: Some(format!(
                 "m/44'/{}'/{}'/{}/{}",
-                params.bip44_coin_type,
+                coin,
                 p.account,
                 u32::from(p.change != 0),
                 p.index
@@ -1037,7 +1084,7 @@ fn parse_key_record(extra: &[u8], value: &[u8]) -> Result<ParsedKey, ImportError
     // (Core stops reading there).
     let rest = &value[c + len..];
     if rest.len() >= 32 && rest[..32] != [0u8; 32] {
-        let mut acc = Vec::with_capacity(pubk.len() + len);
+        let mut acc = Zeroizing::new(Vec::with_capacity(pubk.len() + len));
         acc.extend_from_slice(pubk);
         acc.extend_from_slice(der);
         if sha256d(&acc) != rest[..32] {
@@ -1312,6 +1359,9 @@ fn parse_chdchain_crypted(id: &[u8], p: &[u8], master: &[u8; 32]) -> Result<HdCh
         let acct = u32le(&acc[off..]).ok_or_else(bad)?;
         let ext = u32le(&acc[off + 4..]).ok_or_else(bad)?;
         let inner = u32le(&acc[off + 8..]).ok_or_else(bad)?;
+        if acct > MAX_ACCOUNT || ext > MAX_DERIVATION_INDEX || inner > MAX_DERIVATION_INDEX {
+            return Err(bad());
+        }
         accounts.insert(acct, (ext, inner));
     }
     Ok(HdChain {
@@ -1385,6 +1435,9 @@ fn parse_hdchain(value: &[u8]) -> Result<HdChain, ImportError> {
         let acct = u32le(&acc[off..]).ok_or_else(bad)?;
         let ext = u32le(&acc[off + 4..]).ok_or_else(bad)?;
         let inner = u32le(&acc[off + 8..]).ok_or_else(bad)?;
+        if acct > MAX_ACCOUNT || ext > MAX_DERIVATION_INDEX || inner > MAX_DERIVATION_INDEX {
+            return Err(bad());
+        }
         accounts.insert(acct, (ext, inner));
     }
     Ok(HdChain {
@@ -1447,44 +1500,67 @@ fn pubkey_key(pubkey: &[u8]) -> Vec<u8> {
     k
 }
 
-/// The private key of every `hdpubkey`, in order: derived from the stored
-/// seed at `m/44'/coin'/account'/{0,1}/<index>` (any non-zero
-/// `nChangeIndex` is the internal chain) exactly as Core does on the fly
-/// (CWallet::GetKey, wallet.cpp:453-484; CHDChain::DeriveChildExtKey,
-/// hdchain.cpp:156-197). The derived public key must equal the stored one
-/// for EVERY record — one that does not is a damaged file, never a partial
-/// import. The two unhardened parents are derived once per account and
-/// chain and wiped at the end.
+/// A private key and the coin type it was found under.
+type HdScalar = (Zeroizing<[u8; 32]>, u32);
+
+/// The private key of every `hdpubkey`, in order, and the coin type it was
+/// found under: derived from the stored seed at
+/// `m/44'/coin'/account'/{0,1}/<index>` (any non-zero `nChangeIndex` is the
+/// internal chain) as Core does on the fly (CWallet::GetKey,
+/// wallet.cpp:452-477; CHDChain::DeriveChildExtKey, hdchain.cpp:156-197),
+/// with the network's own coin type first and then the others Core has used
+/// ([`COIN_TYPES`]). The derived public key must equal the stored one for
+/// EVERY record — one that does not is a damaged file, never a partial
+/// import. The unhardened parents are derived once per coin type, account
+/// and chain and wiped at the end.
 fn hd_scalars(
     chain: &HdChain,
     hdpubs: &[HdPubKey],
     params: &Params,
-) -> Result<Vec<Zeroizing<[u8; 32]>>, ImportError> {
+) -> Result<Vec<HdScalar>, ImportError> {
     if hdpubs.is_empty() {
         return Ok(Vec::new());
     }
-    let kc = Keychain::from_seed(&chain.seed, params).map_err(|_| ImportError::HdCorrupt)?;
     let secp = Secp256k1::new();
-    let mut parents: BTreeMap<(u32, u32), Xpriv> = BTreeMap::new();
-    let mut derive = || -> Option<Vec<Zeroizing<[u8; 32]>>> {
+    let own = params.bip44_coin_type;
+    let mut chains: Vec<(u32, Keychain)> = Vec::new();
+    for coin in std::iter::once(own).chain(COIN_TYPES.into_iter().filter(|&c| c != own)) {
+        let of_coin = Params {
+            bip44_coin_type: coin,
+            ..*params
+        };
+        let kc = Keychain::from_seed(&chain.seed, &of_coin).map_err(|_| ImportError::HdCorrupt)?;
+        chains.push((coin, kc));
+    }
+    let mut parents: BTreeMap<(u32, u32, u32), Xpriv> = BTreeMap::new();
+    let mut derive = || -> Option<Vec<HdScalar>> {
         let mut out = Vec::with_capacity(hdpubs.len());
         for p in hdpubs {
-            let at = (p.account, u32::from(p.change != 0));
-            if let std::collections::btree_map::Entry::Vacant(slot) = parents.entry(at) {
-                let mut account = kc.derive_account(p.account).ok()?;
-                let parent = account.derive_priv(&secp, &[ChildNumber::Normal { index: at.1 }]);
-                account.private_key.non_secure_erase();
-                slot.insert(parent.ok()?);
-            }
-            let child = ChildNumber::from_normal_idx(p.index).ok()?;
-            let mut leaf = parents.get(&at)?.derive_priv(&secp, &[child]).ok()?;
-            let pk = secp256k1::PublicKey::from_secret_key(&secp, &leaf.private_key);
-            let scalar = Zeroizing::new(leaf.private_key.secret_bytes());
-            leaf.private_key.non_secure_erase();
-            if pk.serialize()[..] != p.pubkey[..] {
+            if p.account > MAX_ACCOUNT {
                 return None;
             }
-            out.push(scalar);
+            let change = u32::from(p.change != 0);
+            let child = ChildNumber::from_normal_idx(p.index).ok()?;
+            let mut found = None;
+            for (coin, kc) in &chains {
+                let at = (*coin, p.account, change);
+                if let std::collections::btree_map::Entry::Vacant(slot) = parents.entry(at) {
+                    let mut account = kc.derive_account(p.account).ok()?;
+                    let parent =
+                        account.derive_priv(&secp, &[ChildNumber::Normal { index: change }]);
+                    account.private_key.non_secure_erase();
+                    slot.insert(parent.ok()?);
+                }
+                let mut leaf = parents.get(&at)?.derive_priv(&secp, &[child]).ok()?;
+                let pk = secp256k1::PublicKey::from_secret_key(&secp, &leaf.private_key);
+                let scalar = Zeroizing::new(leaf.private_key.secret_bytes());
+                leaf.private_key.non_secure_erase();
+                if pk.serialize()[..] == p.pubkey[..] {
+                    found = Some((scalar, *coin));
+                    break;
+                }
+            }
+            out.push(found?);
         }
         Some(out)
     };
@@ -2050,14 +2126,29 @@ mod tests {
         assert_eq!(file.scripts[0].time, Some(1_650_000_000));
     }
 
+    /// P6-X148 (P7-W3-f2-R M3): a script is filed under its own hash as in
+    /// Core, and an unreadable one costs no key.
     #[test]
-    fn cscript_under_wrong_hash_is_malformed() {
+    fn x148_a_broken_cscript_costs_no_key() {
+        let k = scalar(0x41);
         let script = vec![1u8, 2, 3];
         let mut v = vec![script.len() as u8];
         v.extend_from_slice(&script);
-        let wrong = [9u8; 20];
-        let e = parse_records(&[rec("cscript", &wrong, &v)], &P, "", |_| true).unwrap_err();
-        assert_eq!(e, ImportError::MalformedRecord { rtype: "cscript" });
+        let recs = [
+            key_rec(&k, true, true),
+            rec("cscript", &[9u8; 20], &v),
+            rec("cscript", &[8u8; 20], &[200u8, 1, 2]),
+            rec("cscript", &[7u8; 20], b""),
+        ];
+        let file = parse_records(&recs, &P, "", |_| true).expect("imports").0;
+        assert_eq!(file.keys.len(), 1);
+        assert_eq!(file.scripts.len(), 1);
+        assert_eq!(
+            file.scripts[0].address,
+            Address::p2sh(Hash160::from_stored(hash160(&script)))
+                .display(&P)
+                .to_string()
+        );
     }
 
     // ---- hdchain / hdpubkey ---------------------------------------------------
@@ -2404,6 +2495,64 @@ mod tests {
         assert_eq!(got, want);
     }
 
+    /// P6-X148: an HD key under another coin type Core has used (10226 in a
+    /// 2021 build, `-extcoinindex`) is kept as a key of its own, beside the
+    /// ones the words give; a wallet of such keys only is imported singly.
+    #[test]
+    fn x148_hd_keys_of_another_coin_type_are_imported() {
+        let seed = seed_of(WORDS, "");
+        let kc = Keychain::from_seed(&seed, &P).expect("kc");
+        let chain = || {
+            rec(
+                "hdchain",
+                b"",
+                &hdchain_value(WORDS, "", &seed, &[(0, 9, 0)]),
+            )
+        };
+        for coin in COIN_TYPES.into_iter().filter(|&c| c != P.bip44_coin_type) {
+            let old = Params {
+                bip44_coin_type: coin,
+                ..P
+            };
+            let kc_old = Keychain::from_seed(&seed, &old).expect("kc");
+            let old_recs = || {
+                [
+                    hdpub_rec(&leaf(&kc_old, 0, false, 3), 0, 0, 3),
+                    hdpub_rec(&leaf(&kc_old, 0, true, 4), 0, 1, 4),
+                ]
+            };
+            let want: BTreeSet<String> = [(false, 3), (true, 4)]
+                .into_iter()
+                .map(|(i, n)| kc_old.address(0, i, n, &P).expect("address"))
+                .collect();
+            // Mixed: the words give the one key, the others are kept too.
+            let mut recs = vec![chain(), hdpub_rec(&leaf(&kc, 0, false, 5), 0, 0, 5)];
+            recs.extend(old_recs());
+            let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("mixed");
+            assert_eq!(fb, None, "coin {coin}");
+            assert!(file.hd.is_some());
+            assert_eq!(
+                file.keys[1].hd_keypath.as_deref(),
+                Some(format!("m/44'/{coin}'/0'/0/3").as_str())
+            );
+            let res = super::super::dumpwallet::import_file(&file, &P, &[]).expect("import");
+            let got: BTreeSet<String> = res
+                .imported
+                .addresses(&P)
+                .expect("addresses")
+                .into_iter()
+                .collect();
+            assert_eq!(got, want, "coin {coin}");
+            // Only such keys: no words, every key kept.
+            let mut recs = vec![chain()];
+            recs.extend(old_recs());
+            let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("old only");
+            assert_eq!(fb, Some(HdFallback::NoMatchingKey), "coin {coin}");
+            let res = super::super::dumpwallet::import_file(&file, &P, &[]).expect("import");
+            assert_eq!(res.imported.len(), 2);
+        }
+    }
+
     /// An HD key the seed does not give, a hardened index, or HD keys with
     /// no chain at all: refused, never a partial import.
     #[test]
@@ -2598,7 +2747,7 @@ mod tests {
         // compact-prefixed name records — each address is a clean 34-char
         // regtest address (no length byte in front) and one of the
         // wallet's own addresses.
-        let bdb = read_main(&bytes).expect("fixture is a valid bdb");
+        let bdb = read_main(&bytes, |_| false).expect("fixture is a valid bdb");
         for (k, _v) in &bdb.records {
             if k.as_slice() == [4u8, b'n', b'a', b'm', b'e'] {
                 let n = k[5] as usize;
@@ -2668,6 +2817,12 @@ mod tests {
         v.extend_from_slice(&iters.to_le_bytes());
         v.push(0);
         (k, Zeroizing::new(v))
+    }
+
+    /// Some `ckey`, so that the file counts as encrypted.
+    fn any_ckey() -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+        let s = scalar(0x7c);
+        ckey_rec(&pubkey_of(&s, true), &s, &[1u8; 32])
     }
 
     /// A `ckey` record: value = `<compact><AES-256-CBC(pt=scalar,
@@ -2878,6 +3033,7 @@ mod tests {
         let recs = vec![
             mkey_rec(7, salt, 0, 2, &blob),
             mkey_rec(7, salt, 0, 2, &blob),
+            any_ckey(),
         ];
         assert_eq!(
             parse_records(&recs, &P, "pw", |_| true).unwrap_err(),
@@ -2887,7 +3043,7 @@ mod tests {
 
     #[test]
     fn derivation_method_one_is_refused() {
-        let recs = vec![mkey_rec(1, [4u8; 8], 1, 2, &[0u8; 48])];
+        let recs = vec![mkey_rec(1, [4u8; 8], 1, 2, &[0u8; 48]), any_ckey()];
         assert_eq!(
             parse_records(&recs, &P, "pw", |_| true).unwrap_err(),
             ImportError::UnsupportedMethod { method: 1 }
@@ -2897,27 +3053,131 @@ mod tests {
     #[test]
     fn kdf_iteration_bounds_are_refused_at_once() {
         // 0: refused BEFORE any SHA runs (Core's SetKeyFromPassphrase
-        // fails on nRounds < 1, crypter.cpp:40-42).
+        // fails on nRounds < 1, crypter.cpp:40-42). Above the cap: a
+        // crafted file must not hang the app.
+        for iterations in [0, MAX_KDF_ROUNDS + 1, 4_000_000_000] {
+            let recs = [mkey_rec(1, [5u8; 8], 0, iterations, &[0u8; 48]), any_ckey()];
+            assert_eq!(
+                parse_records(&recs, &P, "pw", |_| panic!("no SHA round")).unwrap_err(),
+                ImportError::BadKdfIterations { iterations }
+            );
+        }
+        // P6-X148: all records together stay under the same cap ...
+        let recs = [
+            mkey_rec(1, [5u8; 8], 0, MAX_KDF_ROUNDS, &[0u8; 48]),
+            mkey_rec(2, [5u8; 8], 0, 1, &[0u8; 48]),
+            any_ckey(),
+        ];
         assert_eq!(
-            parse_records(&[mkey_rec(1, [5u8; 8], 0, 0, &[0u8; 48])], &P, "pw", |_| {
-                true
-            })
-            .unwrap_err(),
-            ImportError::BadKdfIterations { iterations: 0 }
-        );
-        // Above the cap: a crafted file must not hang the app.
-        assert_eq!(
-            parse_records(
-                &[mkey_rec(1, [5u8; 8], 0, 4_000_000_000, &[0u8; 48])],
-                &P,
-                "pw",
-                |_| true
-            )
-            .unwrap_err(),
+            parse_records(&recs, &P, "pw", |_| panic!("no SHA round")).unwrap_err(),
             ImportError::BadKdfIterations {
-                iterations: 4_000_000_000
+                iterations: MAX_KDF_ROUNDS + 1
             }
         );
+        // ... and there are at most 16.
+        let mut recs: Vec<_> = (0..17)
+            .map(|id| mkey_rec(id, [5u8; 8], 0, 1, &[0u8; 48]))
+            .collect();
+        recs.push(any_ckey());
+        assert_eq!(
+            parse_records(&recs, &P, "pw", |_| panic!("no SHA round")).unwrap_err(),
+            ImportError::MalformedRecord { rtype: "mkey" }
+        );
+    }
+
+    /// P6-X148 (closing review F1): an `mkey` alone encrypts nothing. Core
+    /// leaves one beside plain `key` records (a wallet made with a password,
+    /// restarted before it had a key); those keys count.
+    #[test]
+    fn x148_an_mkey_beside_plain_keys_is_an_open_file() {
+        let s = scalar(0x31);
+        let salt = [9u8; 8];
+        let recs = vec![mkey_rec(1, salt, 0, 2, &[0u8; 48]), key_rec(&s, true, true)];
+        let (file, _) = parse_records(&recs, &P, "", |_| panic!("no SHA round")).expect("parses");
+        assert_eq!(file.keys.len(), 1);
+        // A crypted chain beside a plain key is a torn encrypt, as a ckey is.
+        let recs = vec![
+            chdchain_crypted_rec(&[0x11u8; 32], "", "", &[(0, 1, 0)], &[7u8; 32]),
+            key_rec(&s, true, true),
+            mkey_rec(1, salt, 0, 2, &[0u8; 48]),
+        ];
+        assert_eq!(
+            parse_records(&recs, &P, "pw", |_| true).unwrap_err(),
+            ImportError::MixedKeyCkey
+        );
+    }
+
+    /// P6-X148 (closing review F2): without a `ckey` the HD chain decides
+    /// which master key counts.
+    #[test]
+    fn x148_without_a_ckey_the_chdchain_chooses_the_master() {
+        let salt = [10u8; 8];
+        let (k, iv) = derive_master_key(b"pw", &salt, 2, &mut |_| true).expect("kdf");
+        let master = [0x5au8; 32];
+        let recs = vec![
+            // Its blob decrypts under the same password, to another master.
+            mkey_rec(1, salt, 0, 2, &encrypt_cbc(&k, &iv, &[0x0eu8; 32])),
+            mkey_rec(2, salt, 0, 2, &encrypt_cbc(&k, &iv, &master)),
+            chdchain_crypted_rec(&[0x22u8; 32], "", "", &[(0, 1, 0)], &master),
+        ];
+        let (_, fb) = parse_records(&recs, &P, "pw", |_| true).expect("the second one opens it");
+        assert_eq!(fb, Some(HdFallback::NoMnemonic));
+        assert_eq!(
+            parse_records(&recs[..1], &P, "pw", |_| true)
+                .map(|(d, _)| d.keys.len())
+                .ok(),
+            Some(0),
+            "and an mkey alone is nothing"
+        );
+    }
+
+    /// P6-X148 (closing review F3): a file without any private key is not a
+    /// wallet to restore; before, it became an empty one.
+    #[test]
+    fn x148_a_file_without_private_keys_is_refused() {
+        let bytes = super::super::bdb::tests::basic_file(4096, false);
+        assert_eq!(
+            import_wallet_dat(&bytes, &P, "", |_| true).map(|r| r.imported.len()),
+            Err(ImportError::NoPrivateKeys)
+        );
+    }
+
+    /// P6-X148 (closing review F4, F5): the HD counters and the account have
+    /// the same ceiling as in a dump; past it the wallet could not open again.
+    #[test]
+    fn x148_hd_counters_and_accounts_are_bounded() {
+        let key = [0x44u8; 32];
+        let seed = [0x33u8; 64];
+        let max = MAX_DERIVATION_INDEX;
+        for accounts in [[(0, max, max)], [(MAX_ACCOUNT, 1, 1)]] {
+            let (_, v) = chdchain_crypted_rec(&seed, "", "", &accounts, &key);
+            assert!(parse_hdchain_value(&v, Some(&key)).is_ok(), "{accounts:?}");
+            let plain = hdchain_value("", "", &seed, &accounts);
+            assert!(parse_hdchain_value(&plain, None).is_ok(), "{accounts:?}");
+        }
+        for accounts in [
+            [(0, max + 1, 0)],
+            [(0, 0, max + 1)],
+            [(MAX_ACCOUNT + 1, 1, 1)],
+            [(u32::MAX, 1, 1)],
+        ] {
+            let (_, v) = chdchain_crypted_rec(&seed, "", "", &accounts, &key);
+            assert!(
+                matches!(
+                    parse_hdchain_value(&v, Some(&key)),
+                    Err(ImportError::HdCorrupt)
+                ),
+                "{accounts:?}"
+            );
+            let plain = hdchain_value("", "", &seed, &accounts);
+            assert!(
+                matches!(
+                    parse_hdchain_value(&plain, None),
+                    Err(ImportError::HdCorrupt)
+                ),
+                "{accounts:?}"
+            );
+        }
     }
 
     #[test]
@@ -2935,6 +3195,7 @@ mod tests {
         let recs = vec![
             mkey_rec(1, salt, 0, 250_000, &bad_blob),
             mkey_rec(2, salt, 0, 250_000, &good_blob),
+            any_ckey(),
         ];
         let mut seen: Vec<u32> = Vec::new();
         let err = parse_records(&recs, &P, "pw", |n| {
@@ -2955,7 +3216,9 @@ mod tests {
     #[test]
     fn flipped_bytes_in_the_fixture_are_typed_errors() {
         let bytes = fixture_encrypted_bytes();
-        let recs0 = read_main(&bytes).expect("fixture is a valid bdb").records;
+        let recs0 = read_main(&bytes, |_| false)
+            .expect("fixture is a valid bdb")
+            .records;
         let is_ty = |k: &[u8], t: &str| -> bool {
             let Some(n) = k.first().map(|b| *b as usize) else {
                 return false;
@@ -3015,41 +3278,42 @@ mod tests {
 
     #[test]
     fn chdchain_corruption_is_hd_corrupt() {
-        // The master is derived from the password the walk tries: the
-        // list has no ckey, so the walk selects the first mkey whose
-        // own blob decrypts (wallet.cpp:754) — the chdchain rides that
-        // same key.
+        // The master opens the ckey, the chain beside it is damaged.
         let salt = [0x2au8; 8];
         let (k, iv) = derive_master_key(b"pw", &salt, 2, &mut |_| true).expect("kdf");
         let key: [u8; 32] = *k;
+        let s = scalar(0x2a);
         let mk = mkey_rec(1, salt, 0, 2, &encrypt_cbc(&k, &iv, &key));
+        let ck = ckey_rec(&pubkey_of(&s, true), &s, &key);
         let seed = [0x11u8; 32];
         // (a) a byte of the chain id: the decrypted seed's double
         // SHA-256 no longer equals the id (crypter.cpp:471).
-        let (k, v) = chdchain_crypted_rec(&seed, "one two three four", "pass", &[(0, 1, 0)], &key);
-        let mut v = v;
-        v[4] ^= 1;
-        assert_eq!(
-            parse_records(&[mk.clone(), (k, v)], &P, "pw", |_| true).unwrap_err(),
-            ImportError::HdCorrupt
-        );
         // (b) a byte of the crypted seed: bad padding or a bad length —
         // either way HdCorrupt, never a partial import.
-        let (k, v) = chdchain_crypted_rec(&seed, "one two three four", "pass", &[(0, 1, 0)], &key);
-        let mut v = v;
-        v[40] ^= 1; // inside the crypted seed blob
-        assert_eq!(
-            parse_records(&[mk.clone(), (k, v)], &P, "pw", |_| true).unwrap_err(),
-            ImportError::HdCorrupt
-        );
+        for at in [4, 40] {
+            let (k, mut v) =
+                chdchain_crypted_rec(&seed, "one two three four", "pass", &[(0, 1, 0)], &key);
+            v[at] ^= 1;
+            let hd = (k, v);
+            assert_eq!(
+                parse_records(&[ck.clone(), hd.clone(), mk.clone()], &P, "pw", |_| true)
+                    .unwrap_err(),
+                ImportError::HdCorrupt
+            );
+            // Without a ckey nothing opens, as Core's Unlock just fails.
+            assert_eq!(
+                parse_records(&[hd, mk.clone()], &P, "pw", |_| true).unwrap_err(),
+                ImportError::WrongPassword
+            );
+        }
     }
 
     #[test]
     fn chdchain_without_words_falls_back_to_single_keys() {
         // An EMPTY words field is allowed (card point 5); the wallet then
         // says its keys were imported singly (same rule as a plain
-        // hdchain without a mnemonic). As above, no ckey in the list:
-        // the mkey blob alone selects the master.
+        // hdchain without a mnemonic). No ckey in the list: the chain
+        // itself selects the master.
         let salt = [0x2bu8; 8];
         let (k, iv) = derive_master_key(b"pw", &salt, 2, &mut |_| true).expect("kdf");
         let key: [u8; 32] = *k;
@@ -3219,14 +3483,11 @@ mod tests {
             m
         };
         for (what, pre) in &shapes {
-            // cscript value <len><script>: fatal → typed error.
+            // cscript value <len><script>: broken → skipped, not fatal.
             let mut v = pre.clone();
             v.extend(tail);
             assert!(
-                matches!(
-                    parse_records(&[rec("cscript", &[9u8; 20], &v)], &P, "", |_| true),
-                    Err(ImportError::MalformedRecord { rtype: "cscript" })
-                ),
+                parse_records(&[rec("cscript", &[9u8; 20], &v)], &P, "", |_| true).is_ok(),
                 "cscript {what}"
             );
             // watchmeta extra <len><script>: broken → skipped, not fatal.
@@ -3358,7 +3619,7 @@ mod tests {
         #[test]
         fn fixture_record_mutations_never_panic(mutation in any::<u64>()) {
             let bytes = fixture_bytes();
-            let bdb = read_main(&bytes).expect("fixture is a valid bdb");
+            let bdb = read_main(&bytes, |_| false).expect("fixture is a valid bdb");
             let mut records = bdb.records.clone();
             if !records.is_empty() {
                 // SplitMix64 for deterministic picks from the mutation seed.

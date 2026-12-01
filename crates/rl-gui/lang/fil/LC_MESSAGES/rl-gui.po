@@ -185,6 +185,9 @@ msgstr "May wallet na rito na may ganitong pangalan. Pumili ng ibang pangalan."
 msgid "About"
 msgstr "Tungkol"
 
+msgid "About this import"
+msgstr "Tungkol sa import na ito"
+
 msgid "About {} left"
 msgstr "Mga {} ang natitira"
 
@@ -546,7 +549,7 @@ msgid "Choose the backup file."
 msgstr "Pumili ng backup file."
 
 msgid "Choose wallet file…"
-msgstr "Pumili ng file ng wallet…"
+msgstr "Pumili ng wallet file…"
 
 msgid "Clear end date"
 msgstr "Alisin ang petsa ng pagtatapos"
@@ -559,6 +562,9 @@ msgstr "Kapag nag-export ka, makakakuha ka ng plain text na CSV file ng lahat ng
 
 msgid "Close"
 msgstr "Isara"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Isara ang Raptoreum Core bago mag-import. Pagkatapos, isa lang sa dalawang wallet ang gamitin: hindi makikita rito ang mga coin na matatanggap ng Core sa mga bagong key."
 
 msgid "Close anyway"
 msgstr "Isara pa rin"
@@ -983,6 +989,9 @@ msgstr "Ilagay ang password na ginamit sa paggawa ng backup."
 msgid "Enter the path to your dumpwallet file"
 msgstr "Ilagay ang path ng iyong dumpwallet file"
 
+msgid "Enter the path to your wallet.dat file"
+msgstr "Ilagay ang path ng iyong wallet.dat file"
+
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Ilagay ang reset code na na-save mo noong pinagana mo ang Two-Factor Authentication (2FA), pati ang iyong password. Mao-off ang 2FA at mananatiling naka-lock ang wallet."
 
@@ -1303,6 +1312,9 @@ msgstr "Pinakabagong release: {} · may update"
 
 msgid "Leave"
 msgstr "Umalis"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Iwang blangko kung wala nito ang wallet"
 
 msgid "Leave onboarding?"
 msgstr "Umalis sa onboarding?"
@@ -1925,6 +1937,15 @@ msgstr "Nakabukas na ang Raptor Lite gamit ang wallet folder na ito."
 msgid "Raptor Lite makes these outbound requests for you. All are optional — turn any of them off."
 msgstr "Nagpapadala ang Raptor Lite ng mga kahilingang ito sa mga panlabas na serbisyo para sa iyo. Opsyonal ang lahat at puwede mong i-off ang alinman."
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Bukas ang file na ito sa Raptoreum Core nang kopyahin ito, kaya maaaring kulang ang mga pinakabagong key. Para makasiguro, isara ang Raptoreum Core at i-import ulit ang file."
+
+msgid "Raptoreum Core password"
+msgstr "Password ng Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Ang wallet.dat ng Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Mga peer ng Raptoreum lang. Maaaring abutin ng isang oras o higit pa ang pag-scan sa key o wallet na may mahabang kasaysayan ng transaksyon."
 
@@ -2002,6 +2023,9 @@ msgstr "Mag-restore ng wallet"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Kinansela ang pag-restore. Nabura ang mga inilagay mong salita"
+
+msgid "Restore from a Core wallet file"
+msgstr "I-restore mula sa Core wallet file"
 
 msgid "Restore from a backup file"
 msgstr "I-restore mula sa backup file"
@@ -2759,6 +2783,9 @@ msgstr "Bubuksan nito ang block explorer sa iyong browser. Makikita ng site ang 
 msgid "This password is too common. Choose another."
 msgstr "Masyadong karaniwan ang password na ito. Pumili ng iba."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Masyadong mahina ang password na ito para sa Raptor Lite. Pumili ng bago sa ibaba."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Humihingi ang payment link na ito ng halagang zero"
 
@@ -2821,6 +2848,12 @@ msgstr "Hindi hawak ng wallet na ito ang natatanging {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Hindi pag-aari ng wallet na ito ang asset, kaya hindi nito ito puwedeng i-mint."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Walang password ang wallet file na ito. Iwang blangko ang field na ito at pumili ng bagong password sa ibaba."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Naka-lock ang wallet file na ito. Ilagay ang password nito."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Walang coin ang wallet na ito na maaaring ipadala ngayon."
@@ -2890,6 +2923,9 @@ msgstr "Ngayon"
 
 msgid "Toggle WIF visibility"
 msgstr "Ipakita o itago ang WIF"
+
+msgid "Toggle wallet password visibility"
+msgstr "Ipakita o itago ang password ng wallet"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Pag-aari ng may hawak ng address ang mga token na na-mint sa address na nasa labas ng wallet na ito. Hindi makikita o maililipat ng wallet na ito ang mga token na iyon."
@@ -3107,8 +3143,14 @@ msgstr "Hanggang 1 digit lang ang puwede pagkatapos ng decimal point"
 msgid "Use at most {} decimal places"
 msgstr "Hanggang {} digit lang ang puwede pagkatapos ng decimal point"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Mula ngayon, isa lang sa dalawang wallet ang gamitin: hindi makikita rito ang mga coin na matatanggap ng Raptoreum Core sa mga bagong key."
+
 msgid "Use this address"
 msgstr "Gamitin ang address na ito"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Gamitin din ang password na ito para sa Raptor Lite"
 
 msgid "Used"
 msgstr "Nagamit na"
@@ -3265,6 +3307,9 @@ msgstr "Isulat ang mga salita"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Isulat agad ang mga salita. Makikita mo ulit ang mga ito sa Mga Setting → Seguridad gamit ang iyong password."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Maling password ng Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Maling password"
@@ -3730,6 +3775,9 @@ msgstr "naghihintay ng kumpirmasyon"
 
 msgid "waiting for confirmation time"
 msgstr "hinihintay ang oras ng kumpirmasyon"
+
+msgid "wallet.dat file path"
+msgstr "Path ng wallet.dat file"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "watch-only — makikita ang balanse, pero hindi puwedeng magpadala"

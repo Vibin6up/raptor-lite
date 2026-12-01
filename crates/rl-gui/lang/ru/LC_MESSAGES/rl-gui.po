@@ -209,6 +209,9 @@ msgstr "Кошелёк с таким именем уже существует. �
 msgid "About"
 msgstr "О программе"
 
+msgid "About this import"
+msgstr "Об этом импорте"
+
 msgid "About {} left"
 msgstr "Осталось около {}"
 
@@ -617,6 +620,9 @@ msgstr "При экспорте вы получите CSV-файл в виде �
 msgid "Close"
 msgstr "Закрыть"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Закройте Raptoreum Core перед импортом. Затем пользуйтесь только одним из двух кошельков: монеты, которые Core получит на новые ключи, здесь не видны."
+
 msgid "Close anyway"
 msgstr "Всё равно закрыть"
 
@@ -760,6 +766,9 @@ msgstr "Копировать идентификатор транзакции"
 
 msgid "Copy {}"
 msgstr "Копировать {}"
+
+msgid "Core wallet file"
+msgstr "Файл кошелька Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Не удалось открыть обозреватель: {}"
@@ -1069,6 +1078,9 @@ msgstr "Введите пароль, с которым была создана �
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Введите путь к файлу дампа, созданному командой dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Введите путь к файлу wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Введите код сброса, который вы сохранили при включении двухфакторной аутентификации (2FA), и ваш пароль. Это отключит 2FA; кошелёк останется заблокированным."
@@ -1429,6 +1441,9 @@ msgstr "Последний выпуск: {} · доступно обновлен
 
 msgid "Leave"
 msgstr "Выйти"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Оставьте пустым, если у кошелька нет пароля"
 
 msgid "Leave onboarding?"
 msgstr "Выйти из настройки?"
@@ -2120,6 +2135,15 @@ msgstr "Raptor Lite — набор компонентов 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Файл, созданный командой dumpwallet в Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Во время копирования файл был открыт в Raptoreum Core, поэтому самых новых ключей в нём может не быть. Для надёжности закройте Raptoreum Core и импортируйте файл ещё раз."
+
+msgid "Raptoreum Core password"
+msgstr "Пароль Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Файл wallet.dat из Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Используются только пиры Raptoreum. Если у ключа или кошелька длинная история, синхронизация может занять час или больше."
 
@@ -2203,6 +2227,9 @@ msgstr "Восстановить кошелёк"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Восстановление отменено. Введённые слова восстановления удалены."
+
+msgid "Restore from a Core wallet file"
+msgstr "Восстановить из файла кошелька Core"
 
 msgid "Restore from a backup file"
 msgstr "Восстановить из файла резервной копии"
@@ -2975,6 +3002,9 @@ msgstr "В браузере откроется обозреватель блок
 msgid "This password is too common. Choose another."
 msgstr "Этот пароль слишком распространён. Выберите другой."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Этот пароль слишком слабый для Raptor Lite. Выберите новый ниже."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "В платёжной ссылке указана нулевая сумма"
 
@@ -3037,6 +3067,12 @@ msgstr "Этот кошелёк не содержит уникальных {} {}
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Этот кошелёк не владеет этим активом, поэтому не может его выпустить."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "У этого файла кошелька нет пароля. Оставьте это поле пустым и выберите новый пароль ниже."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Этот файл кошелька заблокирован. Введите его пароль."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "В этом кошельке нет монет, которые можно отправить прямо сейчас."
@@ -3109,6 +3145,9 @@ msgstr "Сегодня"
 
 msgid "Toggle WIF visibility"
 msgstr "Переключить видимость WIF"
+
+msgid "Toggle wallet password visibility"
+msgstr "Показать или скрыть пароль кошелька"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Токены, выпущенные на адрес вне этого кошелька, принадлежат тому, кто контролирует этот адрес. Этот кошелёк не сможет ни показать эти токены, ни перевести их."
@@ -3329,8 +3368,14 @@ msgstr "Используйте не более 1 знака после запя�
 msgid "Use at most {} decimal places"
 msgstr "Знаков после запятой — не более {}"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Теперь пользуйтесь только одним из двух кошельков: монеты, которые Raptoreum Core получит на новые ключи, здесь не видны."
+
 msgid "Use this address"
 msgstr "Использовать этот адрес"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Использовать этот пароль и для Raptor Lite"
 
 msgid "Used"
 msgstr "Использован"
@@ -3490,6 +3535,9 @@ msgstr "Запишите слова"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Запишите их сейчас. Позже их можно будет снова посмотреть в разделе «Настройки → Безопасность», введя пароль."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Неверный пароль Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Неверный пароль"
@@ -4000,6 +4048,9 @@ msgstr "ожидание подтверждения"
 
 msgid "waiting for confirmation time"
 msgstr "Время подтверждения пока неизвестно"
+
+msgid "wallet.dat file path"
+msgstr "Путь к файлу wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "только просмотр — можно видеть балансы, нельзя отправлять"

@@ -29,7 +29,7 @@ Appendix A is the `AGENTS.md` every worker loads; Appendix B is the card templat
 | Platforms | Desktop v1 (Linux, Windows; macOS via CI after the first GitHub push). Core API kept mobile-ready. | No desktop-only assumptions below `rl-gui`. Android/iOS later through Slint's mobile backends. |
 | UI | **Slint 1.18** (native, all-Rust). | Less model training data than web stacks → cookbook + component kit + headless UI tests are mandatory (§7.5). |
 | v1 RTM features | Send/receive, **Futures**, **Assets: hold & send**. InstantSend and ChainLocks are implemented (tested on regtest) and appear only when the network produces them. | Deferred: asset create/mint, smartnode tools, hardware wallets. |
-| Migration | BIP39 seed restore on Core's path `m/44'/200'/…`, single WIF import, **`dumpwallet` file import**. | No Berkeley-DB `wallet.dat` parser. |
+| Migration | BIP39 seed restore on Core's path `m/44'/200'/…`, single WIF import, **`dumpwallet` file import**, **Core `wallet.dat` import** (owner's decision of 2026-12-01). | Importing further keys into an existing wallet (v1.1). |
 | Privacy | Hardened bloom filters + optional **SOCKS5/Tor proxy**. | Embedded Tor (arti) is post-v1. |
 | Outbound services | Fiat price, update check and IPFS asset previews **on by default**, each with a toggle; all routed through SOCKS5 when set. | Onboarding states plainly what is contacted. |
 | Testing | Regtest (local `raptoreumd` with quorums) + read-only mainnet + **funded mainnet test wallet** (gated, capped). | Workers can reach a key holding real RTM → keep the balance small (§8.4). |

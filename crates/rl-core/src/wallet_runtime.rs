@@ -46,11 +46,12 @@ use crate::events::EventBus;
 /// The only account in v0 (BIP44 account 0).
 pub(crate) const DEFAULT_ACCOUNT: u32 = 0;
 
-/// P7-W2: the largest `wallet.dat` the restore reads — 512 MB, refused by
-/// its declared size BEFORE anything is read (a sparse file trips it
-/// without a single byte of disk). A real Core wallet is kilobytes; the
-/// cap is against a crafted or half-written file, not against real ones.
-pub(crate) const MAX_WALLET_DAT_BYTES: u64 = 512 * 1024 * 1024;
+/// P7-W2: the largest `wallet.dat` the restore reads — 4 GB, refused by its
+/// declared size BEFORE anything is read (a sparse file trips it without a
+/// single byte of disk). A busy Core wallet reaches 2 GB, nearly all of it
+/// transactions, which the reader leaves out; the file itself is held in
+/// memory while its keys are read.
+pub(crate) const MAX_WALLET_DAT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Pseudo-account for imported (non-HD) keys (P4-B5-F1): their `addresses`
 /// rows sit under this account, chain 0, with the key's vault position as
 /// `derivation_index`. Far above any real BIP44 account, so every reader
@@ -349,14 +350,17 @@ impl CoreRuntime {
         );
         let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
         if let Err(e) = r {
+            drop(db);
             discard_wallet_files(&path);
             return Err(e);
         }
         if let Err(e) = persist_scan_from(&db, self.cfg.network, false) {
+            drop(db);
             discard_wallet_files(&path);
             return Err(e);
         }
         if let Err(e) = persist_created_birthday(&db, self.cfg.network) {
+            drop(db);
             discard_wallet_files(&path);
             return Err(e);
         }
@@ -406,14 +410,16 @@ impl CoreRuntime {
                 );
                 let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
                 if let Err(e) = r {
+                    drop(db);
                     discard_wallet_files(&path);
                     return Err(e);
                 }
                 if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+                    drop(db);
                     discard_wallet_files(&path);
                     return Err(e);
                 }
-                write_restore_birthday(&db, &path, req.birthday)?;
+                let db = write_restore_birthday(db, &path, req.birthday)?;
                 self.activate(db, &req.name, Some(keychain), None, secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -426,14 +432,16 @@ impl CoreRuntime {
                 let mut secrets = VaultSecrets::new(Vec::new(), Vec::new(), Vec::new());
                 let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
                 if let Err(e) = r {
+                    drop(db);
                     discard_wallet_files(&path);
                     return Err(e);
                 }
                 if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+                    drop(db);
                     discard_wallet_files(&path);
                     return Err(e);
                 }
-                write_restore_birthday(&db, &path, req.birthday)?;
+                let db = write_restore_birthday(db, &path, req.birthday)?;
                 self.activate(db, &req.name, None, None, secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -492,7 +500,7 @@ impl CoreRuntime {
                 }
                 if meta.len() > MAX_WALLET_DAT_BYTES {
                     return Err(CoreError::Other(
-                        "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                        "wallet.dat: the file is larger than 4 GB and is refused without reading it"
                             .to_string(),
                     ));
                 }
@@ -515,8 +523,12 @@ impl CoreRuntime {
                 // file's bytes outlives this scope un-wiped (P7-W3 review).
                 let cap = ((meta.len() + 1) as usize).min((MAX_WALLET_DAT_BYTES + 1) as usize);
                 let mut limited = std::io::Read::take(&mut f, MAX_WALLET_DAT_BYTES + 1);
-                let mut read = Zeroizing::new(Vec::with_capacity(cap));
-                std::io::Read::read_to_end(&mut limited, &mut *read).map_err(|e| {
+                let mut read = Zeroizing::new(Vec::new());
+                // A big file on a small machine is an answer, not an abort.
+                read.try_reserve_exact(cap).map_err(|_| {
+                    CoreError::Other("wallet.dat: not enough memory to read the file".to_string())
+                })?;
+                std::io::Read::read_to_end(&mut limited, &mut read).map_err(|e| {
                     if e.kind() == std::io::ErrorKind::PermissionDenied {
                         CoreError::Other(
                             "wallet.dat: the file could not be read (no permission)".to_string(),
@@ -527,7 +539,7 @@ impl CoreRuntime {
                 })?;
                 if read.len() > MAX_WALLET_DAT_BYTES as usize {
                     return Err(CoreError::Other(
-                        "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                        "wallet.dat: the file is larger than 4 GB and is refused without reading it"
                             .to_string(),
                     ));
                 }
@@ -539,12 +551,28 @@ impl CoreRuntime {
                 // password as just another wrong one, so "it needs a
                 // password" has to come from here (the pre-check reads the
                 // file's structure only — no key material, no KDF).
+                //
+                // P6-X148: the same password for both wallets is refused when
+                // the file has no lock: nothing would ever have checked what
+                // was typed (once), and a slip would lock the new wallet.
                 let pw = password.as_ref().cloned();
-                if pw.is_none() && import::wallet_dat_is_encrypted(&bytes).map_err(map_import)? {
-                    return Err(CoreError::Other(
-                        "wallet.dat: the file is locked and a password is needed to open it"
-                            .to_string(),
-                    ));
+                let same = pw
+                    .as_ref()
+                    .is_some_and(|p| p.as_bytes() == req.password.as_bytes());
+                if pw.is_none() || same {
+                    let locked = import::wallet_dat_is_encrypted(&bytes).map_err(map_import)?;
+                    if pw.is_none() && locked {
+                        return Err(CoreError::Other(
+                            "wallet.dat: the file is locked and a password is needed to open it"
+                                .to_string(),
+                        ));
+                    }
+                    if same && !locked {
+                        return Err(CoreError::Other(
+                            "wallet.dat: the file has no password, so the one entered can't be checked. Leave it empty and choose a new password"
+                                .to_string(),
+                        ));
+                    }
                 }
                 // The importer's typed errors map one to one through
                 // `map_import` (wrong password; not a wallet file; damaged
@@ -577,14 +605,16 @@ impl CoreRuntime {
                 let r =
                     persist_wif_restore(&db, req.password.as_bytes(), &self.params, &secrets, &imp);
                 if let Err(e) = r {
+                    drop(db);
                     discard_wallet_files(&path);
                     return Err(e);
                 }
                 if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+                    drop(db);
                     discard_wallet_files(&path);
                     return Err(e);
                 }
-                write_restore_birthday(&db, &path, req.birthday)?;
+                let db = write_restore_birthday(db, &path, req.birthday)?;
                 self.activate(db, &req.name, None, Some(imp.account), secrets)?;
                 self.wallet_info(&req.name, None)
             }
@@ -634,17 +664,19 @@ impl CoreRuntime {
             &mut secrets,
         );
         if let Err(e) = r {
+            drop(db);
             discard_wallet_files(&db_path);
             return Err(e);
         }
         if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+            drop(db);
             discard_wallet_files(&db_path);
             return Err(e);
         }
         // The importer's own birthday (derived from the file's account
         // timestamps) stands unless the request carries an explicit one,
         // which takes precedence (decision 4).
-        write_restore_birthday(&db, &db_path, req.birthday)?;
+        let db = write_restore_birthday(db, &db_path, req.birthday)?;
 
         // Rebuild the keychain from the restored HD section (B3 already
         // cross-checked mnemonic ↔ seed ↔ xprv ↔ xpub).
@@ -1881,18 +1913,20 @@ fn persist_created_birthday(db: &WalletDb, chain: Chain) -> Result<(), CoreError
 /// `unwrap_or(0)`. On write failure the fresh wallet files are discarded
 /// like the other persist steps.
 fn write_restore_birthday(
-    db: &WalletDb,
+    db: WalletDb,
     path: &Path,
     birthday: Option<i64>,
-) -> Result<(), CoreError> {
+) -> Result<WalletDb, CoreError> {
     let Some(b) = birthday.map(|b| b.max(0)) else {
-        return Ok(());
+        return Ok(db);
     };
     if let Err(e) = db.settings_set("birthday", &b.to_string()) {
+        // Closed first, as everywhere: Windows does not delete an open file.
+        drop(db);
         discard_wallet_files(path);
         return Err(map_store(e));
     }
-    Ok(())
+    Ok(db)
 }
 
 /// Validate BIP39 words through rl-wallet's parser (P5-C1-1 decision 3) —
@@ -3243,12 +3277,47 @@ mod tests {
         test_reset();
     }
 
+    /// P6-X148: "the same password for both wallets" needs a file whose lock
+    /// checks it: an unlocked file refuses it, and no wallet is left behind.
     #[test]
-    fn restore_wallet_dat_over_half_gigabyte_is_refused_by_size_without_reading() {
+    fn restore_wallet_dat_plain_refuses_the_same_password_for_both() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-same");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let mut req = RestoreWallet {
+            name: "same".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: wallet_dat_fixture("wallet-regtest-plain.dat"),
+                password: Some(pw(TEST_PW)),
+            },
+            birthday: None,
+        };
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("refused");
+        assert_eq!(
+            err,
+            CoreError::Other(
+                "wallet.dat: the file has no password, so the one entered can't be checked. Leave it empty and choose a new password"
+                    .to_string()
+            )
+        );
+        // Nothing was written: the name is free, and without the typed
+        // password the same file restores.
+        req.source = RestoreSource::WalletDat {
+            path: wallet_dat_fixture("wallet-regtest-plain.dat"),
+            password: None,
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_over_the_limit_is_refused_by_size_without_reading() {
         let _g = guard();
         let dir = new_dir("w2-dat-huge");
         start(cfg(dir.clone(), Chain::Regtest)).expect("start");
-        // A SPARSE file: one byte past the 512 MiB cap as declared size,
+        // A SPARSE file: one byte past the cap as declared size,
         // zero bytes on disk. The size check refuses before any read —
         // the import never sees it, and no wallet file is written.
         let huge = dir.join("huge.dat");
@@ -3267,7 +3336,7 @@ mod tests {
         assert_eq!(
             err,
             CoreError::Other(
-                "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                "wallet.dat: the file is larger than 4 GB and is refused without reading it"
                     .to_string()
             )
         );
@@ -3378,7 +3447,7 @@ mod tests {
             "wallet.dat: the file is locked and a password is needed to open it",
             "wallet.dat: the path is a folder, not a wallet file",
             "wallet.dat: the file could not be found",
-            "wallet.dat: the file is larger than 512 MB and is refused without reading it",
+            "wallet.dat: the file is larger than 4 GB and is refused without reading it",
         ] {
             assert!(!msg.contains(TEST_PW));
             assert!(!msg.contains(FIXTURE_DAT_PW));

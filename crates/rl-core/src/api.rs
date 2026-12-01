@@ -667,7 +667,7 @@ pub enum RestoreSource {
     /// file; an encrypted file without it is refused with the typed
     /// "it needs a password" before any KDF round runs.
     WalletDat {
-        /// The `wallet.dat` path (an `OsStr`; a symlink is followed).
+        /// The `wallet.dat` path (an `OsStr`; a symlink is refused).
         path: PathBuf,
         /// The file's own passphrase (Core's), if the file is locked.
         password: Option<SecretString>,
@@ -738,6 +738,10 @@ pub fn import_source_reads(source: &RestoreSource, network: Chain) -> bool {
 /// wallet diverge the moment Core writes to one of its keys. The CLI
 /// repeats the same sentence in its `--wallet-dat` help line.
 pub const WALLET_DAT_ONE_WALLET_WARNING: &str = "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here.";
+
+/// The warning line of a wallet-file restore whose file Core had not closed
+/// when it was copied (P6-X148).
+pub use rl_wallet::import::COPIED_WHILE_OPEN as WALLET_DAT_COPIED_OPEN_WARNING;
 
 /// Info returned by create/restore. `words` is returned **once** (PLAN §4.7)
 /// — the UI must show it for backup and never store it again.

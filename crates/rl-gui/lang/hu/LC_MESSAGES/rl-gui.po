@@ -212,6 +212,9 @@ msgstr "Már van ilyen nevű tárca. Válasszon másik nevet."
 msgid "About"
 msgstr "Névjegy"
 
+msgid "About this import"
+msgstr "Erről az importálásról"
+
 msgid "About {} left"
 msgstr "Kb. {} hátra"
 
@@ -623,6 +626,9 @@ msgstr "Exportáláskor egyszerű szöveges CSV-fájl készül a tárca kiválas
 msgid "Close"
 msgstr "Bezárás"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Importálás előtt zárja be a Raptoreum Core-t. Utána csak az egyik tárcát használja: a Core által új kulcsokra kapott érmék itt nem látszanak."
+
 msgid "Close anyway"
 msgstr "Mindenképpen bezárás"
 
@@ -766,6 +772,9 @@ msgstr "Tranzakcióazonosító másolása"
 
 msgid "Copy {}"
 msgstr "{} másolása"
+
+msgid "Core wallet file"
+msgstr "Core-tárcafájl"
 
 msgid "Could not open the explorer: {}"
 msgstr "Nem sikerült megnyitni a blokkböngészőt: {}"
@@ -1072,6 +1081,9 @@ msgstr "Adja meg azt a jelszót, amellyel a mentés készült."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Adja meg a dumpwallet paranccsal létrehozott tárcaexportfájl útvonalát"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Adja meg a wallet.dat fájl elérési útját"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Adja meg a kétfaktoros hitelesítés (2FA) bekapcsolásakor elmentett visszaállítási kódot és a jelszavát. Ezzel kikapcsolja a 2FA-t, a tárca pedig zárolva marad."
@@ -1435,6 +1447,9 @@ msgstr "Legutóbbi kiadás: {} · frissítés érhető el"
 
 msgid "Leave"
 msgstr "Kilépés"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Hagyja üresen, ha a tárcának nincs jelszava"
 
 msgid "Leave onboarding?"
 msgstr "Kilép a tárca beállításából?"
@@ -2117,6 +2132,15 @@ msgstr "Raptor Lite — komponenskészlet 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "A Raptoreum Core dumpwallet parancsának kimenete"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Másoláskor a fájl meg volt nyitva a Raptoreum Core-ban, ezért a legújabb kulcsok hiányozhatnak belőle. A biztonság kedvéért zárja be a Raptoreum Core-t, és importálja újra a fájlt."
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum Core-jelszó"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "A Raptoreum Core wallet.dat fájlja"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Csak a Raptoreum hálózati partnereihez csatlakozik. Hosszú előzményű kulcs vagy tárca átvizsgálása egy órát vagy akár többet is igénybe vehet."
 
@@ -2200,6 +2224,9 @@ msgstr "Tárca visszaállítása"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "A visszaállítás megszakítva. A megadott visszaállítási szavak törölve."
+
+msgid "Restore from a Core wallet file"
+msgstr "Visszaállítás Core-tárcafájlból"
 
 msgid "Restore from a backup file"
 msgstr "Visszaállítás biztonsági mentési fájlból"
@@ -2978,6 +3005,9 @@ msgstr "A blokkböngésző az Ön böngészőjében nyílik meg. A webhely látn
 msgid "This password is too common. Choose another."
 msgstr "Ez a jelszó túl gyakori. Válasszon másikat."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Ez a jelszó túl gyenge a Raptor Lite-hoz. Válasszon alább egy újat."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Ez a fizetési link nulla összegű fizetést kér"
 
@@ -3040,6 +3070,12 @@ msgstr "A tárcában nincs ilyen egyedi {}: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ez a tárca nem tulajdonosa az eszköznek, ezért nem bocsáthat ki belőle új egységeket."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Ennek a tárcafájlnak nincs jelszava. Hagyja üresen ezt a mezőt, és válasszon alább új jelszót."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Ez a tárcafájl zárolt. Adja meg a jelszavát."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Ebben a tárcában nincsenek most küldhető érmék."
@@ -3112,6 +3148,9 @@ msgstr "Ma"
 
 msgid "Toggle WIF visibility"
 msgstr "WIF láthatóságának átkapcsolása"
+
+msgid "Toggle wallet password visibility"
+msgstr "Tárcajelszó megjelenítése vagy elrejtése"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "A tárcán kívüli címre kibocsátott tokenek ahhoz tartoznak, aki a cím felett rendelkezik. Ez a tárca nem látja és nem tudja mozgatni őket."
@@ -3332,8 +3371,14 @@ msgstr "Használjon legfeljebb 1 tizedesjegyet"
 msgid "Use at most {} decimal places"
 msgstr "Használjon legfeljebb {} tizedesjegyet"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Mostantól csak az egyik tárcát használja: a Raptoreum Core által új kulcsokra kapott érmék itt nem látszanak."
+
 msgid "Use this address"
 msgstr "Cím használata"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Ez a jelszó legyen a Raptor Lite jelszava is"
 
 msgid "Used"
 msgstr "Használt"
@@ -3493,6 +3538,9 @@ msgstr "Írja le a szavakat"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Írja le őket most. Később a Beállítások → Biztonság alatt a jelszava megadásával újra megtekintheti őket."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Hibás Raptoreum Core-jelszó"
 
 msgid "Wrong password"
 msgstr "Hibás jelszó"
@@ -4015,6 +4063,9 @@ msgstr "megerősítésre vár"
 
 msgid "waiting for confirmation time"
 msgstr "várakozás a megerősítés időpontjára"
+
+msgid "wallet.dat file path"
+msgstr "A wallet.dat fájl elérési útja"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "csak megfigyelésre – az egyenlegek láthatók, küldeni nem lehet"

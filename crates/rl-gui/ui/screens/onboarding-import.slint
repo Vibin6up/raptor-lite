@@ -19,7 +19,7 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
-import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
+import { KitButton, KitField, KitListRow, KitScrollbar, KitToggle } from "../components/kit.slint";
 import { KitTextButton } from "../components/kit.slint"; // P6-V28
 import { ScanProgress, ScanStep } from "../components/scan-progress.slint"; // P6-X60, P6-X63b
 import { ModeCards } from "../components/mode-cards.slint"; // P6-X63b: the restore screen's cards
@@ -59,6 +59,12 @@ export global OnboardingImport {
     // result: the form focuses the password field on every bump (the
     // WIF field's focus-seq model, its own sequence).
     in property<int> dat-pw-focus-seq: 0;
+    // P6-X148: the Core password is the new wallet's password too (the switch
+    // under it; only one that meets the rule can be), and the line that says
+    // the typed one is too weak.
+    in-out property<bool> dat-keep: false;
+    in property<bool> dat-keep-ok: false;
+    in property<bool> dat-weak: false;
     in property<string> source-error: ""; // the SELECTED source's field error
     // P6-X135: bumped by the VM when the key's sentence lands (the pre-check
     // or a Core refusal about the source): the form scrolls the field into
@@ -114,6 +120,11 @@ export global OnboardingImport {
     callback import-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
+    // P6-X148: the Core password was edited (or the name) / its field was left
+    // / the switch under it was moved.
+    callback dat-password-edited(t: string, name: string);
+    callback dat-password-left(t: string);
+    callback dat-keep-changed(keep: bool);
     // P6-X121: the repeat field lost the focus.
     callback confirm-blurred(password: string, confirm: string);
     callback confirm-edited;
@@ -147,6 +158,12 @@ export component OnboardingImportScreen inherits FocusScope {
         // P7-W3: the wallet file's password field counts too.
         || OnboardingImport.dat-password-error != "";
 
+    // P6-X148: the wallet-file form asks for the new password under the Core
+    // password (in an `if` block: no ids out here): these bring its fields
+    // into focus, as `pw-field` / `cf-field` for the other sources.
+    property<int> new-pw-seq: 0;
+    property<int> new-cf-seq: 0;
+
     // The source fields sit in `if` blocks (no ids out here): each binds
     // its `focus-seq` straight to the global (the VM's own bumps — the
     // pre-check, a blur and a Core refusal about the source — arrive
@@ -167,6 +184,12 @@ export component OnboardingImportScreen inherits FocusScope {
         if (OnboardingImport.name-error != "") {
             name-field.focus();
             root.reveal(name-field.absolute-position.y, name-field.height);
+        } else if (OnboardingImport.source-sel == 3) {
+            if (OnboardingImport.password-error != "") {
+                root.new-pw-seq += 1;
+            } else if (OnboardingImport.confirm-error != "") {
+                root.new-cf-seq += 1;
+            }
         } else if (OnboardingImport.password-error != "") {
             pw-field.focus();
             root.reveal(pw-field.absolute-position.y, pw-field.height);
@@ -272,53 +295,64 @@ export component OnboardingImportScreen inherits FocusScope {
                             // P6-V20: the name matters to the rule.
                             changed value => {
                                 OnboardingImport.password-edited(OnboardingImport.password, self.value);
+                                OnboardingImport.dat-password-edited(OnboardingImport.dat-password, self.value);
                             }
                             submitted => { root.submit(); }
                         }
 
-                        // Password + confirm as a side-by-side pair (P5-A2-1).
-                        pw-cf-row := HorizontalLayout {
+                        // P6-X148: the wallet-file form asks for its password
+                        // further down, under the Core password: this group
+                        // takes no height then.
+                        vault-pw := VerticalLayout {
                             width: parent.width;
                             spacing: Theme.s2;
                             cross-axis-alignment: center;
+                            visible: OnboardingImport.source-sel != 3;
+                            height: OnboardingImport.source-sel != 3 ? self.preferred-height : 0;
 
-                            pw-field := KitField {
-                                label: @tr("Vault password");
-                                password: true;
-                                value <=> OnboardingImport.password;
-                                error: OnboardingImport.password-error;
-                                placeholder: @tr("Choose a strong password");
-                                width: (parent.width - Theme.s2) / 2;
-                                reveal-toggle: true;
-                                // P6-V20: the live checklist.
-                                changed value => {
-                                    OnboardingImport.password-edited(self.value, OnboardingImport.name);
+                            // Password + confirm as a side-by-side pair (P5-A2-1).
+                            pw-cf-row := HorizontalLayout {
+                                width: parent.width;
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                pw-field := KitField {
+                                    label: @tr("Vault password");
+                                    password: true;
+                                    value <=> OnboardingImport.password;
+                                    error: OnboardingImport.password-error;
+                                    placeholder: @tr("Choose a strong password");
+                                    width: (parent.width - Theme.s2) / 2;
+                                    reveal-toggle: true;
+                                    // P6-V20: the live checklist.
+                                    changed value => {
+                                        OnboardingImport.password-edited(self.value, OnboardingImport.name);
+                                    }
+                                    // P6-X121: a mismatch can be mended here too.
+                                    edited => {
+                                        if (OnboardingImport.confirm-error != "") {
+                                            OnboardingImport.confirm-edited();
+                                        }
+                                    }
+                                    submitted => { root.submit(); }
                                 }
-                                // P6-X121: a mismatch can be mended here too.
-                                edited => {
-                                    if (OnboardingImport.confirm-error != "") {
+
+                                cf-field := KitField {
+                                    label: @tr("Repeat the password");
+                                    password: true;
+                                    value <=> OnboardingImport.confirm-password;
+                                    error: OnboardingImport.confirm-error;
+                                    placeholder: @tr("Type it again");
+                                    width: (parent.width - Theme.s2) / 2;
+                                    // P6-X121: a stale mismatch line goes while the user fixes it.
+                                    edited => {
                                         OnboardingImport.confirm-edited();
                                     }
+                                    left-field => {
+                                        OnboardingImport.confirm-blurred(OnboardingImport.password, OnboardingImport.confirm-password);
+                                    }
+                                    submitted => { root.submit(); }
                                 }
-                                submitted => { root.submit(); }
-                            }
-
-                            cf-field := KitField {
-                                label: @tr("Repeat the password");
-                                password: true;
-                                value <=> OnboardingImport.confirm-password;
-                                error: OnboardingImport.confirm-error;
-                                placeholder: @tr("Type it again");
-                                width: (parent.width - Theme.s2) / 2;
-                                // P6-X121: a stale mismatch line goes while the user fixes it.
-                                edited => {
-                                    OnboardingImport.confirm-edited();
-                                }
-                                left-field => {
-                                    OnboardingImport.confirm-blurred(OnboardingImport.password, OnboardingImport.confirm-password);
-                                }
-                                submitted => { root.submit(); }
-                            }
                         }
 
                         checklist := KitPasswordChecklist {
@@ -336,6 +370,7 @@ export component OnboardingImportScreen inherits FocusScope {
                             width: parent.width;
                             accessible-role: AccessibleRole.text;
                             accessible-label: self.text;
+                        }
                         }
 
                         // Which source the keys come from (decision 1): four
@@ -488,6 +523,13 @@ export component OnboardingImportScreen inherits FocusScope {
                                 error: OnboardingImport.dat-password-error;
                                 placeholder: @tr("Leave empty if the wallet has none");
                                 width: (parent.width - Theme.s2);
+                                // P6-X148: may it be the new wallet's too?
+                                changed value => {
+                                    OnboardingImport.dat-password-edited(self.value, OnboardingImport.name);
+                                }
+                                left-field => {
+                                    OnboardingImport.dat-password-left(OnboardingImport.dat-password);
+                                }
                                 property<int> focus-seq: OnboardingImport.dat-pw-focus-seq;
                                 changed focus-seq => {
                                     dat-pw-field.focus();
@@ -504,6 +546,96 @@ export component OnboardingImportScreen inherits FocusScope {
                                 clicked => {
                                     OnboardingImport.dat-revealed = !OnboardingImport.dat-revealed;
                                 }
+                            }
+                        }
+
+                        // P6-X148 (the owner, 12-01): the new wallet's password —
+                        // the Core password again (a switch, only for one that
+                        // meets the rule) or a new one, typed twice. An unlocked
+                        // file has no Core password: only the new one shows.
+                        if OnboardingImport.source-sel == 3 : dat-new := VerticalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+
+                            if OnboardingImport.dat-password != "" : keep-row := HorizontalLayout {
+                                alignment: start;
+                                width: parent.width;
+
+                                keep-toggle := KitToggle {
+                                    label: @tr("Use this password for Raptor Lite too");
+                                    room: parent.width;
+                                    disabled: !OnboardingImport.dat-keep-ok;
+                                    checked <=> OnboardingImport.dat-keep;
+                                    changed => {
+                                        OnboardingImport.dat-keep-changed(OnboardingImport.dat-keep);
+                                    }
+                                }
+                            }
+
+                            if OnboardingImport.dat-weak : dat-weak-t := Text {
+                                text: @tr("This password is too weak for Raptor Lite. Choose a new one below.");
+                                color: Theme.warning;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                width: parent.width;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: self.text;
+                            }
+
+                            if !OnboardingImport.dat-keep : HorizontalLayout {
+                                width: parent.width;
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                new-pw := KitField {
+                                    label: @tr("Vault password");
+                                    password: true;
+                                    value <=> OnboardingImport.password;
+                                    error: OnboardingImport.password-error;
+                                    placeholder: @tr("Choose a strong password");
+                                    width: (parent.width - Theme.s2) / 2;
+                                    reveal-toggle: true;
+                                    property<int> focus-seq: root.new-pw-seq;
+                                    changed focus-seq => {
+                                        new-pw.focus();
+                                        root.reveal(new-pw.absolute-position.y, new-pw.height);
+                                    }
+                                    changed value => {
+                                        OnboardingImport.password-edited(self.value, OnboardingImport.name);
+                                    }
+                                    edited => {
+                                        if (OnboardingImport.confirm-error != "") {
+                                            OnboardingImport.confirm-edited();
+                                        }
+                                    }
+                                    submitted => { root.submit(); }
+                                }
+
+                                new-cf := KitField {
+                                    label: @tr("Repeat the password");
+                                    password: true;
+                                    value <=> OnboardingImport.confirm-password;
+                                    error: OnboardingImport.confirm-error;
+                                    placeholder: @tr("Type it again");
+                                    width: (parent.width - Theme.s2) / 2;
+                                    property<int> focus-seq: root.new-cf-seq;
+                                    changed focus-seq => {
+                                        new-cf.focus();
+                                        root.reveal(new-cf.absolute-position.y, new-cf.height);
+                                    }
+                                    edited => {
+                                        OnboardingImport.confirm-edited();
+                                    }
+                                    left-field => {
+                                        OnboardingImport.confirm-blurred(OnboardingImport.password, OnboardingImport.confirm-password);
+                                    }
+                                    submitted => { root.submit(); }
+                                }
+                            }
+
+                            if !OnboardingImport.dat-keep : KitPasswordChecklist {
+                                checks: OnboardingImport.checks;
+                                width: parent.width;
                             }
                         }
 
@@ -721,7 +853,9 @@ export component OnboardingImportScreen inherits FocusScope {
                 footer-import := KitButton {
                     text: @tr("Import wallet");
                     // P6-V20: enabled only when Core's rule passes.
-                    disabled: OnboardingImport.import-in-flight || !OnboardingImport.checks.ok;
+                    // P6-X148: a kept Core password has met it already.
+                    disabled: OnboardingImport.import-in-flight
+                        || !(OnboardingImport.checks.ok || (OnboardingImport.source-sel == 3 && OnboardingImport.dat-keep));
                     clicked => {
                         root.submit();
                     }

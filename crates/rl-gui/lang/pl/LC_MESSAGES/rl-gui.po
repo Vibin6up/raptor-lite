@@ -209,6 +209,9 @@ msgstr "Portfel o tej nazwie już istnieje. Wybierz inną nazwę."
 msgid "About"
 msgstr "O programie"
 
+msgid "About this import"
+msgstr "O tym imporcie"
+
 msgid "About {} left"
 msgstr "Pozostało około {}"
 
@@ -617,6 +620,9 @@ msgstr "Eksport utworzy plik CSV w postaci zwykłego tekstu ze wszystkimi transa
 msgid "Close"
 msgstr "Zamknij"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Zamknij Raptoreum Core przed importem. Potem używaj tylko jednego z dwóch portfeli: monet, które Core otrzyma na nowe klucze, tutaj nie widać."
+
 msgid "Close anyway"
 msgstr "Zamknij mimo to"
 
@@ -760,6 +766,9 @@ msgstr "Kopiuj identyfikator transakcji"
 
 msgid "Copy {}"
 msgstr "Kopiuj {}"
+
+msgid "Core wallet file"
+msgstr "Plik portfela Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Nie udało się otworzyć eksploratora: {}"
@@ -1069,6 +1078,9 @@ msgstr "Wpisz hasło użyte do utworzenia kopii zapasowej."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Wpisz ścieżkę do pliku eksportu utworzonego przez dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Wpisz ścieżkę do pliku wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Wpisz kod resetowania zapisany przy włączaniu uwierzytelniania dwuskładnikowego (2FA) oraz hasło. Spowoduje to wyłączenie 2FA. Portfel pozostanie zablokowany."
@@ -1423,6 +1435,9 @@ msgstr "Najnowsza wersja: {}  ·  dostępna aktualizacja"
 
 msgid "Leave"
 msgstr "Wyjdź"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Zostaw puste, jeśli portfel nie ma hasła"
 
 msgid "Leave onboarding?"
 msgstr "Wyjść z konfiguracji?"
@@ -2102,6 +2117,15 @@ msgstr "Raptor Lite — zestaw komponentów 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Plik wygenerowany poleceniem dumpwallet w Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Podczas kopiowania plik był otwarty w Raptoreum Core, więc może w nim brakować najnowszych kluczy. Dla pewności zamknij Raptoreum Core i zaimportuj plik ponownie."
+
+msgid "Raptoreum Core password"
+msgstr "Hasło Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Plik wallet.dat z Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Tylko peery Raptoreum. Wczytanie długiej historii klucza lub portfela może potrwać godzinę lub dłużej."
 
@@ -2185,6 +2209,9 @@ msgstr "Przywróć portfel"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Anulowano przywracanie. Słowa odzyskiwania usunięto z formularza"
+
+msgid "Restore from a Core wallet file"
+msgstr "Przywróć z pliku portfela Core"
 
 msgid "Restore from a backup file"
 msgstr "Przywróć z pliku kopii zapasowej"
@@ -2957,6 +2984,9 @@ msgstr "Eksplorator bloków otworzy się w przeglądarce. Witryna pozna Twój ad
 msgid "This password is too common. Choose another."
 msgstr "To hasło jest zbyt często używane. Wybierz inne."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "To hasło jest za słabe dla Raptor Lite. Wybierz nowe poniżej."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Ten link do płatności wskazuje kwotę równą zeru"
 
@@ -3019,6 +3049,12 @@ msgstr "Ten portfel nie zawiera unikalnych {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ten portfel nie jest właścicielem tego aktywa, więc nie może emitować jego jednostek."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Ten plik portfela nie ma hasła. Zostaw to pole puste i wybierz nowe hasło poniżej."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Ten plik portfela jest zablokowany. Wpisz jego hasło."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Ten portfel nie ma monet, które można teraz wysłać."
@@ -3091,6 +3127,9 @@ msgstr "Dziś"
 
 msgid "Toggle WIF visibility"
 msgstr "Przełącz widoczność WIF"
+
+msgid "Toggle wallet password visibility"
+msgstr "Pokaż lub ukryj hasło portfela"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokeny wyemitowane na adres poza tym portfelem należą do osoby, która ma nad nim kontrolę. Ten portfel nie może ich wyświetlić ani przenieść."
@@ -3311,8 +3350,14 @@ msgstr "Użyj maksymalnie 1 miejsca po przecinku"
 msgid "Use at most {} decimal places"
 msgstr "Maksymalna liczba miejsc po przecinku: {}"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Od teraz używaj tylko jednego z dwóch portfeli: monet, które Raptoreum Core otrzyma na nowe klucze, tutaj nie widać."
+
 msgid "Use this address"
 msgstr "Użyj tego adresu"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Użyj tego hasła także w Raptor Lite"
 
 msgid "Used"
 msgstr "Użyty"
@@ -3472,6 +3517,9 @@ msgstr "Zapisz słowa"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Zapisz je teraz. Później możesz je ponownie wyświetlić w sekcji „Ustawienia → Bezpieczeństwo” po podaniu hasła."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Błędne hasło Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Błędne hasło"
@@ -3982,6 +4030,9 @@ msgstr "oczekiwanie na potwierdzenie"
 
 msgid "waiting for confirmation time"
 msgstr "oczekiwanie na ustalenie czasu potwierdzenia"
+
+msgid "wallet.dat file path"
+msgstr "Ścieżka do pliku wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "tylko do odczytu — można zobaczyć salda, nie można wysyłać"

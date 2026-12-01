@@ -36,6 +36,9 @@ export global OnboardingServices {
     // has no array `length()`, so emptiness is computed in the VM).
     in property<[string]> import-warnings: [];
     in property<bool> has-import-warnings: false;
+    // P6-X148: the lines come from a Core wallet file. One of them always says
+    // to use only one of the two wallets, so nothing need be left behind.
+    in property<bool> import-of-core-file: false;
     callback fiat-price-changed(v: bool);
     callback update-check-changed(v: bool);
     // P6-X105: the name-check switch moved — written at once (the same door
@@ -380,7 +383,9 @@ export component OnboardingServicesScreen inherits FocusScope {
                             padding: Theme.s3;
 
                             warn-title-t := Text {
-                                text: @tr("Your import left some items behind");
+                                text: OnboardingServices.import-of-core-file
+                                    ? @tr("About this import")
+                                    : @tr("Your import left some items behind");
                                 color: Theme.warning;
                                 font-size: Theme.t-body;
                                 font-weight: 600;

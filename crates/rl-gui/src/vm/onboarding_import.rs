@@ -244,6 +244,15 @@ pub struct OnboardingImportVm {
     /// — the file's row has its own error line, so a wrong password keeps
     /// the file row clean and lands red at this field instead.
     dat_password_error: String,
+    /// P6-X148: the typed Core password meets the rule for a wallet's own
+    /// password (an empty one doesn't).
+    dat_rule_ok: bool,
+    /// P6-X148: the typed Core password is too weak, said once its field has
+    /// been left (not while it is being typed).
+    dat_weak: bool,
+    /// P6-X148: the user wants the Core password for the new wallet as well
+    /// (until they switch it off).
+    dat_keep_wanted: bool,
     /// P7-W3: the wallet file's password field focus sequence — bumped when
     /// a password refusal (wrong password / the locked file needs one)
     /// lands from a result; the screen focuses the field on every bump
@@ -291,6 +300,9 @@ impl OnboardingImportVm {
             dialog_dropped: false,
             dump_choice_seq: 0,
             dat_password_error: String::new(),
+            dat_rule_ok: false,
+            dat_weak: false,
+            dat_keep_wanted: true,
             dat_pw_focus_seq: 0,
         }
     }
@@ -550,6 +562,7 @@ impl OnboardingImportVm {
         // row alone — a switch clears it too (its field comes off with
         // the row).
         self.dat_password_error.clear();
+        self.reset_dat_password();
     }
 
     /// P7-S3: a month row was picked (0 = "I don't know"). Bounded like the
@@ -715,6 +728,53 @@ impl OnboardingImportVm {
         }
     }
 
+    /// P6-X148: the Core password (or the wallet's name) was edited: may it
+    /// be the new wallet's password too? A standing "too weak" goes as soon
+    /// as it isn't any more.
+    pub fn dat_password_edited(&mut self, password: &str, name: &str) {
+        self.dat_rule_ok =
+            !password.is_empty() && password_checklist::problem_message(password, name).is_none();
+        if self.dat_rule_ok || password.is_empty() {
+            self.dat_weak = false;
+        }
+        self.dat_password_error.clear();
+    }
+
+    /// P6-X148: the Core password's field was left: a weak one is said now.
+    pub fn dat_password_left(&mut self, password: &str) {
+        self.dat_weak = !password.is_empty() && !self.dat_rule_ok;
+    }
+
+    /// P6-X148: the switch under the Core password.
+    pub fn dat_keep_changed(&mut self, keep: bool) {
+        self.dat_keep_wanted = keep;
+    }
+
+    /// P6-X148: the new wallet gets the Core password.
+    #[must_use]
+    pub const fn dat_keep(&self) -> bool {
+        matches!(self.source_sel, Source::WalletDat) && self.dat_keep_wanted && self.dat_rule_ok
+    }
+
+    /// P6-X148: the Core password may be kept (the switch can be used).
+    #[must_use]
+    pub const fn dat_rule_ok(&self) -> bool {
+        self.dat_rule_ok
+    }
+
+    /// P6-X148: the "too weak" line shows.
+    #[must_use]
+    pub const fn dat_weak(&self) -> bool {
+        self.dat_weak
+    }
+
+    /// P6-X148: the Core password's field was emptied by the app.
+    pub fn reset_dat_password(&mut self) {
+        self.dat_rule_ok = false;
+        self.dat_weak = false;
+        self.dat_keep_wanted = true;
+    }
+
     /// P6-X121: the repeat field lost the focus: it says its mismatch there,
     /// not only on the submit (an empty field has nothing to say yet).
     pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
@@ -818,6 +878,7 @@ impl OnboardingImportVm {
         // P7-W3: the wallet file's password error goes with the emptied
         // fields too (a fresh visit starts clean at both fields).
         self.dat_password_error.clear();
+        self.reset_dat_password();
         // P7-S3: the month pick goes with the emptied fields — a fresh
         // visit starts at "I don't know".
         self.birthday_sel = 0;
@@ -1451,6 +1512,50 @@ mod tests {
 
     /// P7-W3: switching the source clears the password field's error (the
     /// field itself leaves the form with the row).
+    /// P6-X148: the Core password can be the new wallet's only when it meets
+    /// the rule; the switch starts on; too weak is said once the field is
+    /// left and goes as soon as it isn't.
+    #[test]
+    fn walletdat_the_core_password_is_kept_only_when_it_meets_the_rule() {
+        const CORE_PW: &str = "Gu7$hYp2!kMz";
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        assert!(!vm.dat_keep(), "an empty field has nothing to keep");
+        vm.dat_password_edited("short", "imp");
+        assert!(!vm.dat_keep());
+        assert!(!vm.dat_weak(), "not while it is being typed");
+        vm.dat_password_left("short");
+        assert!(vm.dat_weak());
+        vm.dat_password_edited("shorter", "imp");
+        assert!(vm.dat_weak(), "still too weak");
+        vm.dat_password_edited(CORE_PW, "imp");
+        assert!(!vm.dat_weak());
+        assert!(vm.dat_rule_ok() && vm.dat_keep(), "kept by default");
+        vm.dat_keep_changed(false);
+        assert!(!vm.dat_keep(), "the user wants a new one");
+        assert!(vm.dat_rule_ok(), "and can go back");
+        vm.dat_keep_changed(true);
+        assert!(vm.dat_keep());
+        // The name counts in the rule: a password that is the name is weak.
+        vm.dat_password_edited(CORE_PW, CORE_PW);
+        assert!(!vm.dat_keep());
+        vm.dat_password_edited(CORE_PW, "imp");
+        assert!(vm.dat_keep());
+        // Emptied: nothing to say, nothing to keep.
+        vm.dat_password_edited("", "imp");
+        vm.dat_password_left("");
+        assert!(!vm.dat_keep() && !vm.dat_weak());
+        // Another source never keeps it, and the choice starts afresh.
+        vm.dat_password_edited(CORE_PW, "imp");
+        vm.dat_keep_changed(false);
+        vm.source_selected(0);
+        assert!(!vm.dat_keep());
+        vm.source_selected(3);
+        assert!(!vm.dat_rule_ok());
+        vm.dat_password_edited(CORE_PW, "imp");
+        assert!(vm.dat_keep(), "on again for a fresh form");
+    }
+
     #[test]
     fn walletdat_source_switch_clears_the_password_error() {
         let mut vm = OnboardingImportVm::new();

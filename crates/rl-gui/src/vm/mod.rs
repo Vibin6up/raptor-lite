@@ -70,7 +70,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rl_core::api::{
     AssetBalance, AssetMintDraft, CoreConfig, CoreError, CoreWarning, Draft, FutureLock,
     HistoryQuery, SecretString, Settings, TxDetail, TxKind, TxKinds, TxSummary, UpdateInfo,
-    WalletInfo, WordError,
+    WALLET_DAT_ONE_WALLET_WARNING, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -2515,6 +2515,7 @@ impl AppVm {
         // P7-W3 — the import wallet file's own password (masked again).
         oi.set_dat_password(SharedString::new());
         oi.set_dat_revealed(false);
+        self.onboarding_import.reset_dat_password();
         // 4 — the review-sheet password and (P6-V19b) code boxes.
         let sr = self.app.global::<SendReview>();
         sr.set_password(SharedString::new());
@@ -2680,6 +2681,7 @@ impl AppVm {
             // (masked again — the field is off with its row).
             g.set_dat_password(SharedString::new());
             g.set_dat_revealed(false);
+            self.onboarding_import.reset_dat_password();
         }
         self.navigate(Screen::OnboardingImport);
     }
@@ -3067,8 +3069,19 @@ impl AppVm {
             self.sync_all();
             return;
         }
-        let password: SecretString = Zeroizing::new(o.get_password().to_string());
-        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
+        // P6-X148: the Core password for the new wallet too (opening the
+        // file checks it), else the one chosen here, typed twice.
+        let keep = self.onboarding_import.dat_keep();
+        let password: SecretString = if keep {
+            dat_password.clone()
+        } else {
+            Zeroizing::new(o.get_password().to_string())
+        };
+        let mut confirm: SecretString = if keep {
+            dat_password.clone()
+        } else {
+            Zeroizing::new(o.get_confirm_password().to_string())
+        };
         let Some(req) = self.onboarding_import.begin_import(
             &name,
             &password,
@@ -3095,6 +3108,7 @@ impl AppVm {
         o.set_confirm_password(SharedString::new());
         o.set_dat_password(SharedString::new());
         o.set_dat_revealed(false);
+        self.onboarding_import.reset_dat_password();
         let fast_cfg = match (req.fast, &self.base_config) {
             (true, Some(base)) => Some(Self::fast_restore_config(base)),
             (true, None) => {
@@ -3229,6 +3243,7 @@ impl AppVm {
                 o.set_wif_revealed(false);
                 o.set_dat_password(SharedString::new());
                 o.set_dat_revealed(false);
+                self.onboarding_import.reset_dat_password();
             }
         }
         if outcome == onboarding_import::CancelImportOutcome::PostVault {
@@ -3644,6 +3659,7 @@ impl AppVm {
                             // braces, masked again).
                             o.set_dat_password(SharedString::new());
                             o.set_dat_revealed(false);
+                            self.onboarding_import.reset_dat_password();
                         }
                         onboarding_import::ImportOutcome::PausedConverge => {
                             // A cancel returned the form but the wallet
@@ -3654,6 +3670,7 @@ impl AppVm {
                             o.set_xpub(SharedString::new());
                             o.set_dat_password(SharedString::new());
                             o.set_dat_revealed(false);
+                            self.onboarding_import.reset_dat_password();
                             self.converge_on_paused_wallet();
                         }
                         onboarding_import::ImportOutcome::None => {
@@ -8535,6 +8552,10 @@ impl AppVm {
         o.set_dat_placeholder(onboarding_import::OnboardingImportVm::dat_placeholder().into());
         o.set_dat_password_error(oi.dat_password_error().into());
         o.set_dat_pw_focus_seq(oi.dat_pw_focus_seq());
+        // P6-X148: keep the Core password, or a new one.
+        o.set_dat_keep(oi.dat_keep());
+        o.set_dat_keep_ok(oi.dat_rule_ok());
+        o.set_dat_weak(oi.dat_weak());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -8727,11 +8748,17 @@ impl AppVm {
                 self.onboarding_import
                     .warnings()
                     .iter()
-                    .map(|w| SharedString::from(w.as_str()))
+                    .map(|w| SharedString::from(crate::vm::messages::import_note(w).as_ref()))
                     .collect::<Vec<_>>()
                     .as_slice(),
             ));
             o.set_has_import_warnings(!self.onboarding_import.warnings().is_empty());
+            o.set_import_of_core_file(
+                self.onboarding_import
+                    .warnings()
+                    .iter()
+                    .any(|w| w == WALLET_DAT_ONE_WALLET_WARNING),
+            );
         }
         if self.sections.toast.dirty {
             self.sections.toast.dirty = false;
@@ -9270,6 +9297,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             });
         },
     );
+    // P6-X148: the Core password was edited or left, and the switch below it.
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_dat_password_edited(move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .dat_password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_dat_password_left(move |t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().dat_password_left(t.as_str());
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_dat_keep_changed(move |keep: bool| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().dat_keep_changed(keep);
+                vm.sync_all();
+            });
+        });
     // P6-X121: the repeat field's blur and edit.
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>().on_confirm_blurred(

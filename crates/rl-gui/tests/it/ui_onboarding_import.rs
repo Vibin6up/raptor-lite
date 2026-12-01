@@ -2173,6 +2173,151 @@ fn leaving_the_form_and_coming_back_shows_the_password_empty() {
     assert_eq!(g().get_dat_password().as_str(), "", "the box shows empty");
 }
 
+/// P6-X148: the wallet-file form with `core_pw` typed as the Core password.
+fn dat_form(core_pw: &str) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
+    app.global::<rl_gui::OnboardingImport>()
+        .set_name("imp".into());
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Raptoreum Core password",
+        -24.0,
+    )
+    .set_accessible_value(core_pw);
+    for _ in 0..10 {
+        flush();
+    }
+    (app, vm)
+}
+
+fn shown(app: &rl_gui::App, label: &str) -> usize {
+    ElementHandle::find_by_accessible_label(app, label)
+        .filter(|e| e.size().height > 0.0)
+        .count()
+}
+
+const KEEP: &str = "Use this password for Raptor Lite too";
+const TOO_WEAK: &str = "This password is too weak for Raptor Lite. Choose a new one below.";
+
+/// P6-X148: an unlocked file has no Core password: no switch, the new
+/// password is asked for once, below; the group for the other sources takes
+/// no room.
+#[test]
+fn x148_without_a_core_password_only_the_new_one_is_asked_for() {
+    let (app, _vm) = dat_form("");
+    assert_eq!(shown(&app, KEEP), 0);
+    assert_eq!(shown(&app, TOO_WEAK), 0);
+    assert!(!app.global::<rl_gui::OnboardingImport>().get_dat_keep());
+    let new_pw = ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::new-pw")
+        .next()
+        .expect("the new password's field");
+    let core_pw = ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::dat-pw-field")
+        .next()
+        .expect("the Core password's field");
+    assert!(
+        new_pw.absolute_position().y > core_pw.absolute_position().y,
+        "asked for under the Core password"
+    );
+    for group in ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::vault-pw") {
+        assert!(group.size().height < 1.0, "{}", group.size().height);
+    }
+    assert_eq!(shown(&app, "Vault password"), 1, "asked for once");
+}
+
+/// P6-X148: a strong Core password is kept by default: no second password
+/// to type, the button works, and the request carries it for both.
+#[test]
+fn x148_a_strong_core_password_is_kept_and_reaches_the_request() {
+    let (app, vm) = dat_form(PASSWORD);
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert!(g.get_dat_keep_ok() && g.get_dat_keep());
+    assert_eq!(shown(&app, KEEP), 1);
+    assert_eq!(shown(&app, TOO_WEAK), 0);
+    assert!(
+        ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::new-pw")
+            .next()
+            .is_none(),
+        "no new password while the old one is kept"
+    );
+    g.set_dump_path("/tmp/wallet.dat".into());
+    let import = ui_focus::control(&*app, "Import wallet");
+    assert_eq!(import.accessible_enabled(), Some(true), "it can be pressed");
+    import.mock_single_click(PointerEventButton::Left);
+    for _ in 0..4 {
+        flush();
+    }
+    let v = vm.lock().expect("vm lock");
+    assert_eq!(v.onboarding_import().password_error(), "");
+    assert_eq!(v.onboarding_import().confirm_error(), "");
+    assert_eq!(v.onboarding_import().source_error(), "");
+    drop(v);
+    assert_eq!(g.get_dat_password().as_str(), "", "wiped on the submit");
+    assert!(!g.get_dat_keep(), "and nothing is kept for the next form");
+}
+
+/// P6-X148: switched off, the new password is asked for and the button
+/// waits for it; switched on again it is not.
+#[test]
+fn x148_the_switch_asks_for_a_new_password() {
+    let (app, _vm) = dat_form(PASSWORD);
+    let g = app.global::<rl_gui::OnboardingImport>();
+    let button = || ui_focus::control(&*app, "Import wallet").accessible_enabled();
+    let switch = || ui_focus::wheel_to(&app, "OnboardingImportScreen::steps-scroll", KEEP, -24.0);
+    assert_eq!(button(), Some(true));
+    click(&*app, &switch());
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(!g.get_dat_keep(), "off");
+    assert!(
+        ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::new-cf")
+            .next()
+            .is_some()
+    );
+    assert_eq!(button(), Some(false), "a new password is needed now");
+    g.set_password("Another-long-pass-77".into());
+    for _ in 0..10 {
+        flush();
+    }
+    assert_eq!(button(), Some(true), "the new one meets the rule");
+    click(&*app, &switch());
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(g.get_dat_keep(), "on again");
+    assert!(
+        ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::new-pw")
+            .next()
+            .is_none()
+    );
+}
+
+/// P6-X148: a weak Core password can't be kept: the switch is off and
+/// disabled, the line says so once the field is left, and the new password's
+/// fields are there.
+#[test]
+fn x148_a_weak_core_password_needs_a_new_one() {
+    let (app, _vm) = dat_form("C0re#pass");
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert!(!g.get_dat_keep_ok() && !g.get_dat_keep());
+    assert_eq!(shown(&app, TOO_WEAK), 0, "not while it is being typed");
+    g.invoke_dat_password_left("C0re#pass".into());
+    for _ in 0..10 {
+        flush();
+    }
+    assert_eq!(shown(&app, TOO_WEAK), 1);
+    assert!(
+        ElementHandle::find_by_element_id(&*app, "OnboardingImportScreen::new-pw")
+            .next()
+            .is_some()
+    );
+    assert_eq!(
+        ui_focus::control(&*app, "Import wallet").accessible_enabled(),
+        Some(false)
+    );
+}
+
 /// P7-W3: a wrong password lands red at the password field, with the focus
 /// on it — the file path stays (driven through the VM: no node needed).
 #[test]
@@ -2274,16 +2419,16 @@ fn damaged_file_lands_red_at_the_file_row() {
 
 /// P7-W3: the keyboard order under the shared file row is the field, then
 /// the "Choose wallet file…" button, then the file's password, its Show
-/// toggle, then the form's next field (the first mode card) — one Tab each.
+/// toggle, then the new password below it (P6-X148) — one Tab each.
 #[test]
 fn wallet_file_tab_order_field_button_password_toggle_next_field() {
     let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
     // Scroll so one viewport holds the whole walk: the file field and the
-    // button ride above the password, "Private" is the form's next field.
+    // button ride above the password, the new password below it.
     ui_focus::wheel_to(
         &app,
         "OnboardingImportScreen::steps-scroll",
-        "Private",
+        "Vault password",
         -24.0,
     );
 
@@ -2324,10 +2469,10 @@ fn wallet_file_tab_order_field_button_password_toggle_next_field() {
     press_key(app.as_ref(), Key::Tab);
     ui_focus::pump();
     let ring = ui_focus::one_ring(app.as_ref(), "the next field");
-    let card = ui_focus::control(app.as_ref(), "Private");
+    let next = ui_focus::control(app.as_ref(), "Vault password");
     assert!(
-        ring.marks(&ui_focus::Bx::of(&card)),
-        "one more Tab press lands on the form's next field"
+        ring.marks(&ui_focus::Bx::of(&next)),
+        "one more Tab press lands on the new password"
     );
 }
 

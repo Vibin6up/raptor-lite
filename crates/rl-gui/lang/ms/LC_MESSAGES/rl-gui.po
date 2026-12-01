@@ -206,6 +206,9 @@ msgstr "Dompet dengan nama ini sudah ada di sini. Pilih nama lain."
 msgid "About"
 msgstr "Perihal"
 
+msgid "About this import"
+msgstr "Tentang import ini"
+
 msgid "About {} left"
 msgstr "Kira-kira {} berbaki"
 
@@ -611,6 +614,9 @@ msgstr "Apabila mengeksport, anda akan mendapat fail CSV dalam format teks biasa
 msgid "Close"
 msgstr "Tutup"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Tutup Raptoreum Core sebelum mengimport. Selepas itu gunakan hanya satu daripada dua dompet: syiling yang diterima Core pada kunci baharu tidak kelihatan di sini."
+
 msgid "Close anyway"
 msgstr "Tutup juga"
 
@@ -754,6 +760,9 @@ msgstr "Salin ID transaksi"
 
 msgid "Copy {}"
 msgstr "Salin {}"
+
+msgid "Core wallet file"
+msgstr "Fail dompet Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Tidak dapat membuka penjelajah blok: {}"
@@ -1060,6 +1069,9 @@ msgstr "Masukkan kata laluan yang digunakan untuk membuat salinan sandaran."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Masukkan laluan ke fail eksport anda yang dihasilkan oleh dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Masukkan laluan ke fail wallet.dat anda"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Masukkan kod set semula yang anda simpan semasa menghidupkan Pengesahan Dua Faktor (2FA), serta kata laluan anda. Tindakan ini mematikan 2FA. Dompet kekal terkunci."
@@ -1402,6 +1414,9 @@ msgstr "Keluaran terkini: {}  ·  kemas kini tersedia"
 
 msgid "Leave"
 msgstr "Keluar"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Biarkan kosong jika dompet tidak mempunyainya"
 
 msgid "Leave onboarding?"
 msgstr "Keluar daripada persediaan?"
@@ -2081,6 +2096,15 @@ msgstr "Raptoreum Klasik"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Hasil arahan dumpwallet Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core sedang membuka fail ini semasa ia disalin, jadi kunci terbaharunya mungkin tiada. Untuk memastikannya, tutup Raptoreum Core dan import fail ini sekali lagi."
+
+msgid "Raptoreum Core password"
+msgstr "Kata laluan Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "wallet.dat daripada Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Hanya menggunakan rakan setara Raptoreum. Pengimbasan kunci atau dompet dengan sejarah transaksi yang panjang boleh mengambil masa sejam atau lebih."
 
@@ -2164,6 +2188,9 @@ msgstr "Pulihkan dompet"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Pemulihan dibatalkan — medan perkataan pemulihan telah dikosongkan"
+
+msgid "Restore from a Core wallet file"
+msgstr "Pulihkan daripada fail dompet Core"
 
 msgid "Restore from a backup file"
 msgstr "Pulihkan daripada fail salinan sandaran"
@@ -2936,6 +2963,9 @@ msgstr "Ini membuka penjelajah blok dalam pelayar anda. Laman itu dapat melihat 
 msgid "This password is too common. Choose another."
 msgstr "Kata laluan ini terlalu biasa. Pilih yang lain."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Kata laluan ini terlalu lemah untuk Raptor Lite. Pilih yang baharu di bawah."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Pautan bayaran ini meminta jumlah sifar"
 
@@ -2998,6 +3028,12 @@ msgstr "Dompet ini tidak memiliki {} unik {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dompet ini tidak memiliki aset ini dan tidak boleh menempanya."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Fail dompet ini tiada kata laluan. Biarkan medan ini kosong dan pilih kata laluan baharu di bawah."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Fail dompet ini berkunci. Masukkan kata laluannya."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Dompet ini tiada syiling yang boleh dihantar sekarang."
@@ -3070,6 +3106,9 @@ msgstr "Hari ini"
 
 msgid "Toggle WIF visibility"
 msgstr "Papar atau sembunyikan WIF"
+
+msgid "Toggle wallet password visibility"
+msgstr "Tunjukkan atau sembunyikan kata laluan dompet"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Token yang ditempa ke alamat di luar dompet ini menjadi milik pihak yang mengawal alamat itu. Dompet ini tidak dapat melihat atau memindahkan token tersebut."
@@ -3290,8 +3329,14 @@ msgstr "Gunakan maksimum 1 tempat perpuluhan"
 msgid "Use at most {} decimal places"
 msgstr "Gunakan maksimum {} tempat perpuluhan"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Mulai sekarang gunakan hanya satu daripada dua dompet: syiling yang diterima Raptoreum Core pada kunci baharu tidak kelihatan di sini."
+
 msgid "Use this address"
 msgstr "Guna alamat ini"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Gunakan kata laluan ini juga untuk Raptor Lite"
 
 msgid "Used"
 msgstr "Digunakan"
@@ -3451,6 +3496,9 @@ msgstr "Catat perkataan pemulihan"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Catat perkataan pemulihan ini sekarang. Anda boleh melihatnya semula dalam Tetapan → Keselamatan dengan memasukkan kata laluan anda."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Kata laluan Raptoreum Core salah"
 
 msgid "Wrong password"
 msgstr "Kata laluan salah"
@@ -3970,6 +4018,9 @@ msgstr "menunggu pengesahan"
 
 msgid "waiting for confirmation time"
 msgstr "menunggu masa pengesahan"
+
+msgid "wallet.dat file path"
+msgstr "laluan fail wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "pantau sahaja — boleh melihat baki, tidak boleh menghantar"

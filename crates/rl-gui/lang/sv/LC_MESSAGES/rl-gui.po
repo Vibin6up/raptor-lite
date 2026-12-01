@@ -206,6 +206,9 @@ msgstr "En plånbok med det namnet finns redan här. Välj ett annat namn."
 msgid "About"
 msgstr "Om"
 
+msgid "About this import"
+msgstr "Om den här importen"
+
 msgid "About {} left"
 msgstr "Ungefär {} kvar"
 
@@ -608,6 +611,9 @@ msgstr "När du exporterar får du en CSV-fil i klartext med alla transaktioner 
 msgid "Close"
 msgstr "Stäng"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Stäng Raptoreum Core innan du importerar. Använd därefter bara en av de två plånböckerna: mynt som Core tar emot på nya nycklar syns inte här."
+
 msgid "Close anyway"
 msgstr "Stäng ändå"
 
@@ -751,6 +757,9 @@ msgstr "Kopiera transaktions-ID"
 
 msgid "Copy {}"
 msgstr "Kopiera {}"
+
+msgid "Core wallet file"
+msgstr "Core-plånboksfil"
 
 msgid "Could not open the explorer: {}"
 msgstr "Kunde inte öppna blockutforskaren: {}"
@@ -1057,6 +1066,9 @@ msgstr "Ange lösenordet som användes när säkerhetskopian skapades."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Ange sökvägen till dumpfilen som dumpwallet skapade"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Ange sökvägen till din wallet.dat-fil"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Ange återställningskoden du sparade när du aktiverade tvåfaktorsautentisering (2FA) och ditt lösenord. Detta stänger av 2FA; plånboken förblir låst."
@@ -1411,6 +1423,9 @@ msgstr "Senaste utgåva: {}  ·  uppdatering tillgänglig"
 
 msgid "Leave"
 msgstr "Lämna"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Lämna tomt om plånboken saknar lösenord"
 
 msgid "Leave onboarding?"
 msgstr "Lämna guiden?"
@@ -2093,6 +2108,15 @@ msgstr "Raptor Lite — komponentkit 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Utdata från dumpwallet i Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core hade filen öppen när den kopierades, så de senaste nycklarna kan saknas. Stäng Raptoreum Core och importera filen igen för säkerhets skull."
+
+msgid "Raptoreum Core password"
+msgstr "Lösenord för Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "wallet.dat från Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Endast nätverksnoder i Raptoreum-nätverket. Att läsa in historiken för en nyckel eller plånbok med lång historik kan ta en timme eller mer."
 
@@ -2176,6 +2200,9 @@ msgstr "Återställ en plånbok"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Återställningen avbröts. Återställningsorden du matade in rensades"
+
+msgid "Restore from a Core wallet file"
+msgstr "Återställ från en Core-plånboksfil"
 
 msgid "Restore from a backup file"
 msgstr "Återställ från en säkerhetskopia"
@@ -2954,6 +2981,9 @@ msgstr "Det här öppnar blockutforskaren i din webbläsare. Webbplatsen får se
 msgid "This password is too common. Choose another."
 msgstr "Detta lösenord är för vanligt. Välj ett annat."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Det här lösenordet är för svagt för Raptor Lite. Välj ett nytt nedan."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Betalningslänken anger noll som betalningsbelopp"
 
@@ -3016,6 +3046,12 @@ msgstr "Plånboken saknar följande unika {}: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Den här plånboken äger inte tillgången och kan därför inte mynta den."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Den här plånboksfilen har inget lösenord. Lämna fältet tomt och välj ett nytt lösenord nedan."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Den här plånboksfilen är låst. Ange dess lösenord."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Denna plånbok har inga mynt den kan skicka just nu."
@@ -3088,6 +3124,9 @@ msgstr "Idag"
 
 msgid "Toggle WIF visibility"
 msgstr "Visa eller dölj WIF"
+
+msgid "Toggle wallet password visibility"
+msgstr "Visa eller dölj plånbokens lösenord"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "De token som myntas till en adress utanför den här plånboken tillhör den som kontrollerar adressen. Plånboken kan varken se eller flytta dem."
@@ -3308,8 +3347,14 @@ msgstr "Använd högst 1 decimal"
 msgid "Use at most {} decimal places"
 msgstr "Använd högst {} decimaler"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Använd från och med nu bara en av de två plånböckerna: mynt som Raptoreum Core tar emot på nya nycklar syns inte här."
+
 msgid "Use this address"
 msgstr "Använd denna adress"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Använd det här lösenordet även för Raptor Lite"
 
 msgid "Used"
 msgstr "Använd"
@@ -3463,6 +3508,9 @@ msgstr "Skriv ner orden"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Skriv ner dem nu; du kan se dem igen senare under Inställningar → Säkerhet med ditt lösenord."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Fel lösenord för Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Fel lösenord"
@@ -3982,6 +4030,9 @@ msgstr "väntar på bekräftelse"
 
 msgid "waiting for confirmation time"
 msgstr "väntar på tidpunkten för bekräftelsen"
+
+msgid "wallet.dat file path"
+msgstr "sökväg till wallet.dat-filen"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "endast bevakning – du kan se saldon men inte skicka"

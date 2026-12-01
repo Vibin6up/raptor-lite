@@ -231,10 +231,13 @@ screen, where **Choose dump file…** opens the system's file dialog, so you pic
 file with your operating system instead of typing its path. **Restore from a Core wallet file**
 opens that same screen on the **Core wallet file** row: **Choose wallet file…** picks Raptoreum
 Core's `wallet.dat`, and the form asks for the file's own **Raptoreum Core password** (leave it
-empty if the wallet has none — close Core before the import, and use only one of the two wallets
-afterwards, because coins Core receives on new keys are not seen here). **Restore from a backup file** opens a
-backup file made
-under **Tools** (see [Back up and restore](#back-up-and-restore)).
+empty if the wallet has none). **Use this password for Raptor Lite too** keeps that password for
+the wallet here; switch it off to choose a new one, which a password too weak for Raptor Lite
+always needs. The file itself is never changed. Close Core before the import, and use only one of
+the two wallets afterwards, because coins Core receives on new keys are not seen here. A file of up
+to 4 GB can be read; a wallet with a very long history takes its time to scan. **Restore from a
+backup file** opens a backup file made under **Tools** (see
+[Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
 

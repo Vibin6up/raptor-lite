@@ -107,8 +107,9 @@ pub enum ImportError {
     #[error("wallet.dat import cancelled")]
     Cancelled,
 
-    /// Both plain `key` and `ckey` records are present — Core never leaves
-    /// both on disk, so the file is a torn encrypt (P7-W1b, W0 P8).
+    /// Plain `key` records beside crypted ones (`ckey` or `chdchain`) — Core
+    /// never leaves both on disk, so the file is a torn encrypt (P7-W1b, W0
+    /// P8).
     #[error("wallet.dat carries both plain key and ckey records")]
     MixedKeyCkey,
 
@@ -149,6 +150,11 @@ pub enum ImportError {
     /// decrypt with the selected master key.
     #[error("wallet.dat hdchain record is damaged")]
     HdCorrupt,
+
+    /// The file holds no private key and no HD chain (an empty or a
+    /// watch-only wallet): there is nothing to restore (P6-X148).
+    #[error("wallet.dat holds no private keys, so there is nothing to restore")]
+    NoPrivateKeys,
 }
 
 impl From<crate::keys::errors::KeyError> for ImportError {

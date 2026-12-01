@@ -212,6 +212,9 @@ msgstr "Ein Wallet mit diesem Namen ist bereits vorhanden. Wählen Sie einen and
 msgid "About"
 msgstr "Über"
 
+msgid "About this import"
+msgstr "Zu diesem Import"
+
 msgid "About {} left"
 msgstr "Noch etwa {}"
 
@@ -602,6 +605,9 @@ msgstr "Mit „Exportieren“ erhalten Sie eine CSV-Datei im Klartext mit allen 
 msgid "Close"
 msgstr "Schließen"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Schließen Sie Raptoreum Core vor dem Import. Verwenden Sie danach nur eine der beiden Wallets: Coins, die Core auf neuen Schlüsseln empfängt, sind hier nicht zu sehen."
+
 msgid "Close anyway"
 msgstr "Trotzdem schließen"
 
@@ -742,6 +748,9 @@ msgstr "Transaktions-ID kopieren"
 
 msgid "Copy {}"
 msgstr "{} kopieren"
+
+msgid "Core wallet file"
+msgstr "Core-Wallet-Datei"
 
 msgid "Could not open the explorer: {}"
 msgstr "Explorer konnte nicht geöffnet werden: {}"
@@ -1048,6 +1057,9 @@ msgstr "Geben Sie das Passwort ein, mit dem die Sicherung erstellt wurde."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Pfad zu Ihrer dumpwallet-Datei eingeben"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Pfad zu Ihrer wallet.dat-Datei eingeben"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Geben Sie den Zurücksetzungscode ein, den Sie gespeichert haben, als Sie die Zwei-Faktor-Authentifizierung (2FA) aktiviert haben, sowie Ihr Passwort. Damit wird 2FA deaktiviert; das Wallet bleibt gesperrt."
@@ -1390,6 +1402,9 @@ msgstr "Neueste Version: {} · Update verfügbar"
 
 msgid "Leave"
 msgstr "Beenden"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Leer lassen, wenn die Wallet keines hat"
 
 msgid "Leave onboarding?"
 msgstr "Einrichtung beenden?"
@@ -2054,6 +2069,15 @@ msgstr "Raptor Lite — Bausteinsatz 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Ausgabe von dumpwallet in Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core hatte diese Datei beim Kopieren geöffnet, daher können die neuesten Schlüssel fehlen. Schließen Sie Raptoreum Core und importieren Sie die Datei zur Sicherheit erneut."
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum-Core-Passwort"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Die wallet.dat von Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Nur Raptoreum-Peers. Bei einem Schlüssel oder Wallet mit langem Transaktionsverlauf kann der Scan eine Stunde oder länger dauern."
 
@@ -2137,6 +2161,9 @@ msgstr "Wallet wiederherstellen"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Wiederherstellung abgebrochen – die Wiederherstellungswörter wurden aus der Eingabe entfernt"
+
+msgid "Restore from a Core wallet file"
+msgstr "Aus einer Core-Wallet-Datei wiederherstellen"
 
 msgid "Restore from a backup file"
 msgstr "Aus Sicherungsdatei wiederherstellen"
@@ -2903,6 +2930,9 @@ msgstr "Dadurch wird der Block-Explorer in Ihrem Browser geöffnet. Die Website 
 msgid "This password is too common. Choose another."
 msgstr "Dieses Passwort wird zu häufig verwendet. Wählen Sie ein anderes."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Dieses Passwort ist für Raptor Lite zu schwach. Wählen Sie unten ein neues."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Dieser Zahlungslink fordert einen Betrag von null an"
 
@@ -2965,6 +2995,12 @@ msgstr "Dieses Wallet enthält folgende eindeutige {} {} nicht."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dieses Wallet besitzt dieses Asset nicht und kann es daher nicht prägen."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Diese Wallet-Datei hat kein Passwort. Lassen Sie dieses Feld leer und wählen Sie unten ein neues Passwort."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Diese Wallet-Datei ist gesperrt. Geben Sie ihr Passwort ein."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Dieses Wallet hat keine Coins, die es jetzt senden kann."
@@ -3037,6 +3073,9 @@ msgstr "Heute"
 
 msgid "Toggle WIF visibility"
 msgstr "WIF-Sichtbarkeit umschalten"
+
+msgid "Toggle wallet password visibility"
+msgstr "Wallet-Passwort ein- oder ausblenden"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokens, die für eine Adresse außerhalb dieses Wallets geprägt werden, gehören der Person, die diese Adresse kontrolliert. Dieses Wallet kann sie weder anzeigen noch übertragen."
@@ -3257,8 +3296,14 @@ msgstr "Maximal 1 Dezimalstelle verwenden"
 msgid "Use at most {} decimal places"
 msgstr "Maximal {} Dezimalstellen verwenden"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Verwenden Sie ab jetzt nur eine der beiden Wallets: Coins, die Raptoreum Core auf neuen Schlüsseln empfängt, sind hier nicht zu sehen."
+
 msgid "Use this address"
 msgstr "Diese Adresse verwenden"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Dieses Passwort auch für Raptor Lite verwenden"
 
 msgid "Used"
 msgstr "Genutzt"
@@ -3415,6 +3460,9 @@ msgstr "Wörter notieren"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Notieren Sie die Wörter jetzt. Unter „Einstellungen → Sicherheit“ können Sie sie später mit Ihrem Passwort erneut anzeigen."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Falsches Raptoreum-Core-Passwort"
 
 msgid "Wrong password"
 msgstr "Falsches Passwort"
@@ -3925,6 +3973,9 @@ msgstr "Warten auf Bestätigung"
 
 msgid "waiting for confirmation time"
 msgstr "Bestätigungszeitpunkt noch nicht bekannt"
+
+msgid "wallet.dat file path"
+msgstr "wallet.dat-Dateipfad"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "Beobachtungsmodus – Guthaben einsehen, keine Zahlungen senden"

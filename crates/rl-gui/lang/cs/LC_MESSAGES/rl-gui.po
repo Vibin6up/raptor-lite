@@ -209,6 +209,9 @@ msgstr "Peněženka s tímto názvem už existuje. Zvolte jiný název."
 msgid "About"
 msgstr "O aplikaci"
 
+msgid "About this import"
+msgstr "O tomto importu"
+
 msgid "About {} left"
 msgstr "Zbývá asi {}"
 
@@ -614,6 +617,9 @@ msgstr "Při exportu získáte nešifrovaný textový soubor CSV se všemi trans
 msgid "Close"
 msgstr "Zavřít"
 
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Před importem zavřete Raptoreum Core. Potom používejte jen jednu z obou peněženek: mince, které Core přijme na nové klíče, zde nejsou vidět."
+
 msgid "Close anyway"
 msgstr "Přesto zavřít"
 
@@ -757,6 +763,9 @@ msgstr "Kopírovat ID transakce"
 
 msgid "Copy {}"
 msgstr "Kopírovat {}"
+
+msgid "Core wallet file"
+msgstr "Soubor peněženky Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Nepodařilo se otevřít průzkumník blockchainu: {}"
@@ -1063,6 +1072,9 @@ msgstr "Zadejte heslo použité při vytvoření zálohy."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Zadejte cestu k souboru s exportem peněženky vytvořenému příkazem dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Zadejte cestu k souboru wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Zadejte resetovací kód, který jste si uložili při zapnutí dvoufaktorového ověření (2FA), a své heslo. Tím se 2FA vypne. Peněženka zůstane zamčená."
@@ -1420,6 +1432,9 @@ msgstr "Nejnovější verze: {} · dostupná aktualizace"
 
 msgid "Leave"
 msgstr "Odejít"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Nechte prázdné, pokud peněženka heslo nemá"
 
 msgid "Leave onboarding?"
 msgstr "Ukončit úvodního průvodce?"
@@ -2102,6 +2117,15 @@ msgstr "Raptor Lite — sada komponent 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Výstup dumpwallet z Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Při kopírování byl tento soubor otevřený v Raptoreum Core, proto v něm mohou chybět nejnovější klíče. Pro jistotu zavřete Raptoreum Core a soubor importujte znovu."
+
+msgid "Raptoreum Core password"
+msgstr "Heslo Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Soubor wallet.dat z Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Připojení pouze k peerům sítě Raptoreum. Načtení dlouhé historie klíče nebo peněženky může trvat hodinu i déle."
 
@@ -2185,6 +2209,9 @@ msgstr "Obnovit peněženku"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Obnova byla zrušena. Zadaná slova pro obnovu byla z formuláře vymazána"
+
+msgid "Restore from a Core wallet file"
+msgstr "Obnovit ze souboru peněženky Core"
 
 msgid "Restore from a backup file"
 msgstr "Obnovit ze záložního souboru"
@@ -2957,6 +2984,9 @@ msgstr "Tím se v prohlížeči otevře průzkumník blockchainu. Web uvidí, kt
 msgid "This password is too common. Choose another."
 msgstr "Toto heslo je příliš běžné. Zvolte jiné."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Toto heslo je pro Raptor Lite příliš slabé. Zvolte níže nové."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Tento platební odkaz požaduje nulovou částku"
 
@@ -3019,6 +3049,12 @@ msgstr "Tato peněženka neobsahuje unikátní {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Tato peněženka nevlastní toto aktivum, takže nemůže vydávat jeho jednotky."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Tento soubor peněženky nemá heslo. Nechte toto pole prázdné a zvolte níže nové heslo."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Tento soubor peněženky je zamčený. Zadejte jeho heslo."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Tato peněženka nemá žádné mince, které by mohla právě teď odeslat."
@@ -3091,6 +3127,9 @@ msgstr "Dnes"
 
 msgid "Toggle WIF visibility"
 msgstr "Přepnout viditelnost WIF"
+
+msgid "Toggle wallet password visibility"
+msgstr "Zobrazit nebo skrýt heslo peněženky"
 
 msgid "Tokens minted to an address outside this wallet belong to whoever holds that address. This wallet can't see or move them."
 msgstr "Tokeny vydané na adresu mimo tuto peněženku patří tomu, kdo má nad touto adresou kontrolu. Tato peněženka je nemůže zobrazit ani převést."
@@ -3311,8 +3350,14 @@ msgstr "Použijte nejvýše 1 desetinné místo"
 msgid "Use at most {} decimal places"
 msgstr "Maximální počet desetinných míst: {}"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Odteď používejte jen jednu z obou peněženek: mince, které Raptoreum Core přijme na nové klíče, zde nejsou vidět."
+
 msgid "Use this address"
 msgstr "Použít tuto adresu"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Použít toto heslo i pro Raptor Lite"
 
 msgid "Used"
 msgstr "Použito"
@@ -3472,6 +3517,9 @@ msgstr "Zapište si slova"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Zapište si je hned. Později si je můžete pomocí hesla znovu zobrazit v nabídce Nastavení → Zabezpečení."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Špatné heslo Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Špatné heslo"
@@ -3982,6 +4030,9 @@ msgstr "čeká na potvrzení"
 
 msgid "waiting for confirmation time"
 msgstr "čeká na čas potvrzení"
+
+msgid "wallet.dat file path"
+msgstr "Cesta k souboru wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "pouze ke sledování — zobrazí zůstatky, platby odesílat nelze"

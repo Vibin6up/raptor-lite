@@ -40,9 +40,11 @@
 //! - The outer root page holds the pair `main` -> 4-byte big-endian page
 //!   number of the sub-database's meta page.
 //!
-//! Bounds: file ≤ 512 MB, ≤ 2,000,000 records, one key or value ≤ 1 MB,
-//! sum of all values ≤ file size, tree depth ≤ 32, a page visited at most
-//! once.
+//! Bounds: file ≤ 4 GB, ≤ 2,000,000 records kept, one key or value kept
+//! ≤ 1 MB, sum of all keys and of all values kept ≤ file size, tree depth
+//! ≤ 32, a page visited at most once. A record the caller doesn't want (the
+//! transactions, nearly all of a big wallet) costs nothing but its key: its
+//! value is neither copied nor followed into its overflow pages.
 //!
 //! `flushed` reports whether every page we read — the two meta pages and
 //! every tree page — carried the LSN Core writes when it closes or makes
@@ -73,9 +75,9 @@ const B_OVERFLOW: u8 = 3;
 const DELETED: u8 = 0x80;
 const MIN_PAGESIZE: u32 = 512;
 const MAX_PAGESIZE: u32 = 65_536;
-/// The file is at most 512 MB.
-const MAX_FILE: usize = 512 * 1024 * 1024;
-/// At most 2,000,000 records.
+/// The file is at most 4 GB (a wallet with millions of transactions).
+pub(crate) const MAX_FILE: u64 = 4 * 1024 * 1024 * 1024;
+/// At most 2,000,000 records are kept.
 const MAX_RECORDS: u64 = 2_000_000;
 /// One key or value is at most 1 MB.
 const MAX_ITEM: u32 = 1024 * 1024;
@@ -88,10 +90,14 @@ const HEADER: usize = 26;
 /// A meta page needs at least up through the `root` field.
 const META_MIN: usize = 92;
 
+/// One record: its key and its value (wiped when dropped).
+type Record = (Vec<u8>, Zeroizing<Vec<u8>>);
+
 /// A Berkeley DB 4.8 `wallet.dat` read in full.
 pub(crate) struct BdbFile {
-    /// Every live record of the `main` sub-database, sorted by key.
-    pub records: Vec<(Vec<u8>, Zeroizing<Vec<u8>>)>,
+    /// Every live record of the `main` sub-database the caller wanted, sorted
+    /// by key.
+    pub records: Vec<Record>,
     /// True when every page read — the two meta pages included — carried
     /// the close/backup LSN (0, 1).
     pub flushed: bool,
@@ -121,13 +127,14 @@ pub(crate) enum BdbError {
 /// Read the `main` sub-database of a Berkeley DB 4.8 `wallet.dat`.
 ///
 /// `bytes` is the whole file, untrusted: any shape is refused with a
-/// [`BdbError`], never a panic. On success the records are sorted by key
-/// and each value is [`Zeroizing`].
-pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
+/// [`BdbError`], never a panic. `skip` sees every live record's key and says
+/// which records to leave out. On success the records are sorted by key and
+/// each value is [`Zeroizing`].
+pub(crate) fn read_main(bytes: &[u8], skip: fn(&[u8]) -> bool) -> Result<BdbFile, BdbError> {
     if bytes.len() < META_MIN {
         return Err(BdbError::Truncated);
     }
-    if bytes.len() > MAX_FILE {
+    if bytes.len() as u64 > MAX_FILE {
         return Err(BdbError::Bounds);
     }
 
@@ -145,8 +152,10 @@ pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
         pgsz: 0,
         n_pages: 0,
         seen: HashSet::new(),
+        skip: |_| false,
         flushed: true,
         records: 0,
+        total_keys: 0,
         total_values: 0,
     };
     r.pgsz = parse_meta(bytes, be, 0)? as usize;
@@ -170,12 +179,8 @@ pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
     // Outer tree: find `main` -> 4-byte big-endian page number of the
     // sub-database's meta page. The values are zeroed like the
     // sub-database's, even though `main` is not itself secret.
-    let mut outer: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut outer: Vec<Record> = Vec::new();
     r.walk(root, &mut outer)?;
-    let outer: Vec<(Vec<u8>, Zeroizing<Vec<u8>>)> = outer
-        .into_iter()
-        .map(|(key, value)| (key, Zeroizing::from(value)))
-        .collect();
     let main_value = outer
         .iter()
         .find(|(key, _)| key.as_slice() == b"main")
@@ -213,13 +218,10 @@ pub(crate) fn read_main(bytes: &[u8]) -> Result<BdbFile, BdbError> {
     let subroot = get32(sm, 88, be).ok_or(BdbError::Truncated)?;
 
     // The wallet records themselves.
-    let mut records: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut records: Vec<Record> = Vec::new();
+    r.skip = skip;
     r.walk(subroot, &mut records)?;
     records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let records = records
-        .into_iter()
-        .map(|(key, value)| (key, Zeroizing::from(value)))
-        .collect();
     Ok(BdbFile {
         records,
         flushed: r.flushed,
@@ -296,8 +298,11 @@ struct Reader<'a> {
     pgsz: usize,
     n_pages: u32,
     seen: HashSet<u32>,
+    /// The records to leave out, by key (none in the outer database).
+    skip: fn(&[u8]) -> bool,
     flushed: bool,
     records: u64,
+    total_keys: u64,
     total_values: u64,
 }
 
@@ -342,7 +347,8 @@ impl<'a> Reader<'a> {
         if tlen > MAX_ITEM {
             return Err(BdbError::Bounds);
         }
-        let mut out: Vec<u8> = Vec::with_capacity(tlen as usize);
+        // Wiped when the chain turns out to be broken.
+        let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(tlen as usize));
         let mut cur = first;
         while (out.len() as u32) < tlen {
             if !self.seen.insert(cur) {
@@ -363,19 +369,19 @@ impl<'a> Reader<'a> {
             let take = avail.min(tlen as usize - out.len());
             out.extend_from_slice(&p.data[HEADER..HEADER + take]);
             if out.len() == tlen as usize {
-                return Ok(out);
+                break;
             }
             if p.next == 0 {
                 return Err(BdbError::BrokenOverflow);
             }
             cur = p.next;
         }
-        Ok(out)
+        Ok(std::mem::take(&mut *out))
     }
 
     /// A leaf page: every live pair (deleted ones skipped, overflow
     /// references resolved) appended to `out`.
-    fn leaf(&mut self, p: &Page<'a>, out: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), BdbError> {
+    fn leaf(&mut self, p: &Page<'a>, out: &mut Vec<Record>) -> Result<(), BdbError> {
         let page = p.data;
         let ent = p.entries as usize;
         if !ent.is_multiple_of(2) {
@@ -435,11 +441,14 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let key = self.item_bytes(page, ko, k)?;
-            let value = self.item_bytes(page, vo, v)?;
-            self.check_bounds(&value)?;
-            if (key.len() as u32) > MAX_ITEM {
-                return Err(BdbError::Bounds);
+            // Counted also when skipped: a crafted table can name one item
+            // thousands of times.
+            self.total_keys = self.bounded(self.total_keys, &key)?;
+            if (self.skip)(&key) {
+                continue;
             }
+            let value = Zeroizing::new(self.item_bytes(page, vo, v)?);
+            self.total_values = self.bounded(self.total_values, &value)?;
             self.records += 1;
             if self.records > MAX_RECORDS {
                 return Err(BdbError::Bounds);
@@ -462,25 +471,20 @@ impl<'a> Reader<'a> {
         Ok(page[off + 3..off + 3 + len].to_vec())
     }
 
-    /// Record and value-size bounds (checked arithmetic).
-    fn check_bounds(&mut self, value: &[u8]) -> Result<(), BdbError> {
-        if (value.len() as u32) > MAX_ITEM {
-            return Err(BdbError::Bounds);
-        }
-        let total = self
-            .total_values
-            .checked_add(value.len() as u64)
+    /// `total` with one more key or value, inside the bounds.
+    fn bounded(&self, total: u64, item: &[u8]) -> Result<u64, BdbError> {
+        let total = total
+            .checked_add(item.len() as u64)
             .ok_or(BdbError::Bounds)?;
-        if total > self.bytes.len() as u64 {
+        if item.len() > MAX_ITEM as usize || total > self.bytes.len() as u64 {
             return Err(BdbError::Bounds);
         }
-        self.total_values = total;
-        Ok(())
+        Ok(total)
     }
 
     /// Depth-first walk of a btree from `start`, appending every leaf
     /// record. A page is visited at most once; depth is capped.
-    fn walk(&mut self, start: u32, out: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), BdbError> {
+    fn walk(&mut self, start: u32, out: &mut Vec<Record>) -> Result<(), BdbError> {
         let mut stack: Vec<(u32, u32)> = vec![(start, 0)];
         while let Some((pgno, depth)) = stack.pop() {
             if depth > MAX_DEPTH {
@@ -514,8 +518,13 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Every record (the tests' shorthand).
+    fn read_all(bytes: &[u8]) -> Result<BdbFile, BdbError> {
+        read_main(bytes, |_| false)
+    }
     use proptest::prelude::*;
 
     // ------------------------------------------------------------------
@@ -760,7 +769,7 @@ mod tests {
     }
 
     /// The simplest good file: one leaf (page 3) with three records.
-    fn basic_file(pgsz: u32, be: bool) -> Vec<u8> {
+    pub(in crate::import) fn basic_file(pgsz: u32, be: bool) -> Vec<u8> {
         let mut w = scaffold(pgsz, be, 2, 3, 4);
         let recs: Vec<Rec> = vec![
             (
@@ -789,7 +798,7 @@ mod tests {
 
     #[test]
     fn one_leaf_roundtrip() {
-        let f = read_main(&basic_file(4096, false)).expect("basic file reads");
+        let f = read_all(&basic_file(4096, false)).expect("basic file reads");
         assert!(f.flushed);
         assert_eq!(f.records.len(), 3);
         let keys: Vec<&[u8]> = f.records.iter().map(|(k, _)| k.as_slice()).collect();
@@ -847,7 +856,7 @@ mod tests {
             3,
             &[(4, b"x".to_vec()), (5, b"y".to_vec()), (6, Vec::new())],
         );
-        let f = read_main(&w.finish()).expect("internal tree reads");
+        let f = read_all(&w.finish()).expect("internal tree reads");
         assert!(f.flushed);
         let keys: Vec<&[u8]> = f.records.iter().map(|(k, _)| k.as_slice()).collect();
         assert_eq!(keys, vec![b"a", b"b", b"c", b"d", b"e", b"f"]);
@@ -872,7 +881,7 @@ mod tests {
             ),
         ];
         w.leaf(3, &recs, 4);
-        let f = read_main(&w.finish()).expect("overflow file reads");
+        let f = read_all(&w.finish()).expect("overflow file reads");
         assert!(f.flushed);
         assert_eq!(f.records.len(), 2);
         assert_eq!(f.records[0].0, b"big");
@@ -900,7 +909,7 @@ mod tests {
             ),
         ];
         w.leaf(3, &recs, 4);
-        let f = read_main(&w.finish()).expect("overflow-key file reads");
+        let f = read_all(&w.finish()).expect("overflow-key file reads");
         assert_eq!(f.records.len(), 2);
         assert_eq!(f.records[0].0, bigk);
         assert_eq!(f.records[0].1.as_slice(), b"1");
@@ -922,14 +931,44 @@ mod tests {
             ),
         ];
         w.leaf(3, &recs, 4);
-        let f = read_main(&w.finish()).expect("deleted-pair file reads");
+        let f = read_all(&w.finish()).expect("deleted-pair file reads");
         assert_eq!(f.records.len(), 1);
         assert_eq!(f.records[0].0, b"live");
     }
 
+    /// P6-X148 (closing review F6): a crafted item table that names one key
+    /// again and again costs the file's own size at most, also when every
+    /// record is left out.
+    #[test]
+    fn x148_one_key_item_named_many_times_is_refused() {
+        let file = |names: u16| {
+            let mut w = scaffold(4096, false, 2, 3, 4);
+            w.leaf(
+                3,
+                &[(
+                    Slot::Inline(vec![7u8; 3000]),
+                    Slot::Inline(b"v".to_vec()),
+                    false,
+                )],
+                4,
+            );
+            let koff = 4096 - 4 - 3004;
+            for i in 0..names {
+                w.put16(3, HEADER as u32 + 4 * u32::from(i), koff as u16);
+                w.put16(3, HEADER as u32 + 4 * u32::from(i) + 2, 4096 - 4);
+            }
+            w.put16(3, 20, names * 2);
+            w.finish()
+        };
+        assert!(read_main(&file(1), |_| true).is_ok());
+        assert!(read_main(&file(5), |_| true).is_ok(), "5 x 3000 < 16384");
+        assert_bdb_err(read_main(&file(6), |_| true), BdbError::Bounds);
+        assert_bdb_err(read_main(&file(6), |_| false), BdbError::Bounds);
+    }
+
     #[test]
     fn byte_swapped_file() {
-        let f = read_main(&basic_file(4096, true)).expect("swapped file reads");
+        let f = read_all(&basic_file(4096, true)).expect("swapped file reads");
         assert!(f.flushed);
         assert_eq!(f.records.len(), 3);
         let keys: Vec<&[u8]> = f.records.iter().map(|(k, _)| k.as_slice()).collect();
@@ -939,7 +978,7 @@ mod tests {
     #[test]
     fn pagesize_512_and_65536() {
         for pgsz in [512u32, 65_536] {
-            let f = read_main(&basic_file(pgsz, false)).expect("reads at this pagesize");
+            let f = read_all(&basic_file(pgsz, false)).expect("reads at this pagesize");
             assert_eq!(f.records.len(), 3);
             assert!(f.flushed);
         }
@@ -960,8 +999,8 @@ mod tests {
 
     #[test]
     fn empty_file() {
-        assert_bdb_err(read_main(b""), BdbError::Truncated);
-        assert_bdb_err(read_main(&[0u8; 40]), BdbError::Truncated);
+        assert_bdb_err(read_all(b""), BdbError::Truncated);
+        assert_bdb_err(read_all(&[0u8; 40]), BdbError::Truncated);
     }
 
     #[test]
@@ -970,7 +1009,7 @@ mod tests {
         assert_eq!(base.len(), 16 * 1024);
         for k in 1..16 {
             let cut = &base[..base.len() * k / 16];
-            assert_bdb_err(read_main(cut), BdbError::Truncated);
+            assert_bdb_err(read_all(cut), BdbError::Truncated);
         }
     }
 
@@ -978,21 +1017,21 @@ mod tests {
     fn wrong_magic() {
         let mut b = basic_file(4096, false);
         b[12] ^= 0xFF;
-        assert_bdb_err(read_main(&b), BdbError::NotBdb);
+        assert_bdb_err(read_all(&b), BdbError::NotBdb);
     }
 
     #[test]
     fn version_eight() {
         let mut b = basic_file(4096, false);
         b[16] = 8;
-        assert_bdb_err(read_main(&b), BdbError::NotBdb);
+        assert_bdb_err(read_all(&b), BdbError::NotBdb);
     }
 
     #[test]
     fn encrypted_flag() {
         let mut b = basic_file(4096, false);
         b[24] = 1;
-        assert_bdb_err(read_main(&b), BdbError::NotBdb);
+        assert_bdb_err(read_all(&b), BdbError::NotBdb);
     }
 
     #[test]
@@ -1024,7 +1063,7 @@ mod tests {
             false,
         )];
         w.leaf(3, &recs, 4);
-        assert_bdb_err(read_main(&w.finish()), BdbError::NoMainDatabase);
+        assert_bdb_err(read_all(&w.finish()), BdbError::NoMainDatabase);
     }
 
     #[test]
@@ -1056,7 +1095,7 @@ mod tests {
             false,
         )];
         w.leaf(3, &recs, 4);
-        assert_bdb_err(read_main(&w.finish()), BdbError::BadMainEntry);
+        assert_bdb_err(read_all(&w.finish()), BdbError::BadMainEntry);
     }
 
     #[test]
@@ -1064,7 +1103,7 @@ mod tests {
         // Internal page 3 lists itself as its only child.
         let mut w = scaffold(4096, false, 2, 3, 4);
         w.internal(3, &[(3, b"s".to_vec())]);
-        assert_bdb_err(read_main(&w.finish()), BdbError::PageCycle);
+        assert_bdb_err(read_all(&w.finish()), BdbError::PageCycle);
     }
 
     #[test]
@@ -1083,7 +1122,7 @@ mod tests {
         // page 5 -> 4 (back), page 6 -> 5, so the chain revisits page 4.
         w.pages[5_usize][16..20].copy_from_slice(&4u32.to_le_bytes());
         w.pages[6_usize][16..20].copy_from_slice(&5u32.to_le_bytes());
-        assert_bdb_err(read_main(&w.finish()), BdbError::PageCycle);
+        assert_bdb_err(read_all(&w.finish()), BdbError::PageCycle);
     }
 
     #[test]
@@ -1092,7 +1131,7 @@ mod tests {
         // Corrupt page 3's item table: point entry 0 past the page.
         let pg3 = 3 * 4096;
         b[pg3 + HEADER..pg3 + HEADER + 2].copy_from_slice(&(4096u16).to_le_bytes());
-        assert_bdb_err(read_main(&b), BdbError::BadPage);
+        assert_bdb_err(read_all(&b), BdbError::BadPage);
     }
 
     #[test]
@@ -1128,7 +1167,7 @@ mod tests {
         w.put16(3, HEADER as u32, 4080);
         w.put16(3, HEADER as u32 + 2, 4084);
         w.leaf_header(3, 2, 4080);
-        assert_bdb_err(read_main(&w.finish()), BdbError::Truncated);
+        assert_bdb_err(read_all(&w.finish()), BdbError::Truncated);
     }
 
     #[test]
@@ -1158,7 +1197,7 @@ mod tests {
             w.leaf_header(pg, 2, voff);
         }
         w.header(4, 0, 5, 1, 65_535, 0, TYPE_OVERFLOW);
-        assert_bdb_err(read_main(&w.finish()), BdbError::BadPage);
+        assert_bdb_err(read_all(&w.finish()), BdbError::BadPage);
     }
 
     #[test]
@@ -1172,7 +1211,7 @@ mod tests {
         w.leaf(3, &recs, 4);
         // Page 5 is the second chain page; break its `next` (16..20).
         w.pages[5_usize][16..20].copy_from_slice(&0u32.to_le_bytes());
-        assert_bdb_err(read_main(&w.finish()), BdbError::BrokenOverflow);
+        assert_bdb_err(read_all(&w.finish()), BdbError::BrokenOverflow);
     }
 
     #[test]
@@ -1191,7 +1230,7 @@ mod tests {
         // Writer layout at hoff 4064: key a @4064, ref a @4068 (pgno 4),
         // key b @4080, ref b @4084 (pgno 5). Force ref b back to page 4.
         w.put32(3, 4088, 4);
-        assert_bdb_err(read_main(&w.finish()), BdbError::PageCycle);
+        assert_bdb_err(read_all(&w.finish()), BdbError::PageCycle);
     }
 
     #[test]
@@ -1210,7 +1249,7 @@ mod tests {
             false,
         )];
         w.leaf(36, &recs, npages as u32);
-        assert_bdb_err(read_main(&w.finish()), BdbError::PageCycle);
+        assert_bdb_err(read_all(&w.finish()), BdbError::PageCycle);
     }
 
     // ------------------------------------------------------------------
@@ -1260,7 +1299,7 @@ mod tests {
                 2 => b.truncate((len % n) as usize),
                 _ => b.truncate(((len % n) / 2) as usize),
             }
-            check_result(read_main(&b), b.len());
+            check_result(read_all(&b), b.len());
         }
 
         #[test]
@@ -1278,7 +1317,7 @@ mod tests {
             let mut b = base.clone();
             let off = (page % n_pages as u32) as usize * 4096 + (slot * 2) as usize;
             b[off..off + 2].copy_from_slice(&val.to_le_bytes());
-            check_result(read_main(&b), b.len());
+            check_result(read_all(&b), b.len());
         }
 
         #[test]
@@ -1290,7 +1329,7 @@ mod tests {
             let n_pages = base.len() / 4096;
             let mut b = base.clone();
             b[(page % n_pages as u32) as usize * 4096 + 25] = ty;
-            check_result(read_main(&b), b.len());
+            check_result(read_all(&b), b.len());
         }
     }
 
@@ -1305,7 +1344,7 @@ mod tests {
             "/tests/data/wallet-regtest-plain.dat"
         );
         let bytes = std::fs::read(path).expect("fixture wallet present");
-        let f = read_main(&bytes).expect("real wallet reads");
+        let f = read_all(&bytes).expect("real wallet reads");
         assert!(f.flushed, "a cleanly stopped Core wallet is flushed");
         assert!(!f.records.is_empty());
         // -keypool=5, 2 new addresses, 1 label (see the card). Core writes

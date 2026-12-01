@@ -323,7 +323,7 @@ fn import_error_beginnings_are_pinned() {
     // this test. P7-W2: every variant — the dump-file ten plus the
     // wallet.dat fourteen — is listed, one to one.
     use rl_wallet::import::ImportError;
-    let cases: [(ImportError, &str); 24] = [
+    let cases: [(ImportError, &str); 25] = [
         (ImportError::InvalidUtf8 { offset: 10 }, "dump file is not"),
         (
             ImportError::MalformedLine {
@@ -437,6 +437,10 @@ fn import_error_beginnings_are_pinned() {
         (
             ImportError::HdCorrupt,
             "wallet.dat hdchain record is damaged",
+        ),
+        (
+            ImportError::NoPrivateKeys,
+            "wallet.dat holds no private keys",
         ),
     ];
     for (e, beginning) in cases {
