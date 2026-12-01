@@ -69,6 +69,10 @@ pub trait PowHasher: Send + Sync {
     /// **stored (little-endian, wire) order** — the bytes Core compares
     /// against `target(nBits)` (byte order per ADR-0002).
     fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32];
+
+    /// This thread has no more hashes for now: give back what it keeps
+    /// between them.
+    fn rest(&self) {}
 }
 
 /// Peer ban-hook seam: a failed verification bans the serving peer.

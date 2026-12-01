@@ -49,6 +49,13 @@ pub fn pow_hash(header: &[u8; 80]) -> Hash256 {
     }
 }
 
+/// Free the 2 MB work buffer [`pow_hash`] keeps for this thread on a CPU
+/// with AES (the next hash makes a new one; the end of the thread frees it
+/// too).
+pub fn release_buffer() {
+    ffi::release_scratch();
+}
+
 /// Test-only (P7-S2): set the AES path of the vendored hash — `0` auto
 /// (detect AES at first use), `1` force the hardware path, `2` force the
 /// software path. A forced hardware request degrades to the detected

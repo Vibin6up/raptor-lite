@@ -41,14 +41,20 @@
 extern "C" void gr_aes_set_test_mode(int mode);
 extern "C" int gr_aes_get_test_mode(void);
 extern "C" int gr_aes_hw_active(void);
+// P7-S2-f1: lend this thread a scratchpad (slow-hash.c), or take it back
+// with a null pointer.
+extern "C" void gr_scratch_lend(unsigned char *buf, size_t cap);
 
 extern "C" {
 
 /// Compute the GhostRider PoW hash of `header` into `out` (32 bytes, internal
 /// little-endian order).
+/// `scratch` (may be null) is lent to the hash for this call: 2 MB holds
+/// every CryptoNight page; with less, or none, the hash allocates its own.
 /// Returns 0 on success, 1 if `len < 36`, 2 if `len > INT_MAX`.
 int rl_gr_pow_hash(const unsigned char *header, size_t len,
-                   unsigned char out[32]) {
+                   unsigned char out[32], unsigned char *scratch,
+                   size_t scratch_len) {
     if (header == nullptr || out == nullptr) return 3;
     if (len < 36) return 1;
     if (len > static_cast<size_t>(INT_MAX)) return 2;
@@ -56,7 +62,9 @@ int rl_gr_pow_hash(const unsigned char *header, size_t len,
     uint256 prev_block_hash;
     std::memcpy(prev_block_hash.begin(), header + 4, 32);
 
+    gr_scratch_lend(scratch, scratch_len);
     uint256 result = HashGR(header, header + len, prev_block_hash);
+    gr_scratch_lend(nullptr, 0);
 
     std::memcpy(out, result.begin(), 32);
     return 0;

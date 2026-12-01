@@ -243,6 +243,7 @@ impl AuditPool {
                 };
                 results.push(AuditedItem { item: it, result });
             }
+            hasher.rest();
             let mut inner = lock(&state);
             if live.cancel.load(Ordering::Acquire) {
                 // `drop_range` already removed us from `live`; the

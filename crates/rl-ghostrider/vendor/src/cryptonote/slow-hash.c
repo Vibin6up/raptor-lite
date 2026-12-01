@@ -379,9 +379,9 @@ gr_iterate_hw(uint8_t *long_state, uint8_t *a, uint8_t *b, uint8_t *c,
 }
 #endif
 
-/* P7-S2: one scratchpad buffer per thread, kept across cn_slow_hash calls
- * (grown when needed). C has no thread-local destructors, so a buffer is
- * freed at process exit: at most one up-to-2 MB allocation per thread. */
+/* P7-S2-f1: the caller of the whole hash may lend a scratchpad for its
+ * length (rl_gr_pow_hash: the Rust side owns one per thread and frees it).
+ * None lent, or one too small: malloc and free as before. */
 #if defined(_Thread_local)
 #define GR_TLS _Thread_local
 #define GR_HAVE_TLS 1
@@ -396,6 +396,17 @@ gr_iterate_hw(uint8_t *long_state, uint8_t *a, uint8_t *b, uint8_t *c,
 static GR_TLS uint8_t *gr_scratch_buf = NULL;
 static GR_TLS size_t gr_scratch_cap = 0;
 
+void gr_scratch_lend(uint8_t *buf, size_t cap)
+{
+#if GR_HAVE_TLS
+  gr_scratch_buf = buf;
+  gr_scratch_cap = (buf != NULL) ? cap : 0;
+#else
+  (void)buf;
+  (void)cap;
+#endif
+}
+
 void cn_slow_hash(const char* input, char* output, uint32_t len, int variant, uint32_t page_size, uint32_t iterations, size_t aes_rounds)
 {
   union cn_slow_hash_state state;
@@ -409,8 +420,8 @@ void cn_slow_hash(const char* input, char* output, uint32_t len, int variant, ui
   size_t init_rounds = (page_size / INIT_SIZE_BYTE);
   int hw = gr_aes_hw_active();
 
-  /* The hardware path reuses a per-thread scratchpad buffer (kept across
-   * calls, grown when needed, see gr_scratch_buf). Safe because this call
+  /* The hardware path works in the lent scratchpad (see gr_scratch_buf),
+   * which still holds the last hash's bytes. Safe because this call
    * writes every byte it reads: the fill loop covers init_rounds*128 ==
    * page_size bytes before any read, the main loop reads block j only for
    * j < aes_rounds and aes_rounds*16 <= page_size for all six CN flavors
@@ -424,16 +435,9 @@ void cn_slow_hash(const char* input, char* output, uint32_t len, int variant, ui
   uint8_t *long_state;
   int keep_scratch = 0;
 #if GR_HAVE_TLS
-  if (hw) {
-      if (gr_scratch_cap < (size_t)page_size) {
-          free(gr_scratch_buf);
-          gr_scratch_buf = (uint8_t *)malloc((size_t)page_size);
-          gr_scratch_cap = (gr_scratch_buf != NULL) ? (size_t)page_size : 0;
-      }
-      if (gr_scratch_buf != NULL) {
-          long_state = gr_scratch_buf;
-          keep_scratch = 1;
-      }
+  if (hw && gr_scratch_buf != NULL && gr_scratch_cap >= (size_t)page_size) {
+      long_state = gr_scratch_buf;
+      keep_scratch = 1;
   }
   if (!keep_scratch)
 #endif
