@@ -1,0 +1,12 @@
+# P6-X144 — the Assets page gets "Recent activity"
+crates/rl-core/src/queries.rs
+crates/rl-core/src/api.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/tests/it/ui_assets.rs
+# P6-AS10's test constructs VmResult::Assets (this card's read adds two
+# fields to the variant): the one construction gains `recent: Vec::new(), tip: 0`.
+crates/rl-gui/tests/it/ui_assets_mint.rs
+docs/USER-GUIDE.md
+.cards/P6-X144.owns

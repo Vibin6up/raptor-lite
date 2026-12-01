@@ -297,6 +297,22 @@ again, so an owner who did not do it notices. It adds no weakness: the
 words already control the wallet, and the reset code has 120 bits. The CLI
 asks for codes but cannot set up or reset 2FA.
 
+*A forgotten password (P6-X140; `crates/rl-core/src/password_reset.rs`).* The
+lock screen takes the recovery words (and the BIP39 passphrase) and a new
+password, without the old one. The words must give the account key the wallet
+file already shows (the plain account-xpub row); then the vault is sealed again
+from the words under the new password and the old envelope is purged. It needs
+no more proof than a restore on another computer, which the words allow anyway,
+and it opens nothing by itself: the wallet stays locked. 2FA goes off, because
+its secret was in the old vault, and the Security page says so until 2FA is on
+again. A wallet that holds an imported private key is refused before anything
+is written, because the words could not bring that key back. Wrong words are
+not counted: 12 or 24 words have 128 or 256 bits. Someone who can write the
+wallet file could swap the xpub row for their own wallet's and reset it with
+their words: that destroys the owner's vault (a file they could delete anyway)
+and gives them nothing, and the owner's password no longer opens it. Backup
+files keep the password they were made with.
+
 *The setup page.* While it shows, the app asks the system to keep the
 window out of screenshots and screen recordings. That works on Windows and
 macOS only; on Linux nothing stops a screenshot. The page closes after 5

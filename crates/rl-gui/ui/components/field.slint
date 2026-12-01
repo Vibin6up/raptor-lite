@@ -74,7 +74,10 @@ export component KitField inherits Rectangle {
         }
         // P6-UI1: the error line reserves s1 + one caption line (20 px) under the box
         // instead of 32 px, so long forms keep an even rhythm and fit.
-        return Theme.s4 + Theme.s2 + input-box.height + Theme.s1 + Theme.s4;
+        // P6-L8: an error longer than the field wraps, and the field grows with it
+        // (it ran past the field's right edge, in German by a third).
+        return Theme.s4 + Theme.s2 + input-box.height + Theme.s1
+            + (root.error != "" && error-t.preferred-height > Theme.s5 ? error-t.preferred-height : Theme.s4);
     }
     horizontal-stretch: 1;
     forward-focus: input;
@@ -83,6 +86,9 @@ export component KitField inherits Rectangle {
         accessible-role: none;
         x: 0;
         y: 0;
+        // P6-L9: a label wider than its field ran over the field beside it.
+        width: root.width;
+        overflow: elide;
         text: root.label;
         color: Theme.muted;
         // P6-UI1: labels are read first, so `t-label` (13/500), not caption grey.
@@ -248,6 +254,8 @@ export component KitField inherits Rectangle {
         accessible-role: none;
         x: 0;
         y: input-box.y + input-box.height + Theme.s1;
+        width: root.width;
+        wrap: word-wrap;
         text: root.error;
         color: Theme.danger;
         font-size: Theme.t-caption;

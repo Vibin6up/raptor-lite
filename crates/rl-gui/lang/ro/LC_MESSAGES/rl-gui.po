@@ -212,9 +212,6 @@ msgstr "Există deja aici un portofel cu acest nume. Alegeți alt nume."
 msgid "About"
 msgstr "Despre"
 
-msgid "About the time zone"
-msgstr "Despre fusul orar"
-
 msgid "About {} left"
 msgstr "Timp rămas: aproximativ {}"
 
@@ -268,6 +265,9 @@ msgstr "Toate emisiunile pentru GOLD au fost deja epuizate. Nu s-a cheltuit nimi
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Toate emisiunile pentru {} au fost epuizate. Nu s-a cheltuit nimic."
+
+msgid "All time"
+msgstr "Toată perioada"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Toate conexiunile portofelului (noduri P2P, Electrum, prețuri, actualizări, IPFS) trec prin proxy. Dacă proxy-ul este indisponibil, portofelul nu se conectează."
@@ -497,11 +497,17 @@ msgstr "Rândul cu numărul de blocuri"
 msgid "Blue"
 msgstr "Albastru"
 
+msgid "Brought to you by:"
+msgstr "Dezvoltat de:"
+
 msgid "Build future send"
 msgstr "Pregătește transferul cu blocare"
 
 msgid "Building…"
 msgstr "Se pregătește tranzacția…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Este realizat cu setul de instrumente Slint și pachetele Rust secp256k1 și zeroize."
 
 msgid "Button"
 msgstr "Buton"
@@ -587,6 +593,9 @@ msgstr "Parolă puternică"
 msgid "Choose a wallet name"
 msgstr "Alegeți un nume de portofel"
 
+msgid "Choose dump file…"
+msgstr "Alege fișierul de export…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Alegeți una dintre adresele proprii ale acestui portofel"
 
@@ -602,6 +611,9 @@ msgstr "Golește câmpul datei de sfârșit"
 msgid "Clear start date"
 msgstr "Golește câmpul datei de început"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Exportul generează un fișier CSV în format text simplu cu toate tranzacțiile din acest portofel pentru perioada selectată."
+
 msgid "Close"
 msgstr "Închide"
 
@@ -610,6 +622,9 @@ msgstr "Închide oricum"
 
 msgid "Close menu"
 msgstr "Închide meniul"
+
+msgid "Close the date picker"
+msgstr "Închide selectorul de dată"
 
 msgid "Close the status legend"
 msgstr "Închide legenda stărilor"
@@ -640,9 +655,6 @@ msgstr "Monede pe care le puteți cheltui acum."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Monede pe care le puteți cheltui acum. Linia ≈ este o estimare în moneda aleasă."
-
-msgid "Colour scheme"
-msgstr "Schema de culori"
 
 msgid "Combine inputs smaller than"
 msgstr "Combină intrările cu valoare mai mică decât"
@@ -860,6 +872,9 @@ msgstr "Monedă"
 msgid "Current password"
 msgstr "Parola curentă"
 
+msgid "Current time zone selected"
+msgstr "Fusul orar selectat"
+
 msgid "Custom"
 msgstr "Personalizat"
 
@@ -874,6 +889,9 @@ msgstr "Întunecată"
 
 msgid "Data (OP_RETURN)"
 msgstr "Date (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Perioadă"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Datele din fișier folosesc acest fus orar. Pentru a-l schimba, deschideți Setări → Oră, activați „Ajustează manual fusul orar” și alegeți un fus orar."
@@ -1073,6 +1091,9 @@ msgstr "Introduceți parola"
 msgid "Enter your password first"
 msgstr "Introduceți mai întâi parola"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Introduceți cuvintele de recuperare și alegeți o parolă nouă. Monedele, istoricul și etichetele rămân neschimbate. Fișierele cu copii de rezervă salvate anterior își păstrează parola veche."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Introduceți cuvintele de recuperare și parola portofelului. Astfel dezactivați autentificarea cu doi factori (2FA). Portofelul rămâne blocat."
 
@@ -1081,9 +1102,6 @@ msgstr "Introduceți cuvintele de recuperare."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Se estimează timpul rămas"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Depășește cantitatea deținută ({})"
@@ -1187,6 +1205,9 @@ msgstr "Finalizare"
 msgid "First transaction"
 msgstr "Prima tranzacție"
 
+msgid "Forgot your password?"
+msgstr "Ați uitat parola?"
+
 msgid "From"
 msgstr "De la"
 
@@ -1208,9 +1229,6 @@ msgstr "Transfer deblocat"
 msgid "Futures"
 msgstr "Transferuri cu blocare"
 
-msgid "Futures history"
-msgstr "Istoricul transferurilor cu blocare"
-
 msgid "Header {} of {}"
 msgstr "Antet {} din {}"
 
@@ -1229,9 +1247,6 @@ msgstr "Ascunde cuvintele"
 msgid "Hides in {}:{}"
 msgstr "Ascundere în {}:{}"
 
-msgid "History"
-msgstr "Istoric"
-
 msgid "Home"
 msgstr "Acasă"
 
@@ -1244,9 +1259,6 @@ msgstr "Ore"
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "De câte ori poate emite tokenuri deținătorul. Oferta maximă = cantitate per emitere × număr de emiteri."
 
-msgid "How to change the time zone"
-msgstr "Cum schimbați fusul orar"
-
 msgid "I don't know"
 msgstr "Nu știu"
 
@@ -1254,10 +1266,10 @@ msgid "I have saved this"
 msgstr "Am salvat codul"
 
 msgid "I understand — locked over one year"
-msgstr "Înțeleg că fondurile rămân blocate mai mult de un an"
+msgstr "Înțeleg: blocare de peste un an"
 
 msgid "I understand — locked over ten years"
-msgstr "Înțeleg că fondurile rămân blocate mai mult de zece ani"
+msgstr "Înțeleg: blocare de peste zece ani"
 
 msgid "I understand, make a new address"
 msgstr "Înțeleg, creează o adresă nouă"
@@ -1412,8 +1424,8 @@ msgstr "A mai rămas mai puțin de un minut"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Permite deținătorului să modifice aceste setări într-o versiune ulterioară a Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licențe: Raptor Lite este distribuit sub licența MIT (vezi LICENSE). Este realizat cu setul de instrumente Slint și pachetele Rust secp256k1 și zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licențe: Raptor Lite este distribuit sub licența MIT (vezi LICENSE)."
 
 msgid "Light"
 msgstr "Luminoasă"
@@ -1718,6 +1730,9 @@ msgstr "Niciun server Electrum nu este configurat. Adăugați unul mai întâi �
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Nu este configurat niciun server Electrum. Adăugați unul în Setări, apoi încercați din nou"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Nu au fost găsite transferuri cu blocare activă pentru adresele din acest portofel"
+
 msgid "No activity yet"
 msgstr "Nicio activitate încă"
 
@@ -1745,17 +1760,11 @@ msgstr "Nicio sumă infimă înghețată"
 msgid "No futures yet"
 msgstr "Încă nu există transferuri cu blocare"
 
-msgid "No incoming locks"
-msgstr "Niciun transfer cu blocare primit"
-
 msgid "No label"
 msgstr "Fără etichetă"
 
 msgid "No matches"
 msgstr "Nicio potrivire"
-
-msgid "No outgoing locks"
-msgstr "Niciun transfer cu blocare trimis"
 
 msgid "No peers"
 msgstr "Niciun nod P2P"
@@ -1777,6 +1786,9 @@ msgstr "Nicio adresă salvată încă"
 
 msgid "No transactions in this range"
 msgstr "Nicio tranzacție în acest interval"
+
+msgid "No transactions match these filters"
+msgstr "Nicio tranzacție nu corespunde acestor filtre"
 
 msgid "No transactions match this search"
 msgstr "Nicio tranzacție nu corespunde acestei căutări"
@@ -1961,6 +1973,9 @@ msgstr "Adresă de test P2PKH"
 msgid "Page"
 msgstr "Pagina"
 
+msgid "Palette"
+msgstr "Paletă"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Runda {}: se verifică din nou monedele cheltuite și adresele noi"
 
@@ -1984,6 +1999,12 @@ msgstr "Parolă, cuvinte și blocare automată"
 
 msgid "Passwords do not match"
 msgstr "Parolele nu coincid"
+
+msgid "Past 30 days"
+msgstr "Ultimele 30 de zile"
+
+msgid "Past 7 days"
+msgstr "Ultimele 7 zile"
 
 msgid "Payment link copied"
 msgstr "Link de plată copiat"
@@ -2050,9 +2071,6 @@ msgstr "Intrări RTM {} != ieșiri {} + comision de minare {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Excedent RTM {} sats absorbit în comision (fără rest)"
-
-msgid "RTM wallet by {}"
-msgstr "Portofel RTM de la {}"
 
 msgid "Raptor Lite backup"
 msgstr "Copie de rezervă Raptor Lite"
@@ -2128,6 +2146,12 @@ msgstr "Reintrodu parola"
 
 msgid "Replace"
 msgstr "Înlocuiește"
+
+msgid "Report a problem"
+msgstr "Raportează o problemă"
+
+msgid "Report a problem on GitHub"
+msgstr "Raportează o problemă pe GitHub"
 
 msgid "Requesting address…"
 msgstr "Se solicită o adresă…"
@@ -2212,9 +2236,6 @@ msgstr "Aceeași ca a deținătorului"
 
 msgid "Save"
 msgstr "Salvează"
-
-msgid "Save services"
-msgstr "Salvează setările serviciilor"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Salvați codul de resetare, apoi activați opțiunea „Am salvat codul”."
@@ -2315,6 +2336,9 @@ msgstr "Se trimite tranzacția 1 din {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Dacă retrimiteți cu opțiunea Prioritar, se folosesc aceleași monede. Numai una dintre cele două tranzacții poate fi confirmată."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Pentru a trimite active, aveți nevoie de RTM ca să plătiți comisionul de tranzacție. Dacă trimiteți întregul sold în RTM fără să trimiteți mai întâi activele, va trebui să trimiteți din nou RTM în acest portofel pentru a putea transfera activele mai târziu."
+
 msgid "Sending disabled"
 msgstr "Trimitere dezactivată"
 
@@ -2366,14 +2390,14 @@ msgstr "Serviciu"
 msgid "Services"
 msgstr "Servicii"
 
-msgid "Services saved"
-msgstr "Servicii salvate"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Stabiliți un număr de blocuri, un interval de timp sau ambele. Dacă le stabiliți pe ambele, transferul se deblochează când se îndeplinește prima dintre condiții."
 
 msgid "Set it up"
 msgstr "Configureaz-o"
+
+msgid "Set new password"
+msgstr "Setează o parolă nouă"
 
 msgid "Set up now"
 msgstr "Configurează acum"
@@ -2447,8 +2471,8 @@ msgstr "Recompensă de smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Unele tranzacții nu au fost încă trimise. Închideți oricum?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Cod-sursă și versiuni: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Cod-sursă și versiuni:"
 
 msgid "Special (asset) fee"
 msgstr "Comision special (activ)"
@@ -2546,6 +2570,9 @@ msgstr "Sistem"
 msgid "System time zone"
 msgstr "Fus orar al sistemului"
 
+msgid "Text files"
+msgstr "Fișiere text"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Această adresă este pentru o altă rețea Raptoreum. Verificați-o și încercați din nou"
 
@@ -2641,9 +2668,6 @@ msgstr "Comisionul se scade din suma indicată. Această sumă este totalul debi
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Comisionul este prea mic pentru rețea. Alegeți un comision mai mare"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Fișierul conține istoricul tranzacțiilor în format text, fără criptare."
 
 msgid "The future lock is too long"
 msgstr "Perioada de blocare este prea lungă"
@@ -2749,6 +2773,9 @@ msgstr "Parola trebuie să conțină o literă mare."
 
 msgid "The password needs at least 12 characters."
 msgstr "Parola trebuie să aibă cel puțin 12 caractere."
+
+msgid "The password was not changed. Try again."
+msgstr "Parola nu a fost schimbată. Încercați din nou."
 
 msgid "The password you use now"
 msgstr "Parola pe care o folosiți acum"
@@ -2864,6 +2891,9 @@ msgstr "Monedele din portofel s-au schimbat în timpul verificării. Nu s-a trim
 msgid "Theme"
 msgstr "Temă"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Aceste cuvinte nu aparțin acestui portofel. Dacă are o frază de acces, introduceți-o și pe aceea."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Această adresă controlează activul și semnează fiecare emitere, deci trebuie să rămână în acest portofel."
 
@@ -2872,6 +2902,9 @@ msgstr "Această adresă este deja salvată sub numele {}. Înlocuiți această 
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Această adresă a fost importată, așa că nu o puteți restaura cu fraza de recuperare. Păstrați cheia privată pe care ați importat-o. Fără ea, nimeni nu poate emite unități noi din acest activ."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Astfel dezactivați și autentificarea cu doi factori (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Copia de rezervă conține o plată neconfirmată din {}. Este posibil ca rețeaua să nu mai aibă plata în așteptare și să fi făcut deja aceeași plată între timp. O trimiteți din nou?"
@@ -3005,6 +3038,9 @@ msgstr "Acest portofel conține o cheie privată importată. Adresele noi nu pro
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Acest portofel conține doar chei private importate, deci nu are chei proprii pentru a crea adrese noi. Puteți primi în continuare fonduri la adresa de mai sus."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Acest portofel conține chei private importate. Aceste chei nu pot fi restaurate folosind cuvintele de recuperare, așa că parola portofelului nu poate fi resetată. Ghidul utilizatorului explică cum vă recuperați monedele cu cheia privată, fișierul de export sau un fișier cu o copie de rezervă."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Acest portofel nu conține cuvinte de recuperare. A fost restaurat dintr-o cheie."
 
@@ -3022,9 +3058,6 @@ msgstr "Formatul orei"
 
 msgid "Time zone"
 msgstr "Fus orar"
-
-msgid "Time zone: "
-msgstr "Fus orar: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "O parolă cu câteva cuvinte alese la întâmplare, o majusculă, o cifră și un simbol este puternică și ușor de tastat."
@@ -3440,6 +3473,9 @@ msgstr "Parolă greșită. Încercați din nou în {}."
 msgid "Year"
 msgstr "An"
 
+msgid "Year to date"
+msgstr "De la începutul anului"
+
 msgid "Yesterday"
 msgstr "Ieri"
 
@@ -3467,9 +3503,6 @@ msgstr "Adresele dvs."
 msgid "Your answer was not saved. Try again."
 msgstr "Răspunsul dvs. nu a fost salvat. Încercați din nou."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Activele rămân în acest portofel. Pentru a le muta și pe ele, trimiteți-le înainte de a trimite RTM, deoarece aveți nevoie de RTM pentru a plăti comisionul."
-
 msgid "Your code"
 msgstr "Codul dvs."
 
@@ -3478,6 +3511,12 @@ msgstr "Prima dvs. adresă"
 
 msgid "Your import left some items behind"
 msgstr "Unele elemente nu au fost importate"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Parola nouă a fost setată, iar autentificarea cu doi factori (2FA) este dezactivată. Deblocați portofelul cu parola nouă."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Parola nouă a fost setată. Deblocați portofelul cu ea."
 
 msgid "Your password"
 msgstr "Parola dvs."
@@ -3606,7 +3645,7 @@ msgid "electrum/p2p history disagreement: {}"
 msgstr "dezacord istoric electrum/p2p: {}"
 
 msgid "empty if none"
-msgstr "Lăsați câmpul gol dacă nu aveți o frază de acces"
+msgstr "Lăsați gol dacă nu aveți"
 
 msgid "expected socks5://host:port (port 1–65535)"
 msgstr "folosiți formatul socks5://host:port (port între 1 și 65535)"

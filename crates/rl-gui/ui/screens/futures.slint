@@ -23,7 +23,7 @@ import { KitButton } from "../components/kit.slint";
 // P6-X130: the page's futures history — the shared history row (Home and
 // Activity use the same KitHistoryRow), the keyboard row list, the badge's
 // hover tip; the rows are the same ActivityRow Home's recent rows bind.
-import { KitHistoryRow, KitRowNav, KitRowTip } from "../components/kit.slint";
+import { KitHistoryRow, KitRowNav, KitRowTip, KitTextButton } from "../components/kit.slint";
 import { ActivityRow } from "./home.slint";
 
 /// One lock row (the VM formats: the amount, the recipient (outgoing rows
@@ -54,13 +54,15 @@ export global Futures {
     // (`AppVm::send_future`, src/vm/mod.rs).
     callback send-future-pressed;
     // P6-X130: the page's futures history — this wallet's type-7 transactions
-    // (received AND sent futures), newest first, the newest 100 (the VM caps
-    // it); the same ActivityRow Home's recent rows bind. Cleared on lock.
+    // (received AND sent futures), the 5 newest (the VM caps them; "See all"
+    // opens Activity with only futures on); the same ActivityRow Home's recent rows bind. Cleared on lock.
     in property<[ActivityRow]> history;
     // P6-X130: a history row (a click, or Return/Space with the row focused)
     // opens the transaction — the same page Home's and Activity's rows open;
     // Back returns to Futures.
     callback history-row-clicked(string);
+    // "See all" (P6-X142).
+    callback see-all-requested;
 }
 
 // One lock row, sized to the viewport (P5-B1-F1 blocker 1, P5-B1-F3):
@@ -290,8 +292,19 @@ export component FuturesScreen inherits Rectangle {
                 accessible-label: @tr("What a future is");
             }
 
+            // The owner's rc3f: a section without a lock hides; with no lock at
+            // all one line says so (a user who expects one knows to rescan).
+            if Futures.incoming.length == 0 && Futures.outgoing.length == 0: none-t := Text {
+                text: @tr("No actively locked futures transactions detected for the addresses in this wallet");
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: self.text;
+            }
+
             // ── Incoming ──────────────────────────────────────────────────────
-            incoming-h := Text {
+            if Futures.incoming.length > 0: incoming-h := Text {
                 text: @tr("Incoming");
                 color: Theme.text;
                 // ui-design-pass part 2: section headings use the subtitle
@@ -300,20 +313,6 @@ export component FuturesScreen inherits Rectangle {
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: @tr("Incoming locks");
-            }
-
-            // Empty state (ui-design-pass part 2): one line of t-body muted
-            // (P6-X76a: its "Send a future" link moved to the one button
-            // beside the title).
-            if Futures.incoming.length == 0:
-            incoming-empty := VerticalLayout {
-                incoming-empty-t := Text {
-                    text: @tr("No incoming locks");
-                    color: Theme.muted;
-                    font-size: Theme.t-body;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: @tr("No incoming locks");
-                }
             }
 
             for row in Futures.incoming:
@@ -327,7 +326,7 @@ export component FuturesScreen inherits Rectangle {
             }
 
             // ── Outgoing ──────────────────────────────────────────────────────
-            outgoing-h := Text {
+            if Futures.outgoing.length > 0: outgoing-h := Text {
                 text: @tr("Outgoing");
                 color: Theme.text;
                 // ui-design-pass part 2: the section heading size.
@@ -335,19 +334,6 @@ export component FuturesScreen inherits Rectangle {
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: @tr("Outgoing locks");
-            }
-
-            // Empty state (ui-design-pass part 2): the same shape as the
-            // incoming one.
-            if Futures.outgoing.length == 0:
-            outgoing-empty := VerticalLayout {
-                outgoing-empty-t := Text {
-                    text: @tr("No outgoing locks");
-                    color: Theme.muted;
-                    font-size: Theme.t-body;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: @tr("No outgoing locks");
-                }
             }
 
             for row in Futures.outgoing:
@@ -360,25 +346,40 @@ export component FuturesScreen inherits Rectangle {
                 screen-width: root.width;
             }
 
-            // ── History (P6-X130) ────────────────────────────────────────────
-            // The page's futures history: this wallet's type-7 transactions
-            // (received AND sent futures), newest first — below the two lock
-            // lists, the rows exactly as Home's recent activity shows them
+            // ── Recent activity (P6-X130; the owner's rc3f: five rows) ─────
+            // This wallet's newest type-7 transactions (received AND sent
+            // futures), the rows exactly as Home's recent activity shows them
             // (the shared KitHistoryRow: badge, date, label, signed amount,
-            // the badge's tip). The page scrolls as it does today (the one
-            // Flickable); the newest 100, no paging, no list view.
-            history-h := Text {
-                text: @tr("History");
-                color: Theme.text;
-                // ui-design-pass part 2: the section heading size.
-                font-size: Theme.t-subtitle;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: @tr("Futures history");
+            // the badge's tip). The page scrolls as one (the one Flickable);
+            // the whole list is Activity's ("See all").
+            recent-header := HorizontalLayout {
+                spacing: Theme.s3;
+                cross-axis-alignment: end;
+
+                recent-t := Text {
+                    text: @tr("Recent activity");
+                    color: Theme.text;
+                    font-size: Theme.t-subtitle;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: @tr("Recent activity");
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s1;
+                }
+
+                see-all := KitTextButton {
+                    text: @tr("See all");
+                    visible: Futures.history.length > 0;
+                    clicked => {
+                        Futures.see-all-requested();
+                    }
+                }
             }
 
-            // Empty state: the same shape as the two lock lists' ("No
-            // outgoing locks").
+            // Empty state: one muted line.
             if Futures.history.length == 0:
             history-empty := VerticalLayout {
                 history-empty-t := Text {

@@ -158,7 +158,9 @@ export component SettingsSecurityScreen inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
+        // P6-L9: no `alignment: start` here, so `form-flick` really takes the height that
+        // is left. Started at its preferred height (measured before its texts wrap), it
+        // cut the last button in a narrow, very tall window.
         padding: Theme.s4;
         // P6-UI2e: s2 — the tighter outer gap leaves the words grid its fit
         // room at 1024x700.
@@ -175,6 +177,7 @@ export component SettingsSecurityScreen inherits Rectangle {
             text: @tr("Auto-lock · sending · password · show words (the backup)");
             color: Theme.muted;
             font-size: Theme.t-caption;
+            wrap: word-wrap;
         }
 
         // P6-UI2e (finding 019): the Flickable used to size itself to its

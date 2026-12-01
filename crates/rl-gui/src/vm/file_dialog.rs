@@ -230,7 +230,7 @@ impl RfdDialog {
     fn dialog(window: &slint::Window, filters: &[FileFilter]) -> rfd::FileDialog {
         use slint::winit_030::WinitWindowAccessor;
         let d = filters.iter().fold(rfd::FileDialog::new(), |d, f| {
-            d.add_filter(f.name, f.extensions)
+            d.add_filter(crate::i18n::tr(f.name).into_owned(), f.extensions)
         });
         match window.with_winit_window(|w| d.clone().set_parent(w)) {
             Some(parented) => parented,

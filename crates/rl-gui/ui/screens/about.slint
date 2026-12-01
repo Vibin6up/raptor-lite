@@ -2,7 +2,7 @@
 // tag with its release-notes link (GATED — a `github.com` releases URL of
 // THIS repo only, decision 4 / Fable 027-046), the licenses note and the
 // `AboutSlint` badge ("Made with Slint"; the README carries the line too).
-// P6-BRAND: the mark and the maker line by the name, and the 6up Labs logo.
+// P6-BRAND: the mark, the name and the 6up Labs logo.
 //
 // Layout + bindings stay here (PLAN §7); data and formatting live in
 // src/vm/about.rs (the VM re-checks the URL before the link renders).
@@ -12,7 +12,6 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { KitFocusRing } from "../components/focus.slint"; // P6-X89
-import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
 import { AboutSlint } from "std-widgets.slint";
 
 /// The About screen's view state (the VM writes; nothing here is input).
@@ -29,8 +28,7 @@ export global About {
     /// An update check is in flight (the button stays disabled).
     in property<bool> checking: false;
     /// The publisher ("6up Labs"): the ONE constant (finding 051 split 3,
-    /// P6-G19) — the maker line, the logo's label and the copyright caption
-    /// all read it; the VM syncs it from `CARGO_PKG_AUTHORS`.
+    /// P6-G19) — the logo's label and the copyright caption read it; the VM syncs it from `CARGO_PKG_AUTHORS`.
     in property<string> publisher: "";
 
     // Fired from the UI (the VM's wire() in src/vm/mod.rs receives it).
@@ -42,6 +40,8 @@ export global About {
     // P6-X89: the credits' source line was pressed — the VM opens the
     // GitHub source-and-releases page (`about::SOURCE_URL`).
     callback open-source-page;
+    // "Report a problem": the issues page (`about::PROBLEMS_URL`).
+    callback open-problems-page;
 }
 
 export component AboutScreen inherits Rectangle {
@@ -90,9 +90,10 @@ export component AboutScreen inherits Rectangle {
                 height: self.preferred-height;
                 alignment: start;
                 cross-axis-alignment: stretch;
-                // P6-BRAND (the owner, 11-22): top to bottom — the version and its
-                // update check, the Raptor Lite mark block, the 6up Labs logo,
-                // then the credits (licenses, the Slint badge). Spacing: 8 from
+                // The owner, 11-30: top to bottom — the version and its update
+                // check, the Raptor Lite mark block with the 6up Labs logo, then
+                // the credits (licenses, the Slint badge, the two links, the
+                // copyright). Spacing: 8 from
                 // a label to its control, 16 inside a group, 24 between groups.
                 spacing: Theme.s5;
 
@@ -172,43 +173,318 @@ export component AboutScreen inherits Rectangle {
                         }
                 }
 
-                // The mark beside the name, the maker line under the name.
+                // The owner's layout: the 6up Labs mark, and beside it three lines
+                // of the same height together: the app's name, "Brought to you by:"
+                // and the 6up Labs wordmark with its tagline (the on-dark art on the dark themes, the
+                // on-light art on the light ones). P6-X89: both open the makers'
+                // site (the `6uplabs.com` line below does too); the wordmark is the
+                // one focus stop.
                 brand-row := HorizontalLayout {
                     alignment: start;
                     spacing: Theme.s4;
 
-                    mark := KitMark {
-                        width: Theme.s8;
-                        height: Theme.s8;
+                    mark := Image {
+                        width: brand-lines.preferred-height;
+                        height: brand-lines.preferred-height;
+                        source: Theme.dark ? @image-url("../assets/brand/6up-labs-mark-on-dark.svg")
+                            : @image-url("../assets/brand/6up-labs-mark-on-light.svg");
+                        image-fit: contain;
+                        accessible-role: none;
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                About.open-maker-site();
+                            }
+                        }
                     }
 
-                    // Top-packed: the name stays level with the mark's top (the
-                    // two lines fill the mark's height all but a few px).
-                    VerticalLayout {
+                    brand-lines := VerticalLayout {
                         alignment: start;
                         spacing: Theme.s1;
 
                         name-t := Text {
                             text: "Raptor Lite";
                             color: Theme.text;
-                            font-size: Theme.t-title;
-                            font-weight: 600;
+                            font-size: Theme.t-page;
+                            font-weight: 700;
                             accessible-role: AccessibleRole.text;
                             accessible-label: "Raptor Lite";
                         }
 
                         maker-t := Text {
-                            text: @tr("RTM wallet by {}", About.publisher);
+                            text: @tr("Brought to you by:");
                             color: Theme.muted;
                             font-size: Theme.t-body;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: @tr("RTM wallet by {}", About.publisher);
+                            accessible-label: self.text;
                         }
 
-                        // P6-X89: the makers' site link line under the maker line —
-                        // accent text, underlined on hover or keyboard focus, a
-                        // focusable button (Enter/Space) that opens the same site
-                        // as the mark (the ExplorerLink pattern, tx-detail.slint).
+                        maker-row := HorizontalLayout {
+                            alignment: start;
+                            padding-top: Theme.s1;
+
+                            maker-link := FocusScope {
+                                // The two pieces' own box (nothing else here stretches).
+                                width: maker-logo.width;
+                                height: maker-logo.height + Theme.s1 / 2 + since-logo.height;
+                                accessible-role: AccessibleRole.button;
+                                accessible-label: @tr("Open 6uplabs.com in your browser");
+
+                                property<bool> keyboard-focus: false;
+
+                                focus-gained(reason) => {
+                                    maker-link.keyboard-focus = reason != FocusReason.pointer-click;
+                                }
+                                focus-lost(_reason) => {
+                                    maker-link.keyboard-focus = false;
+                                }
+                                key-pressed(event) => {
+                                    if (event.text == Key.Return || event.text == Key.Space) {
+                                        About.open-maker-site();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+
+                                maker-logo := Image {
+                                    // The art's own aspect, the tagline under it.
+                                    y: 0;
+                                    height: Theme.s6 + Theme.s1 / 4;
+                                    width: self.height * self.source.width / self.source.height;
+                                    source: Theme.dark ? @image-url("../assets/brand/6up-labs-word-on-dark.svg")
+                                        : @image-url("../assets/brand/6up-labs-word-on-light.svg");
+                                    image-fit: contain;
+                                    accessible-role: AccessibleRole.image;
+                                    accessible-label: About.publisher;
+                                }
+
+                                since-logo := Image {
+                                    x: 0;
+                                    y: maker-logo.height + Theme.s1 / 2;
+                                    // A little air inside the art: no letter is cut by the pixel grid.
+                                    height: Theme.s3 + Theme.s1 / 4;
+                                    width: self.height * self.source.width / self.source.height;
+                                    source: Theme.dark ? @image-url("../assets/brand/6up-labs-since-on-dark.svg")
+                                        : @image-url("../assets/brand/6up-labs-since-on-light.svg");
+                                    image-fit: contain;
+                                    accessible-role: none;
+                                }
+
+                                maker-touch := TouchArea {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    mouse-cursor: pointer;
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) {
+                                            maker-link.keyboard-focus = false;
+                                        }
+                                    }
+                                    clicked => {
+                                        About.open-maker-site();
+                                    }
+                                }
+
+                                maker-ring := KitFocusRing {
+                                    shown: maker-link.has-focus && maker-link.keyboard-focus;
+                                    target-width: maker-link.width;
+                                    target-height: maker-link.height;
+                                    target-radius: Theme.r-sm;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // The credits: the licenses line, the Slint badge, the links.
+                credits := VerticalLayout {
+                    spacing: Theme.s4;
+
+                    licenses-t := Text {
+                        // One sentence a line (the owner, 11-30).
+                        text: @tr("Licenses: Raptor Lite is MIT-licensed (see LICENSE).") + "\n"
+                            + @tr("Built on the Slint toolkit, the secp256k1 and zeroize crates.");
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: TextWrap.word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "licenses";
+                    }
+
+                    // The "Made with Slint" badge (PLAN §7.6): the std-widget renders
+                    // the logo + link itself (it opens slint.dev on click); the
+                    // theme's color scheme is already mirrored into Palette by
+                    // app.slint. P6-MT1c: the box takes the badge's own content
+                    // height (its `min-height` = its top-packed layout: padding,
+                    // logo, version lines; its preferred height is "100% of the
+                    // parent", no use here), so the Flickable's scroll range
+                    // reaches it.
+                    // P6-BRAND (the owner, 11-22): at the column's left edge, not
+                    // centred on the page. AboutSlint (Slint =1.18.1,
+                    // widgets/common/about-slint.slint) centres a 212x97 logo,
+                    // 48 px tall, inside 12 px of padding in whatever width it
+                    // gets: the box is that logo's own width plus the padding, and
+                    // the badge moves left by its padding so the logo's left edge
+                    // meets the column's.
+                    badge-row := HorizontalLayout {
+                        alignment: start;
+
+                        slint-badge := Rectangle {
+                            width: 2 * Theme.s3 + Theme.s8 * 212 / 97;
+                            height: badge.min-height;
+
+                            badge := AboutSlint {
+                                x: -Theme.s3;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                            }
+                        }
+                    }
+
+                    // (Each link in a row of its own: a fixed-width child of the column
+                    // would narrow the licenses line to its width.)
+                    // P6-X89: the source-and-releases link line under the badge —
+                    // accent text, underlined on hover or keyboard focus, a
+                    // focusable button (Enter/Space) that opens SOURCE_URL.
+                    // Lands AFTER the badge row so every pinned gap above it (the
+                    // licenses row, the badge row) stays exactly as before.
+                    HorizontalLayout {
+                        alignment: start;
+
+                        source-link := FocusScope {
+                            width: source-t.preferred-width;
+                            height: source-t.preferred-height;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: @tr("Open the Raptor Lite source and releases on GitHub");
+
+                            property<bool> keyboard-focus: false;
+
+                            focus-gained(reason) => {
+                                source-link.keyboard-focus = reason != FocusReason.pointer-click;
+                            }
+                            focus-lost(_reason) => {
+                                source-link.keyboard-focus = false;
+                            }
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == Key.Space) {
+                                    About.open-source-page();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            source-t := Text {
+                                text: @tr("Source and releases:") + "\n" + "github.com/Vibin6up/raptor-lite";
+                                color: Theme.accent-text;
+                                font-size: Theme.t-caption;
+                                accessible-role: none;
+                            }
+
+                            source-underline := Rectangle {
+                                visible: source-touch.has-hover || source-link.has-focus;
+                                x: 0;
+                                y: source-t.height - Theme.s1 / 4;
+                                width: source-t.preferred-width;
+                                height: Theme.s1 / 4;
+                                background: Theme.accent-text;
+                            }
+
+                            source-touch := TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                mouse-cursor: pointer;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) {
+                                        source-link.keyboard-focus = false;
+                                    }
+                                }
+                                clicked => {
+                                    About.open-source-page();
+                                }
+                            }
+
+                            source-ring := KitFocusRing {
+                                shown: source-link.has-focus && source-link.keyboard-focus;
+                                target-width: source-link.width;
+                                target-height: source-link.height;
+                                target-radius: Theme.r-sm;
+                            }
+                        }
+                    }
+
+                    // The owner's rc3f (note 11): the issues page, nothing else.
+                    HorizontalLayout {
+                        alignment: start;
+
+                        problem-link := FocusScope {
+                            width: problem-t.preferred-width;
+                            height: problem-t.preferred-height;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: @tr("Report a problem on GitHub");
+
+                            property<bool> keyboard-focus: false;
+
+                            focus-gained(reason) => {
+                                problem-link.keyboard-focus = reason != FocusReason.pointer-click;
+                            }
+                            focus-lost(_reason) => {
+                                problem-link.keyboard-focus = false;
+                            }
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == Key.Space) {
+                                    About.open-problems-page();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            problem-t := Text {
+                                text: @tr("Report a problem");
+                                color: Theme.accent-text;
+                                font-size: Theme.t-caption;
+                                accessible-role: none;
+                            }
+
+                            problem-underline := Rectangle {
+                                visible: problem-touch.has-hover || problem-link.has-focus;
+                                x: 0;
+                                y: problem-t.height - Theme.s1 / 4;
+                                width: problem-t.preferred-width;
+                                height: Theme.s1 / 4;
+                                background: Theme.accent-text;
+                            }
+
+                            problem-touch := TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                mouse-cursor: pointer;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) {
+                                        problem-link.keyboard-focus = false;
+                                    }
+                                }
+                                clicked => {
+                                    About.open-problems-page();
+                                }
+                            }
+
+                            problem-ring := KitFocusRing {
+                                shown: problem-link.has-focus && problem-link.keyboard-focus;
+                                target-width: problem-link.width;
+                                target-height: problem-link.height;
+                                target-radius: Theme.r-sm;
+                            }
+                        }
+                    }
+
+                    // P6-X89: the makers' site link line —
+                    // accent text, underlined on hover or keyboard focus, a
+                    // focusable button (Enter/Space) that opens the same site
+                    // as the mark (the ExplorerLink pattern, tx-detail.slint).
+                    HorizontalLayout {
+                        alignment: start;
+
                         site-link := FocusScope {
                             width: site-t.preferred-width;
                             height: site-t.preferred-height;
@@ -268,190 +544,16 @@ export component AboutScreen inherits Rectangle {
                                 target-radius: Theme.r-sm;
                             }
                         }
-
-                        // P6-G19 (finding 051 split 3): the copyright caption under
-                        // the maker line, the same one publisher as everywhere else.
-                        copyright-t := Text {
-                            text: "© 2026 \{About.publisher}";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "copyright";
-                        }
                     }
-                }
 
-                // Who makes Raptor Lite: the 6up Labs logo, the on-dark art on the
-                // dark themes and the on-light art on the light ones. P6-X89: the
-                // mark is a button — a pointer press or Enter/Space opens the
-                // makers' site (the `6uplabs.com` line under the name does too).
-                maker-row := HorizontalLayout {
-                    alignment: start;
-
-                    maker-link := FocusScope {
-                        // The logo's own box (nothing else here stretches).
-                        width: maker-logo.width;
-                        height: maker-logo.height;
-                        accessible-role: AccessibleRole.button;
-                        accessible-label: @tr("Open 6uplabs.com in your browser");
-
-                        property<bool> keyboard-focus: false;
-
-                        focus-gained(reason) => {
-                            maker-link.keyboard-focus = reason != FocusReason.pointer-click;
-                        }
-                        focus-lost(_reason) => {
-                            maker-link.keyboard-focus = false;
-                        }
-                        key-pressed(event) => {
-                            if (event.text == Key.Return || event.text == Key.Space) {
-                                About.open-maker-site();
-                                return accept;
-                            }
-                            return reject;
-                        }
-
-                        maker-logo := Image {
-                            height: Theme.s8 + Theme.s4;
-                            // The art's own aspect (a wide wordmark).
-                            width: self.height * self.source.width / self.source.height;
-                            source: Theme.dark ? @image-url("../assets/brand/6up-labs-logo-on-dark.svg")
-                                : @image-url("../assets/brand/6up-labs-logo-on-light.svg");
-                            image-fit: contain;
-                            accessible-role: AccessibleRole.image;
-                            accessible-label: About.publisher;
-                        }
-
-                        maker-touch := TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            mouse-cursor: pointer;
-                            pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down) {
-                                    maker-link.keyboard-focus = false;
-                                }
-                            }
-                            clicked => {
-                                About.open-maker-site();
-                            }
-                        }
-
-                        maker-ring := KitFocusRing {
-                            shown: maker-link.has-focus && maker-link.keyboard-focus;
-                            target-width: maker-link.width;
-                            target-height: maker-link.height;
-                            target-radius: Theme.r-sm;
-                        }
-                    }
-                }
-
-                // The credits: the licenses line and the Slint badge.
-                credits := VerticalLayout {
-                    spacing: Theme.s4;
-
-                    licenses-t := Text {
-                        text: @tr("Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.");
+                    // P6-G19 (finding 051 split 3): the copyright caption, the
+                    // same one publisher as everywhere else.
+                    copyright-t := Text {
+                        text: "© 2026 \{About.publisher}";
                         color: Theme.muted;
                         font-size: Theme.t-caption;
-                        wrap: TextWrap.word-wrap;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "licenses";
-                    }
-
-                    // The "Made with Slint" badge (PLAN §7.6): the std-widget renders
-                    // the logo + link itself (it opens slint.dev on click); the
-                    // theme's color scheme is already mirrored into Palette by
-                    // app.slint. P6-MT1c: the box takes the badge's own content
-                    // height (its `min-height` = its top-packed layout: padding,
-                    // logo, version lines; its preferred height is "100% of the
-                    // parent", no use here), so the Flickable's scroll range
-                    // reaches it.
-                    // P6-BRAND (the owner, 11-22): at the column's left edge, not
-                    // centred on the page. AboutSlint (Slint =1.18.1,
-                    // widgets/common/about-slint.slint) centres a 212x97 logo,
-                    // 48 px tall, inside 12 px of padding in whatever width it
-                    // gets: the box is that logo's own width plus the padding, and
-                    // the badge moves left by its padding so the logo's left edge
-                    // meets the column's.
-                    badge-row := HorizontalLayout {
-                        alignment: start;
-
-                        slint-badge := Rectangle {
-                            width: 2 * Theme.s3 + Theme.s8 * 212 / 97;
-                            height: badge.min-height;
-
-                            badge := AboutSlint {
-                                x: -Theme.s3;
-                                y: 0;
-                                width: parent.width;
-                                height: parent.height;
-                            }
-                        }
-                    }
-
-                    // P6-X89: the source-and-releases link line under the badge —
-                    // accent text, underlined on hover or keyboard focus, a
-                    // focusable button (Enter/Space) that opens SOURCE_URL.
-                    // Lands AFTER the badge row so every pinned gap above it (the
-                    // licenses row, the badge row) stays exactly as before.
-                    source-link := FocusScope {
-                        width: source-t.preferred-width;
-                        height: source-t.preferred-height;
-                        accessible-role: AccessibleRole.button;
-                        accessible-label: @tr("Open the Raptor Lite source and releases on GitHub");
-
-                        property<bool> keyboard-focus: false;
-
-                        focus-gained(reason) => {
-                            source-link.keyboard-focus = reason != FocusReason.pointer-click;
-                        }
-                        focus-lost(_reason) => {
-                            source-link.keyboard-focus = false;
-                        }
-                        key-pressed(event) => {
-                            if (event.text == Key.Return || event.text == Key.Space) {
-                                About.open-source-page();
-                                return accept;
-                            }
-                            return reject;
-                        }
-
-                        source-t := Text {
-                            text: @tr("Source and releases: github.com/Vibin6up/raptor-lite");
-                            color: Theme.accent-text;
-                            font-size: Theme.t-caption;
-                            accessible-role: none;
-                        }
-
-                        source-underline := Rectangle {
-                            visible: source-touch.has-hover || source-link.has-focus;
-                            x: 0;
-                            y: source-t.height - Theme.s1 / 4;
-                            width: source-t.preferred-width;
-                            height: Theme.s1 / 4;
-                            background: Theme.accent-text;
-                        }
-
-                        source-touch := TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            mouse-cursor: pointer;
-                            pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down) {
-                                    source-link.keyboard-focus = false;
-                                }
-                            }
-                            clicked => {
-                                About.open-source-page();
-                            }
-                        }
-
-                        source-ring := KitFocusRing {
-                            shown: source-link.has-focus && source-link.keyboard-focus;
-                            target-width: source-link.width;
-                            target-height: source-link.height;
-                            target-radius: Theme.r-sm;
-                        }
+                        accessible-label: "copyright";
                     }
                 }
             }

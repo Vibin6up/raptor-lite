@@ -577,6 +577,19 @@ fn kit_field_value_typing_error_disabled() {
     host.set_show_error_line(true);
     assert_eq!(host.get_field_height(), 84.0);
 
+    // P6-L8: an error longer than the field (192 px) wraps and the field grows
+    // with it; a one-line error and no error keep the reserved line.
+    host.set_error(SharedString::from(
+        "This private key can't be read. Paste it again, whole and unchanged.",
+    ));
+    let long = host.get_field_height();
+    assert!(
+        (94.0..140.0).contains(&long),
+        "two or three lines: {long:.1} px"
+    );
+    host.set_error(SharedString::from("Required"));
+    assert_eq!(host.get_field_height(), 84.0);
+
     // Disabled: the text mutes.
     host.set_disabled(true);
     assert_eq!(hex_of(host.get_input_text_color()), "69727D"); // muted, light
@@ -1280,6 +1293,34 @@ fn kit_countdown_display_tick_and_pause() {
     mock_elapsed_time(std::time::Duration::from_millis(400));
     assert_eq!(host.get_ticks_fired(), 3); // unchanged — the timer is stopped
     host.invoke_set_dark(true);
+}
+
+/// P6-L9: a title wider than its row wraps inside it and the header grows; a short one
+/// keeps the 32 px header.
+#[test]
+fn kit_page_header_wraps_a_long_title() {
+    init_no_event_loop();
+    let host = PageHeaderHost::new().expect("new");
+    host.window()
+        .set_size(slint::LogicalSize::new(480.0, 360.0));
+    host.show().expect("show");
+    host.global::<rl_gui::Nav>().set_can_go_back(true);
+    assert_eq!(host.get_header_height(), 32.0);
+    let long = "Nie masz dostępu do aplikacji uwierzytelniającej? Nie masz dostępu do aplikacji?";
+    host.set_page_title(long.into());
+    let title = ElementHandle::find_by_accessible_label(&host, long)
+        .next()
+        .expect("the title");
+    assert!(
+        title.absolute_position().x + title.size().width <= 464.5,
+        "inside the column"
+    );
+    assert!(
+        host.get_header_height() > 40.0 && title.size().height > 40.0,
+        "two lines"
+    );
+    host.set_page_title("Page".into());
+    assert_eq!(host.get_header_height(), 32.0);
 }
 
 /// PageHeader (P6-UI2a): the Back control (the KitIconButton "←" plus the word
@@ -2834,6 +2875,7 @@ fn g34_detail_200(label: String) -> TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: vec![ScriptView {

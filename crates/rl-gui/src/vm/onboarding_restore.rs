@@ -695,22 +695,9 @@ impl OnboardingRestoreVm {
                 self.words_ok = true;
                 self.word_error.clear();
             }
-            Err(WordError::Unknown { position }) => {
-                // Core positions are 0-indexed; the user counts from 1.
+            Err(e) => {
                 self.words_ok = false;
-                self.word_error = crate::i18n::tr_args(
-                    "Word {} isn't in the list",
-                    &[&(position + 1).to_string()],
-                );
-            }
-            Err(WordError::Checksum) => {
-                self.words_ok = false;
-                self.word_error =
-                    crate::i18n::tr("The checksum doesn't match — re-check the words").to_string();
-            }
-            Err(WordError::Count) => {
-                self.words_ok = false;
-                self.word_error = crate::i18n::tr("The phrase needs 12 or 24 words").to_string();
+                self.word_error = word_error_text(&e);
             }
         }
         self.refresh_word_counter();
@@ -1318,6 +1305,21 @@ pub fn first_scan_settled(p: &SyncProgress, ctx: &ScanContext) -> bool {
         && !ctx.busy()
 }
 
+/// What is wrong with typed recovery words, in the user's words (the
+/// position only, never a word).
+pub(super) fn word_error_text(e: &WordError) -> String {
+    match e {
+        // Core positions are 0-indexed; the user counts from 1.
+        WordError::Unknown { position } => {
+            crate::i18n::tr_args("Word {} isn't in the list", &[&(position + 1).to_string()])
+        }
+        WordError::Checksum => {
+            crate::i18n::tr("The checksum doesn't match — re-check the words").into_owned()
+        }
+        WordError::Count => crate::i18n::tr("The phrase needs 12 or 24 words").into_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1779,7 +1781,7 @@ mod tests {
         assert_eq!(vm.progress_title(), "Downloading headers");
         assert!(vm.bar_visible());
         assert_eq!(vm.blocks_line(), "Block 500 of 120,000");
-        assert_eq!(vm.eta_line(), "Estimating time left");
+        assert_eq!(vm.eta_line(), "");
 
         // An uncovered range below the store base blocks the settle gate,
         // whatever the heights say (Fable 016 D3).

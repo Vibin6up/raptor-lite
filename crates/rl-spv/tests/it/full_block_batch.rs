@@ -951,6 +951,99 @@ async fn a_peer_that_serves_nothing_gets_one_chunk() {
     assert_eq!(good.conns(), 2, "its round-1 chunks, then the failed one");
 }
 
+// ---- P7-S5: a silent peer does not hold the call ----------------------
+
+/// Far more than a test may take.
+const NEVER: Duration = Duration::from_secs(60);
+
+/// Two good peers and a silent one that holds the first chunk: the call ends
+/// soon after `hedge_after`, every block is there, and the next call leaves
+/// the silent peer alone.
+async fn a_silent_peer_costs_the_hedge_only(mute: bool) {
+    let pairs = blocks(62);
+    let hashes = hashes_of(&pairs);
+    let (silent, one, two) = (PeerLog::new(mute), PeerLog::new(false), PeerLog::new(false));
+    let eps = vec![
+        x116_peer(&silent, &pairs, NEVER).await,
+        x116_peer(&one, &pairs, Duration::ZERO).await,
+        x116_peer(&two, &pairs, Duration::ZERO).await,
+    ];
+    let f = fetcher().with_hedge_after(Duration::from_millis(400));
+    let started = Instant::now();
+    assert_all_served(&f.fetch_full_blocks(&eps, &hashes, None).await, &hashes);
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(5),
+        "the silent peer held it: {took:?}"
+    );
+    assert_eq!(silent.conns(), 1);
+    let asked = one.asked().len() + two.asked().len();
+    assert_eq!(asked, 62, "the good peers are asked once for each block");
+
+    let started = Instant::now();
+    assert_all_served(
+        &f.fetch_full_blocks(&eps, &hashes[..16], None).await,
+        &hashes[..16],
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(400),
+        "no hedge needed: {took:?}"
+    );
+    assert_eq!(silent.conns(), 1, "one chunk: the silent peer is not asked");
+}
+
+#[tokio::test]
+async fn a_peer_that_never_shakes_hands_costs_the_hedge_only() {
+    a_silent_peer_costs_the_hedge_only(true).await;
+}
+
+#[tokio::test]
+async fn a_peer_that_never_sends_a_block_costs_the_hedge_only() {
+    a_silent_peer_costs_the_hedge_only(false).await;
+}
+
+/// A slow peer that does bring its blocks is not asked for twice, however
+/// long its chunk takes.
+#[tokio::test]
+async fn a_slow_peer_that_brings_blocks_is_not_hedged() {
+    let pairs = blocks(48);
+    let hashes = hashes_of(&pairs);
+    let (slow, fast) = (PeerLog::new(false), PeerLog::new(false));
+    let eps = vec![
+        x116_peer(&slow, &pairs, Duration::from_millis(100)).await,
+        x116_peer(&fast, &pairs, Duration::ZERO).await,
+    ];
+    let f = fetcher().with_hedge_after(Duration::from_millis(600));
+    assert_all_served(&f.fetch_full_blocks(&eps, &hashes, None).await, &hashes);
+    let mut asked = [slow.asked(), fast.asked()].concat();
+    assert_eq!(asked.len(), 48, "each block is asked for once");
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked.len(), 48);
+    assert_eq!(slow.asked().len(), 16, "the slow peer kept its chunk");
+}
+
+/// Only silent peers: the call still ends, with an error for every hash.
+#[tokio::test]
+async fn only_silent_peers_end_in_errors() {
+    let pairs = blocks(3);
+    let hashes = hashes_of(&pairs);
+    let (a, b) = (PeerLog::new(false), PeerLog::new(false));
+    let eps = vec![
+        x116_peer(&a, &pairs, NEVER).await,
+        x116_peer(&b, &pairs, NEVER).await,
+    ];
+    let f = fetcher()
+        .with_read_timeout(Duration::from_secs(1))
+        .with_hedge_after(Duration::from_millis(200));
+    let started = Instant::now();
+    let res = f.fetch_full_blocks(&eps, &hashes, None).await;
+    assert!(res.iter().all(Result::is_err));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!((a.asked().len(), b.asked().len()), (3, 3), "once per peer");
+}
+
 /// A deadline that passes while the queue still holds chunks: what arrived
 /// is kept, the rest fails on the deadline, no further `getdata` goes out.
 #[tokio::test]

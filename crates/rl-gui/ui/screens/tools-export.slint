@@ -3,8 +3,9 @@
 //   - "From": "First transaction" by default, or a day picked with the kit's rolling
 //     date picker (KitDatePicker, P6-V45); "To": "Today" by default, or a day. Each
 //     side has a clear (✕) back to its default;
-//   - the count line ("214 transactions"), the line that says why Export is off (the
-//     start after the end), the privacy line;
+//   - the zone in force (its tip says how to change it) and the count line ("214
+//     transactions") in one box, and the line that says why Export is off (the start
+//     after the end);
 //   - Export (the system's Save dialog, src/vm/file_dialog.rs) and Cancel.
 // Picking a day swaps the sheet to the picker view: the three wheels, Done and Cancel.
 // The wheels never sit inside a Flickable (V45's note: a page Flickable takes the
@@ -16,6 +17,11 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitDatePicker, KitFocusRing, KitIconButton } from "../components/kit.slint";
+import { KitHoverTip, KitHoverZone } from "../components/hover-tip.slint";
+// P6-X143: the From / To day sides moved to the shared components (the
+// Activity screen's custom dates use them too); this sheet binds their
+// callbacks to the same ExportFocus / ToolsExport logic they sat on before.
+import { ExportDayButton, ExportSideRow } from "../components/day-row.slint";
 
 /// The export's view state (the VM writes; the card and the sheet read).
 export global ToolsExport {
@@ -43,14 +49,10 @@ export global ToolsExport {
     in-out property<int> pick-year: 2021;
     in-out property<int> pick-month: 2;
     in-out property<int> pick-day: 26;
-    // P6-V46b (the owner, 11-24): the zone line ("Time zone: America/New_York (EST,
-    // UTC-5)", Settings → Time's drop-down label), its info note (how to change
-    // the zone) and whether the note is open (the info button toggles it; Escape
-    // closes it first).
+    // The zone the file's dates use ("America/New_York (EST, UTC-5)", Settings →
+    // Time's drop-down label), and its tip: how to change it.
     in property<string> zone-text;
     in property<string> zone-note;
-    in property<bool> zone-note-open: false;
-    callback zone-info-pressed;
     callback open-pressed;
     callback cancel-pressed;
     // 1 = the start, 2 = the end.
@@ -75,230 +77,6 @@ export global ExportFocus {
     in-out property<int> side: 1;
     // The card's button opened the sheet and gets the focus back when it closes.
     in-out property<bool> return-pending: false;
-}
-
-/// A side's day button: the day (or the default) left-aligned in an outlined box;
-/// its accessible name says which side ("From: First transaction").
-component ExportDayButton inherits FocusScope {
-    in property<string> text;
-    in property<string> accessible-text;
-    in property<bool> disabled: false;
-    // `keyboard`: Space / Return or the accessible action pressed it (not the pointer).
-    callback clicked(keyboard: bool);
-
-    height: Theme.control-h;
-    enabled: !root.disabled;
-    // P6-W36 (delta review a5 G1 F9, a5 N1 F4): the focusable node is the button for an
-    // assistive tool — its role, name and default action (the same guarded press as a
-    // key) sit here, not on the TouchArea under it.
-    accessible-role: button;
-    accessible-label: root.accessible-text;
-    accessible-enabled: !root.disabled;
-    accessible-action-default => {
-        if (!root.disabled) {
-            root.clicked(true);
-        }
-    }
-
-    property<bool> keyboard-focus: false;
-    focus-gained(reason) => {
-        root.keyboard-focus = reason != FocusReason.pointer-click;
-    }
-    focus-lost(reason) => {
-        root.keyboard-focus = false;
-    }
-    // P6-W36: the focus without the ring (a pointer press moved it here).
-    public function focus-quiet() {
-        root.focus();
-        root.keyboard-focus = false;
-    }
-    key-pressed(event) => {
-        if (root.disabled) {
-            return reject;
-        }
-        if (event.text == Key.Space || event.text == Key.Return) {
-            root.clicked(true);
-            return accept;
-        }
-        return reject;
-    }
-
-    KitFocusRing {
-        shown: root.has-focus && root.keyboard-focus;
-        target-width: root.width;
-        target-height: root.height;
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Theme.r-md;
-        background: Theme.bg;
-        border-width: Theme.s1 / 4;
-        border-color: Theme.control-border;
-    }
-
-    Text {
-        accessible-role: none;
-        x: Theme.s3;
-        y: (root.height - self.height) / 2;
-        width: root.width - 2 * Theme.s3;
-        text: root.text;
-        overflow: elide;
-        color: root.disabled ? Theme.muted : Theme.text;
-        font-size: Theme.t-body;
-    }
-
-    TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: !root.disabled;
-        accessible-role: none;
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) {
-                root.keyboard-focus = false;
-            }
-        }
-        clicked => {
-            root.clicked(false);
-        }
-    }
-}
-
-/// One side of the range: its name, its day button, its clear button.
-component ExportSideRow inherits HorizontalLayout {
-    in property<string> name;
-    in property<string> text;
-    in property<string> clear-text;
-    in property<bool> set;
-    in property<int> side;
-    // P6-W36: the sheet's focus ask (app.slint's focus join, through tools.slint).
-    in property<int> ask;
-    spacing: Theme.s2;
-    height: Theme.control-h;
-
-    // P6-W36 (delta review a5 F5): the range view is made again on opening and after
-    // the picker view; the side in play (From on opening, else the side picked) gives
-    // its day button the focus after a keyboard move.
-    function take-focus() {
-        if (ExportFocus.side == root.side && ExportFocus.keyboard) {
-            day.focus();
-        }
-    }
-    init => {
-        root.take-focus();
-    }
-    property<int> asked: root.ask;
-    changed asked => {
-        root.take-focus();
-    }
-
-    Text {
-        accessible-role: none;
-        width: Theme.s8;
-        text: root.name;
-        vertical-alignment: center;
-        color: Theme.muted;
-        font-size: Theme.t-body;
-    }
-    day := ExportDayButton {
-        horizontal-stretch: 1;
-        text: root.text;
-        accessible-text: root.name + ": " + root.text;
-        disabled: ToolsExport.busy;
-        clicked(keyboard) => {
-            ExportFocus.keyboard = keyboard;
-            ExportFocus.side = root.side;
-            ToolsExport.pick-pressed(root.side);
-        }
-    }
-    if root.set: KitIconButton {
-        icon: "✕";
-        accessible-text: root.clear-text;
-        tooltip: root.clear-text;
-        tooltip-end: true;
-        disabled: ToolsExport.busy;
-        clicked => {
-            // P6-W36: the ✕ goes with its date, and a focus it holds would go
-            // with it: the side's day button takes it (its ring only after a key).
-            let held = self.has-focus;
-            ExportFocus.keyboard = self.focus-ring-shown;
-            ExportFocus.side = root.side;
-            ToolsExport.clear-pressed(root.side);
-            if (ExportFocus.keyboard) {
-                day.focus();
-            } else if (held) {
-                day.focus-quiet();
-            }
-        }
-    }
-}
-
-/// P6-V46b (the owner, 11-24): the zone the file's dates use, with an info button
-/// (the Activity status-legend pattern: a plain "i", a tooltip that is also its
-/// accessible description) whose press opens or closes a short note on how to
-/// change the zone.
-/// P6-W35 (the P6-V28 rule: the ring follows keyboard focus only): a keyboard close
-/// (Escape, or Space/Return on the button) gives the focus to the button, with its
-/// ring; a button that holds it already keeps it. A pointer close (the button's
-/// second click) leaves the focus where it is: a click never focuses the button (its
-/// touch area takes the press), so no ring shows. The note also closes with the
-/// sheet (Cancel, the lock, leaving Tools): then nothing in the sheet takes the focus.
-component ExportZoneRow inherits VerticalLayout {
-    spacing: Theme.s2;
-
-    // The button's click that closes the note was a pointer click (the next change
-    // reads it, then drops it).
-    property<bool> pointer-close: false;
-    property<bool> note-seen: ToolsExport.zone-note-open;
-    changed note-seen => {
-        if (!self.note-seen && !self.pointer-close && ToolsExport.open && !zone-info.has-focus) {
-            zone-info.focus();
-        }
-        self.pointer-close = false;
-    }
-
-    HorizontalLayout {
-        spacing: Theme.s2;
-
-        Text {
-            horizontal-stretch: 1;
-            text: ToolsExport.zone-text;
-            vertical-alignment: center;
-            color: Theme.muted;
-            font-size: Theme.t-caption;
-            wrap: word-wrap;
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-        }
-        VerticalLayout {
-            alignment: center;
-            zone-info := KitIconButton {
-                icon: "i";
-                accessible-text: @tr("About the time zone");
-                tooltip: @tr("How to change the time zone");
-                tooltip-end: true;
-                clicked => {
-                    // A pointer press drops the ring before its click (icon-button.slint):
-                    // a click without a ring on an open note is a pointer close. The VM
-                    // answers at once; a press that left the note open sets no flag.
-                    root.pointer-close = ToolsExport.zone-note-open && !self.focus-ring-shown;
-                    ToolsExport.zone-info-pressed();
-                    if (ToolsExport.zone-note-open) {
-                        root.pointer-close = false;
-                    }
-                }
-            }
-        }
-    }
-    if ToolsExport.zone-note-open: Text {
-        text: ToolsExport.zone-note;
-        color: Theme.text;
-        font-size: Theme.t-caption;
-        wrap: word-wrap;
-        accessible-role: AccessibleRole.text;
-        accessible-label: self.text;
-    }
 }
 
 /// The section card (second in the Tools column; its own bottom gap).
@@ -414,18 +192,23 @@ export component ToolsExportSheet inherits FocusScope {
         }
     }
 
-    panel := Rectangle {
-        x: 0;
-        y: parent.height - self.height;
+    // ---- the range view: a card in the middle ----
+    if ToolsExport.picking == 0: range-view := Rectangle {
         width: parent.width;
-        height: parent.height < 500px ? parent.height : Math.min(parent.height * 0.85, 640px);
-        background: Theme.surface;
-        border-radius: Theme.r-lg;
+        height: parent.height;
 
-        // ---- the range view ----
-        if ToolsExport.picking == 0: Rectangle {
-            width: parent.width;
-            height: parent.height;
+        range-card := Rectangle {
+            width: Math.min(parent.width - 2 * Theme.s4, Theme.content-max-sheet);
+            height: Math.min(parent.height - 2 * Theme.s4, range-lay.preferred-height + footer.height);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            // The two sides stand side by side where both dates fit.
+            property<bool> wide: self.width >= 12 * Theme.s7;
 
             range-flick := Flickable {
                 flicked => { AutoLock.activity(); }
@@ -435,60 +218,192 @@ export component ToolsExportSheet inherits FocusScope {
                 height: parent.height - footer.height;
                 content-width: self.width;
 
-                VerticalLayout {
-                    width: Math.min(parent.width, Theme.content-max-sheet);
-                    x: (parent.width - self.width) / 2;
+                range-lay := VerticalLayout {
+                    width: range-card.width;
                     y: 0;
-                    padding: Theme.s4;
-                    spacing: Theme.s3;
-                    cross-axis-alignment: stretch;
+                    padding: Theme.s5;
+                    spacing: Theme.s4;
+                    alignment: start;
 
-                    Text {
-                        text: @tr("Export transactions");
-                        color: Theme.text;
-                        font-size: Theme.t-title;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: self.text;
+                    VerticalLayout {
+                        spacing: Theme.s2;
+
+                        Text {
+                            text: @tr("Export transactions");
+                            color: Theme.text;
+                            font-size: Theme.t-title;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                        }
+                        Text {
+                            text: @tr("Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe.");
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                            wrap: word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                        }
                     }
-                    ExportSideRow {
-                        name: @tr("From");
-                        text: ToolsExport.from-text;
-                        clear-text: @tr("Clear start date");
-                        set: ToolsExport.from-set;
-                        side: 1;
-                        ask: root.ask;
+                    if range-card.wide: HorizontalLayout {
+                        spacing: Theme.s4;
+
+                        ExportSideRow {
+                            // Half each, whatever the texts ask for.
+                            width: (range-card.width - 2 * Theme.s5 - Theme.s4) / 2;
+                            name: @tr("From");
+                            text: ToolsExport.from-text;
+                            clear-text: @tr("Clear start date");
+                            set: ToolsExport.from-set;
+                            side: 1;
+                            disabled: ToolsExport.busy;
+                            ask: root.ask;
+                            // P6-X143: the shared row's focus ask: a key press
+                            // (the old ExportFocus read inside the component).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
+                        }
+                        ExportSideRow {
+                            width: (range-card.width - 2 * Theme.s5 - Theme.s4) / 2;
+                            name: @tr("To");
+                            text: ToolsExport.to-text;
+                            clear-text: @tr("Clear end date");
+                            set: ToolsExport.to-set;
+                            side: 2;
+                            disabled: ToolsExport.busy;
+                            ask: root.ask;
+                            // P6-X143: the shared row's focus ask (as the From row).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
+                        }
                     }
-                    ExportSideRow {
-                        name: @tr("To");
-                        text: ToolsExport.to-text;
-                        clear-text: @tr("Clear end date");
-                        set: ToolsExport.to-set;
-                        side: 2;
-                        ask: root.ask;
+                    if !range-card.wide: VerticalLayout {
+                        spacing: Theme.s3;
+
+                        ExportSideRow {
+                            name: @tr("From");
+                            text: ToolsExport.from-text;
+                            clear-text: @tr("Clear start date");
+                            set: ToolsExport.from-set;
+                            side: 1;
+                            disabled: ToolsExport.busy;
+                            ask: root.ask;
+                            // P6-X143: the shared row's focus ask (as the wide rows).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
+                        }
+                        ExportSideRow {
+                            name: @tr("To");
+                            text: ToolsExport.to-text;
+                            clear-text: @tr("Clear end date");
+                            set: ToolsExport.to-set;
+                            side: 2;
+                            disabled: ToolsExport.busy;
+                            ask: root.ask;
+                            // P6-X143: the shared row's focus ask (as the wide rows).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
+                        }
                     }
-                    ExportZoneRow { }
-                    if ToolsExport.count-text != "": Text {
-                        text: ToolsExport.count-text;
-                        color: Theme.text;
-                        font-size: Theme.t-body;
-                        font-weight: 500;
-                        wrap: word-wrap;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: self.text;
+                    facts := Rectangle {
+                        height: facts-lay.preferred-height;
+                        background: Theme.bg;
+                        border-radius: Theme.r-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        facts-lay := VerticalLayout {
+                            width: parent.width;
+                            padding: Theme.s4;
+                            spacing: Theme.s3;
+
+                            // The zone's two lines, one stop: its tip says how to
+                            // change it.
+                            zone-box := Rectangle {
+                                height: zone-lay.preferred-height;
+
+                                zone := KitHoverZone {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    accessible-label: @tr("Current time zone selected");
+                                    tip: ToolsExport.zone-note;
+                                }
+                                zone-lay := VerticalLayout {
+                                    width: parent.width;
+                                    spacing: Theme.s1;
+
+                                    Text {
+                                        accessible-role: none;
+                                        text: @tr("Current time zone selected");
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: ToolsExport.zone-text;
+                                        color: Theme.text;
+                                        font-size: Theme.t-body;
+                                        wrap: word-wrap;
+                                        accessible-role: AccessibleRole.text;
+                                        accessible-label: self.text;
+                                    }
+                                }
+                            }
+                            if ToolsExport.count-text != "": Rectangle {
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                            if ToolsExport.count-text != "": Text {
+                                text: ToolsExport.count-text;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 500;
+                                wrap: word-wrap;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: self.text;
+                            }
+                        }
                     }
                     if ToolsExport.reason != "": Text {
                         text: ToolsExport.reason;
                         color: Theme.danger;
-                        font-size: Theme.t-caption;
-                        wrap: word-wrap;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: self.text;
-                    }
-                    Text {
-                        text: @tr("The file holds your transaction history in plain text.");
-                        color: Theme.muted;
                         font-size: Theme.t-caption;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.text;
@@ -501,21 +416,21 @@ export component ToolsExportSheet inherits FocusScope {
                 x: 0;
                 y: footer.y;
                 width: parent.width;
-                height: Theme.s1 / 4;
+                height: 1px;
                 background: Theme.border;
             }
 
             footer := HorizontalLayout {
-                width: Math.min(parent.width, Theme.content-max-sheet);
-                height: Theme.control-h + Theme.s2 + Theme.s4;
-                x: (parent.width - self.width) / 2;
+                width: parent.width;
+                height: Theme.control-h + 2 * Theme.s3;
+                x: 0;
                 y: parent.height - self.height;
-                padding-left: Theme.s4;
-                padding-right: Theme.s4;
-                padding-top: Theme.s2;
-                padding-bottom: Theme.s4;
+                padding-left: Theme.s5;
+                padding-right: Theme.s5;
+                padding-top: Theme.s3;
+                padding-bottom: Theme.s3;
                 spacing: Theme.s3;
-                alignment: start;
+                alignment: end;
 
                 KitButton {
                     text: @tr("Cancel");
@@ -537,11 +452,31 @@ export component ToolsExportSheet inherits FocusScope {
             }
         }
 
-        // ---- the picker view (no Flickable: the wheels take every vertical drag) ----
-        if ToolsExport.picking != 0: VerticalLayout {
-            width: Math.min(parent.width, Theme.content-max-sheet);
-            x: (parent.width - self.width) / 2;
-            height: parent.height;
+        zone-tip := KitHoverTip {
+            text: ToolsExport.zone-note;
+            shown: zone.hovered || zone.keyboard-focused;
+            anchor-x: zone.absolute-position.x - range-view.absolute-position.x;
+            anchor-y: zone.absolute-position.y - range-view.absolute-position.y;
+            anchor-width: zone.width;
+            anchor-height: zone.height;
+            area-width: range-view.width;
+            area-height: range-view.height;
+        }
+    }
+
+    // ---- the picker view (no Flickable: the wheels take every vertical drag) ----
+    if ToolsExport.picking != 0: Rectangle {
+        width: Math.min(parent.width, Theme.content-max-sheet);
+        height: Math.min(parent.height, pick-lay.preferred-height);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        pick-lay := VerticalLayout {
+            width: parent.width;
             padding: Theme.s4;
             spacing: Theme.s3;
             alignment: start;
@@ -577,7 +512,7 @@ export component ToolsExportSheet inherits FocusScope {
             }
             HorizontalLayout {
                 spacing: Theme.s3;
-                alignment: start;
+                alignment: end;
                 KitButton {
                     text: @tr("Cancel");
                     secondary: true;

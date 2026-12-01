@@ -48,6 +48,7 @@ fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -617,6 +618,7 @@ fn activity_row_tap_opens_detail() {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         }],
     );
@@ -672,6 +674,7 @@ fn received_detail() -> TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: vec![ScriptView {
@@ -707,6 +710,7 @@ fn sent_detail() -> TxDetail {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         },
         inputs: vec![ScriptView {

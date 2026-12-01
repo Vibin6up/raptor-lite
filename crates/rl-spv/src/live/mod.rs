@@ -3353,12 +3353,25 @@ impl LiveNet {
         }
     }
 
+    /// The row a store is anchored at: the lowest one at or above the dat's
+    /// base (the warm-window layout is based 60 records below it).
+    fn store_anchor(rows: &[Checkpoint], store_base: u64) -> Option<u64> {
+        rows.iter()
+            .map(|c| c.height)
+            .filter(|&h| h >= store_base)
+            .min()
+    }
+
     /// P5-FX-RESTORE-R (F1/F2): the pass's driver-mode choice. The driver
     /// must start where the store is anchored THIS pass, never at a
     /// birthday base the store may not hold:
     /// - no cover-from: the chain's own mode (`fallback` — regtest's
     ///   `Base(0)`; mainnet's birthday mode, so a new wallet starts at
-    ///   the newest checkpoint with the warm window — unchanged);
+    ///   the newest checkpoint with the warm window — unchanged), except
+    ///   for a store that ends below that checkpoint (P7-S4: an app update
+    ///   brought newer rows than the store's own anchor). A cold start
+    ///   there would append the newer row's header right after the stored
+    ///   tip, at the wrong height, so the store goes on from its own anchor;
     /// - a configured cover-from: the lowest checkpoint at or above the
     ///   dat's base — a fresh store is based at the cover-aware base
     ///   (0 = full history), a store just extended down at the new lower
@@ -3381,21 +3394,22 @@ impl LiveNet {
         birthday_base: u64,
         fallback: SyncMode,
     ) -> Result<(SyncMode, Option<u64>), LiveError> {
+        let anchor = Self::store_anchor(rows, store_base);
         let mode = match cover {
-            None => fallback,
+            None => match anchor {
+                Some(a) if a < birthday_base && store_tip.is_some_and(|t| t < birthday_base) => {
+                    SyncMode::Base(a)
+                }
+                _ => fallback,
+            },
             Some(_) if rows.is_empty() => SyncMode::Base(store_base),
             Some(_) => {
-                let anchor = rows
-                    .iter()
-                    .filter(|c| c.height >= store_base)
-                    .map(|c| c.height)
-                    .min()
-                    .ok_or_else(|| {
-                        LiveError::Sync(format!(
-                            "store base {store_base} sits above the newest embedded \
-                             checkpoint — the store cannot be anchored"
-                        ))
-                    })?;
+                let anchor = anchor.ok_or_else(|| {
+                    LiveError::Sync(format!(
+                        "store base {store_base} sits above the newest embedded \
+                         checkpoint — the store cannot be anchored"
+                    ))
+                })?;
                 SyncMode::Base(anchor)
             }
         };
@@ -6261,14 +6275,14 @@ impl LiveNet {
     /// warning on stderr.
     ///
     /// With nothing stored yet (`tip_height` `None`, or a tip still
-    /// below `cold_base` — a fresh cold start with only pre-headers)
+    /// below `fork_floor` — a fresh cold start with only pre-headers)
     /// there is no block to have gone, so this is a no-op.
     async fn resolve_fork(
         &self,
         fetcher: &TcpSegmentFetcher,
         results: &[(Endpoint, Option<u64>, u64)],
         store: &mut Store,
-        cold_base: u64,
+        fork_floor: u64,
         remaining: Duration,
     ) -> Result<Option<u64>, LiveError> {
         // P4F-10 (Fable F019): the probe opens a fresh `getheaders`
@@ -6290,7 +6304,7 @@ impl LiveNet {
         let Some(tip) = store.dat.tip_height() else {
             return Ok(None);
         };
-        if tip < cold_base {
+        if tip < fork_floor {
             return Ok(None);
         }
         let base = store.dat.base_height();
@@ -7024,8 +7038,16 @@ impl LiveNet {
             // went (a fresh process's `TipState` cannot see an
             // invalidated block). A followed fork truncates the store;
             // the sync below then resumes from the truncated tip.
+            // P7-S4: "only pre-headers" is judged by the store's own anchor
+            // (a store older than this table's newest row has a real tip
+            // below `cold_base`).
+            let anchor = Self::store_anchor(
+                cps_override.map(CheckpointTable::as_slice).unwrap_or(&[]),
+                store.dat.base_height(),
+            );
+            let fork_base = anchor.map_or(cold_base, |a| a.min(cold_base));
             if let Some(fork) = self
-                .resolve_fork(&probe_fetcher, &results, &mut store, cold_base, remaining)
+                .resolve_fork(&probe_fetcher, &results, &mut store, fork_base, remaining)
                 .await?
             {
                 forked_at = Some(fork);
@@ -11573,8 +11595,8 @@ mod tests {
     }
 
     // P5-FX-RESTORE-R (F1/F2): the pass's driver starts where the store
-    // is anchored. The real mainnet table (152 checkpoints: genesis 0 …
-    // newest 1_460_000; 1_430_000 is a checkpoint), no network.
+    // is anchored. The real mainnet table (1_430_000 and 1_460_000 are
+    // checkpoints, newest 1_480_000 since P7-S4), no network.
 
     fn mainnet_rows() -> Vec<Checkpoint> {
         LiveNet::mainnet_rows()
@@ -11705,7 +11727,7 @@ mod tests {
         let rows = mainnet_rows();
         // No cover-from: the fallback (what resolve_base resolves for
         // this chain — mainnet's birthday mode) is used as-is, with the
-        // resume filter at its base (1_460_000 for this table).
+        // resume filter at its base (1_460_000 here).
         let (mode, resume) = LiveNet::pass_driver(
             &rows,
             None,
@@ -11729,6 +11751,36 @@ mod tests {
         )
         .expect("seam");
         assert_eq!(resume, None);
+    }
+
+    /// P7-S4: the app brought a newer table than the store's own anchor and
+    /// no wallet has said what it needs. The store goes on from its own tip;
+    /// a store this table seeded keeps the chain mode.
+    #[test]
+    fn pass_driver_no_cover_resumes_a_store_older_than_the_table() {
+        let rows = mainnet_rows();
+        let newest = rows.last().expect("rows").height;
+        assert!(newest > 1_460_000, "the case this test is about");
+        let birthday = SyncMode::Birthday(1_800_000_000);
+        let drive = |store_base, tip| {
+            LiveNet::pass_driver(&rows, None, store_base, tip, newest, birthday).expect("seam")
+        };
+        let own = SyncMode::Base(1_460_000);
+        let tip = Some(1_465_000);
+        assert_eq!(drive(1_459_940, tip), (own, tip));
+        let below = Some(newest - 1);
+        assert_eq!(drive(1_459_940, below), (own, below));
+        // Only the old window is there: its own row is fetched next.
+        assert_eq!(drive(1_459_940, Some(1_459_999)), (own, None));
+        // A full-history download that was cut off.
+        let cut = Some(900_000);
+        assert_eq!(drive(0, cut), (SyncMode::Base(0), cut));
+        // At the newest row: as before.
+        assert_eq!(drive(1_459_940, Some(newest)), (birthday, Some(newest)));
+        // A store this table seeds: as before.
+        assert_eq!(drive(newest - 60, None), (birthday, None));
+        assert_eq!(drive(newest - 60, below), (birthday, None));
+        assert_eq!(drive(newest - 60, Some(newest)), (birthday, Some(newest)));
     }
 
     #[test]

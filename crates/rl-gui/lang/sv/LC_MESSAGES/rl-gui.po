@@ -206,9 +206,6 @@ msgstr "En plånbok med det namnet finns redan här. Välj ett annat namn."
 msgid "About"
 msgstr "Om"
 
-msgid "About the time zone"
-msgstr "Om tidszonen"
-
 msgid "About {} left"
 msgstr "Ungefär {} kvar"
 
@@ -262,6 +259,9 @@ msgstr "Alla myntningar av GOLD har redan utnyttjats. Inget spenderades."
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Alla myntningar av {} har redan utnyttjats. Inget spenderades."
+
+msgid "All time"
+msgstr "Alla datum"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Alla plånbokens anslutningar (nätverksnoder, Electrum, priser, uppdateringar, IPFS) går via proxyn. Om proxyn ligger nere ansluter plånboken inte."
@@ -488,11 +488,17 @@ msgstr "Blockrad"
 msgid "Blue"
 msgstr "Blå"
 
+msgid "Brought to you by:"
+msgstr "Utvecklad av:"
+
 msgid "Build future send"
 msgstr "Skapa med tidslås"
 
 msgid "Building…"
 msgstr "Skapar transaktion…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Byggd på Slint-verktygsbiblioteket samt secp256k1- och zeroize-paketen."
 
 msgid "Button"
 msgstr "Knapp"
@@ -578,6 +584,9 @@ msgstr "Starkt lösenord"
 msgid "Choose a wallet name"
 msgstr "Välj ett plånboksnamn"
 
+msgid "Choose dump file…"
+msgstr "Välj dumpfil…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Välj en av denna plånboks egna adresser"
 
@@ -593,6 +602,9 @@ msgstr "Rensa slutdatum"
 msgid "Clear start date"
 msgstr "Rensa startdatum"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "När du exporterar får du en CSV-fil i klartext med alla transaktioner i den här plånboken under den valda perioden."
+
 msgid "Close"
 msgstr "Stäng"
 
@@ -601,6 +613,9 @@ msgstr "Stäng ändå"
 
 msgid "Close menu"
 msgstr "Stäng meny"
+
+msgid "Close the date picker"
+msgstr "Stäng datumväljaren"
 
 msgid "Close the status legend"
 msgstr "Stäng statusförklaringen"
@@ -631,9 +646,6 @@ msgstr "Mynt du kan spendera nu."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Mynt du kan spendera nu. Raden med ≈ visar en uppskattning i den valuta du har valt."
-
-msgid "Colour scheme"
-msgstr "Färgschema"
 
 msgid "Combine inputs smaller than"
 msgstr "Slå ihop ingångar som är mindre än"
@@ -854,6 +866,9 @@ msgstr "Valuta"
 msgid "Current password"
 msgstr "Nuvarande lösenord"
 
+msgid "Current time zone selected"
+msgstr "Vald tidszon"
+
 msgid "Custom"
 msgstr "Anpassad"
 
@@ -865,6 +880,9 @@ msgstr "Anpassad · {} sat/vB"
 
 msgid "Dark"
 msgstr "Mörkt"
+
+msgid "Dates"
+msgstr "Period"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Datumen i filen anges i den här tidszonen. Om du vill ändra tidszonen går du till Inställningar → Tid, aktiverar Justera tidszon manuellt och väljer en tidszon."
@@ -1064,6 +1082,9 @@ msgstr "Ange ditt lösenord"
 msgid "Enter your password first"
 msgstr "Ange ditt lösenord först"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Ange dina återställningsord och välj ett nytt lösenord. Dina mynt, din historik och dina etiketter förblir som de är. Säkerhetskopior du sparat tidigare behåller sitt gamla lösenord."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Ange dina återställningsord och ditt lösenord. Detta stänger av tvåfaktorsautentisering (2FA); plånboken förblir låst."
 
@@ -1072,9 +1093,6 @@ msgstr "Ange dina återställningsord."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Beräknar återstående tid"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Överstiger innehavet ({})"
@@ -1178,6 +1196,9 @@ msgstr "Slutför"
 msgid "First transaction"
 msgstr "Första transaktionen"
 
+msgid "Forgot your password?"
+msgstr "Har du glömt lösenordet?"
+
 msgid "From"
 msgstr "Från"
 
@@ -1198,9 +1219,6 @@ msgstr "Tidslås upplåst"
 
 msgid "Futures"
 msgstr "Tidslås"
-
-msgid "Futures history"
-msgstr "Historik för tidslås"
 
 msgid "General"
 msgstr "Allmänt"
@@ -1223,9 +1241,6 @@ msgstr "Dölj återställningsord"
 msgid "Hides in {}:{}"
 msgstr "Döljs om {}:{}"
 
-msgid "History"
-msgstr "Historik"
-
 msgid "Home"
 msgstr "Hem"
 
@@ -1237,9 +1252,6 @@ msgstr "Timmar"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Hur många gånger ägaren kan mynta. Maximalt utbud = antal token per myntning × antal myntningar."
-
-msgid "How to change the time zone"
-msgstr "Så ändrar du tidszonen"
 
 msgid "I don't know"
 msgstr "Jag vet inte"
@@ -1409,8 +1421,8 @@ msgstr "Mindre än en minut kvar"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Låter ägaren ändra dessa inställningar i en senare version av Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licenser: Raptor Lite är MIT-licensierad (se LICENSE). Byggd på Slint-verktygsbiblioteket samt secp256k1- och zeroize-paketen."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licenser: Raptor Lite är MIT-licensierad (se LICENSE)."
 
 msgid "Light"
 msgstr "Ljust"
@@ -1715,6 +1727,9 @@ msgstr "Ingen Electrum-server är konfigurerad. Lägg till en i Inställningar f
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Ingen Electrum-server har angetts. Lägg till en i Inställningar och försök igen"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Inga betalningar med aktiva tidslås hittades för adresserna i den här plånboken"
+
 msgid "No activity yet"
 msgstr "Ingen aktivitet ännu"
 
@@ -1742,17 +1757,11 @@ msgstr "Inget fryst stoft"
 msgid "No futures yet"
 msgstr "Inga tidslås ännu"
 
-msgid "No incoming locks"
-msgstr "Inga inkommande tidslås"
-
 msgid "No label"
 msgstr "Ingen etikett"
 
 msgid "No matches"
 msgstr "Inga träffar"
-
-msgid "No outgoing locks"
-msgstr "Inga utgående tidslås"
 
 msgid "No peers"
 msgstr "Inga nätverksnoder"
@@ -1774,6 +1783,9 @@ msgstr "Inga sparade adresser ännu"
 
 msgid "No transactions in this range"
 msgstr "Inga transaktioner i detta intervall"
+
+msgid "No transactions match these filters"
+msgstr "Inga transaktioner matchar dessa filter"
 
 msgid "No transactions match this search"
 msgstr "Inga transaktioner matchar denna sökning"
@@ -1958,6 +1970,9 @@ msgstr "P2PKH testadress"
 msgid "Page"
 msgstr "Sida"
 
+msgid "Palette"
+msgstr "Färgpalett"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Omgång {}: kontrollerar på nytt om mynt har spenderats och om det finns nya adresser"
 
@@ -1981,6 +1996,12 @@ msgstr "Lösenord, återställningsord och automatisk låsning"
 
 msgid "Passwords do not match"
 msgstr "Lösenorden matchar inte"
+
+msgid "Past 30 days"
+msgstr "Senaste 30 dagarna"
+
+msgid "Past 7 days"
+msgstr "Senaste 7 dagarna"
 
 msgid "Payment link copied"
 msgstr "Betalningslänk kopierad"
@@ -2047,9 +2068,6 @@ msgstr "RTM-ingångar {} != utgångar {} + avgift till utvinnaren {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM-överskott på {} sats absorberades i avgiften (utan växelbelopp)"
-
-msgid "RTM wallet by {}"
-msgstr "RTM-plånbok av {}"
 
 msgid "Raptor Lite backup"
 msgstr "Säkerhetskopia för Raptor Lite"
@@ -2125,6 +2143,12 @@ msgstr "Upprepa lösenordet"
 
 msgid "Replace"
 msgstr "Ersätt"
+
+msgid "Report a problem"
+msgstr "Rapportera ett problem"
+
+msgid "Report a problem on GitHub"
+msgstr "Rapportera ett problem på GitHub"
 
 msgid "Requesting address…"
 msgstr "Begär adress…"
@@ -2212,9 +2236,6 @@ msgstr "Samma som ägaren"
 
 msgid "Save"
 msgstr "Spara"
-
-msgid "Save services"
-msgstr "Spara tjänsteinställningar"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Spara återställningskoden och aktivera sedan \"Jag har sparat detta\"."
@@ -2318,6 +2339,9 @@ msgstr "Skickar 1 av {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "När du skickar igen med Prioritet spenderas samma mynt. Därför kan högst en av de två transaktionerna gå igenom."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "För att skicka tillgångar behöver du RTM för att betala transaktionsavgiften. Om du skickar alla dina RTM utan att först skicka dina tillgångar måste du skicka tillbaka RTM till denna plånbok för att kunna överföra tillgångarna senare."
+
 msgid "Sending disabled"
 msgstr "Överföringar avstängda"
 
@@ -2369,14 +2393,14 @@ msgstr "Tjänst"
 msgid "Services"
 msgstr "Tjänster"
 
-msgid "Services saved"
-msgstr "Tjänster sparade"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Ange antal block, en tid eller båda. Om du anger båda låses överföringen upp så snart ett av villkoren uppfylls."
 
 msgid "Set it up"
 msgstr "Konfigurera 2FA"
+
+msgid "Set new password"
+msgstr "Ställ in nytt lösenord"
 
 msgid "Set up now"
 msgstr "Konfigurera nu"
@@ -2450,8 +2474,8 @@ msgstr "Smartnodbelöning"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Vissa transaktioner har inte skickats ännu. Stäng ändå?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Källkod och utgåvor: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Källkod och utgåvor:"
 
 msgid "Special (asset) fee"
 msgstr "Särskild avgift (tillgång)"
@@ -2545,6 +2569,9 @@ msgstr "Synkroniserar {} %"
 
 msgid "System time zone"
 msgstr "Systemets tidszon"
+
+msgid "Text files"
+msgstr "Textfiler"
 
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Den adressen är för ett annat Raptoreum-nätverk. Kontrollera den och försök igen"
@@ -2641,9 +2668,6 @@ msgstr "Avgiften dras från det här beloppet. Beloppet är den totala summan so
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Avgiften är för låg för nätverket. Välj en högre avgift"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Filen innehåller din transaktionshistorik i klartext."
 
 msgid "The future lock is too long"
 msgstr "Låstiden är för lång"
@@ -2749,6 +2773,9 @@ msgstr "Lösenordet måste ha en versal."
 
 msgid "The password needs at least 12 characters."
 msgstr "Lösenordet måste ha minst 12 tecken."
+
+msgid "The password was not changed. Try again."
+msgstr "Lösenordet ändrades inte. Försök igen."
 
 msgid "The password you use now"
 msgstr "Lösenordet du använder nu"
@@ -2864,6 +2891,9 @@ msgstr "Plånbokens mynt ändrades medan du granskade uppgifterna. Inget skickad
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "De här orden hör inte till den här plånboken. Om den har en lösenfras anger du den också."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Den här adressen styr tillgången och signerar varje myntning. Den måste därför finnas kvar i plånboken."
 
@@ -2872,6 +2902,9 @@ msgstr "Den här adressen är redan sparad som {}. Vill du ersätta den sparade 
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Den här adressen har importerats och kan därför inte återställas med din återställningsfras. Spara den privata nyckel som du importerade. Utan den kan ingen mynta den här tillgången."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Detta stänger även av tvåfaktorsautentisering (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Säkerhetskopian innehåller 1 obekräftad betalning från {}. Betalningen kan redan ha fallit bort och du kan ha betalat igen sedan dess. Vill du skicka den igen?"
@@ -3005,6 +3038,9 @@ msgstr "Denna plånbok innehåller en privat nyckel som du importerat. Nya adres
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Plånboken innehåller bara importerade privata nycklar och har därför inga egna nycklar att skapa nya adresser från. Du kan fortfarande ta emot betalningar till adressen ovan."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Den här plånboken innehåller importerade privata nycklar. Det går inte att återskapa dem med återställningsorden. Därför går det inte att återställa lösenordet. Användarhandboken beskriver hur du får tillbaka dina mynt med den privata nyckeln, dumpfilen eller en säkerhetskopia."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Plånboken har inga återställningsord eftersom den återställdes från en nyckel"
 
@@ -3022,9 +3058,6 @@ msgstr "Tidsformat"
 
 msgid "Time zone"
 msgstr "Tidszon"
-
-msgid "Time zone: "
-msgstr "Tidszon: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Några slumpmässigt valda ord med en versal, en siffra och en symbol ger ett starkt lösenord som är lätt att skriva."
@@ -3443,6 +3476,9 @@ msgstr "Fel lösenord. Försök igen om {}."
 msgid "Year"
 msgstr "År"
 
+msgid "Year to date"
+msgstr "Sedan årsskiftet"
+
 msgid "Yesterday"
 msgstr "I går"
 
@@ -3470,9 +3506,6 @@ msgstr "Dina adresser"
 msgid "Your answer was not saved. Try again."
 msgstr "Ditt svar sparades inte. Försök igen."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Dina tillgångar stannar i denna plånbok. Om du vill flytta även dem måste du skicka dem innan du skickar dina RTM, eftersom avgiften betalas i RTM."
-
 msgid "Your code"
 msgstr "Din kod"
 
@@ -3481,6 +3514,12 @@ msgstr "Din första adress"
 
 msgid "Your import left some items behind"
 msgstr "Vissa objekt importerades inte"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Ditt nya lösenord är inställt och tvåfaktorsautentisering (2FA) är av. Lås upp med det nya lösenordet."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Ditt nya lösenord är inställt. Lås upp med det."
 
 msgid "Your password"
 msgstr "Ditt lösenord"

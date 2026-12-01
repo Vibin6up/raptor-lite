@@ -444,7 +444,7 @@ impl CoreRuntime {
 
     /// Two-step unlock was turned off or reset: this run's copy of the
     /// bookkeeping goes with the file's.
-    fn clear_code_memory(&mut self) {
+    pub(crate) fn clear_code_memory(&mut self) {
         self.code_wait_mono = None;
         self.code_failed = 0;
     }

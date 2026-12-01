@@ -212,9 +212,6 @@ msgstr "Tällä nimellä on jo lompakko. Valitse toinen nimi."
 msgid "About"
 msgstr "Tietoja"
 
-msgid "About the time zone"
-msgstr "Tietoa aikavyöhykkeestä"
-
 msgid "About {} left"
 msgstr "Noin {} jäljellä"
 
@@ -268,6 +265,9 @@ msgstr "Omaisuuserän GOLD kaikki liikkeeseenlaskukerrat on jo käytetty. Varoja
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Omaisuuserän {} kaikki liikkeeseenlaskukerrat on jo käytetty. Varoja ei käytetty."
+
+msgid "All time"
+msgstr "Koko aika"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Kaikki lompakon yhteydet (vertaiset, Electrum, hinnat, päivitykset, IPFS) kulkevat välityspalvelimen kautta. Jos välityspalvelin ei toimi, lompakko ei muodosta yhteyksiä."
@@ -497,11 +497,17 @@ msgstr "Lohkorivi"
 msgid "Blue"
 msgstr "Sininen"
 
+msgid "Brought to you by:"
+msgstr "Kehittäjä:"
+
 msgid "Build future send"
 msgstr "Luo Future-maksu"
 
 msgid "Building…"
 msgstr "Luodaan…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Toteutuksessa on käytetty Slint-työkalupakettia sekä secp256k1- ja zeroize-paketteja."
 
 msgid "Button"
 msgstr "Painike"
@@ -590,6 +596,9 @@ msgstr "Valitse vahva salasana"
 msgid "Choose a wallet name"
 msgstr "Valitse lompakon nimi"
 
+msgid "Choose dump file…"
+msgstr "Valitse avainvientitiedosto…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Valitse yksi tämän lompakon omista osoitteista"
 
@@ -605,6 +614,9 @@ msgstr "Tyhjennä loppupäivä"
 msgid "Clear start date"
 msgstr "Tyhjennä aloituspäivä"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Vienti luo salaamattoman CSV-tekstitiedoston, jossa ovat kaikki tämän lompakon tapahtumat valitulta ajalta."
+
 msgid "Close"
 msgstr "Sulje"
 
@@ -613,6 +625,9 @@ msgstr "Sulje silti"
 
 msgid "Close menu"
 msgstr "Sulje valikko"
+
+msgid "Close the date picker"
+msgstr "Sulje päivämäärävalitsin"
 
 msgid "Close the status legend"
 msgstr "Sulje tilaselite"
@@ -643,9 +658,6 @@ msgstr "Kolikot, joita voit käyttää nyt."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Kolikot, joita voit käyttää nyt. ≈-rivi näyttää niiden arvioidun arvon valitsemassasi valuutassa."
-
-msgid "Colour scheme"
-msgstr "Väriteema"
 
 msgid "Combine inputs smaller than"
 msgstr "Yhdistä syötteet, joiden arvo alittaa"
@@ -866,6 +878,9 @@ msgstr "Valuutta"
 msgid "Current password"
 msgstr "Nykyinen salasana"
 
+msgid "Current time zone selected"
+msgstr "Valittu aikavyöhyke"
+
 msgid "Custom"
 msgstr "Mukautettu"
 
@@ -877,6 +892,9 @@ msgstr "Mukautettu · {} sat/vB"
 
 msgid "Dark"
 msgstr "Tumma"
+
+msgid "Dates"
+msgstr "Ajanjakso"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Tiedoston päivämäärät ovat tämän aikavyöhykkeen mukaisia. Voit vaihtaa aikavyöhykettä kohdassa Asetukset → Aika. Ota käyttöön Säädä aikavyöhyke manuaalisesti ja valitse aikavyöhyke."
@@ -1076,6 +1094,9 @@ msgstr "Syötä salasanasi"
 msgid "Enter your password first"
 msgstr "Syötä ensin salasanasi"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Syötä palautussanat ja valitse uusi salasana. Kolikot, historia ja nimikkeet säilyvät ennallaan. Aiemmin tallentamiesi varmuuskopiotiedostojen salasanat pysyvät ennallaan."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Syötä palautussanat ja salasanasi. Tämä poistaa kaksivaiheisen todennuksen (2FA) käytöstä; lompakko pysyy lukittuna."
 
@@ -1084,9 +1105,6 @@ msgstr "Syötä palautussanat."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Arvioidaan jäljellä olevaa aikaa"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Ylittää hallussa olevan määrän ({})"
@@ -1196,6 +1214,9 @@ msgstr "Viimeistellään"
 msgid "First transaction"
 msgstr "Ensimmäinen tapahtuma"
 
+msgid "Forgot your password?"
+msgstr "Unohditko salasanan?"
+
 msgid "From"
 msgstr "Alkaen"
 
@@ -1216,9 +1237,6 @@ msgstr "Future-maksu vapautunut"
 
 msgid "Futures"
 msgstr "Future-maksut"
-
-msgid "Futures history"
-msgstr "Future-maksujen historia"
 
 msgid "General"
 msgstr "Yleiset"
@@ -1241,9 +1259,6 @@ msgstr "Piilota sanat"
 msgid "Hides in {}:{}"
 msgstr "Piilotetaan {}:{} kuluttua"
 
-msgid "History"
-msgstr "Historia"
-
 msgid "Home"
 msgstr "Etusivu"
 
@@ -1255,9 +1270,6 @@ msgstr "Tuntia"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Kuinka monta kertaa omistaja voi laskea tokeneita liikkeeseen. Enimmäismäärä = määrä liikkeeseenlaskua kohti × liikkeeseenlaskujen määrä."
-
-msgid "How to change the time zone"
-msgstr "Aikavyöhykkeen vaihtaminen"
 
 msgid "I don't know"
 msgstr "En tiedä"
@@ -1287,7 +1299,7 @@ msgid "IPFS hash (optional)"
 msgstr "IPFS-tiiviste (valinnainen)"
 
 msgid "Idle minutes"
-msgstr "Toimettomuusaika (min)"
+msgstr "Joutoaika (min)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Jos menetät tämän lompakkotiedoston ja sinulla ei ole varmuuskopiota, kaikki uuteen osoitteeseen lähetetyt kolikot menetetään."
@@ -1430,8 +1442,8 @@ msgstr "Vähemmän kuin minuutti jäljellä"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Sallii omistajan muuttaa näitä asetuksia myöhemmässä Raptor Lite -versiossa."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Lisenssit: Raptor Lite on julkaistu MIT-lisenssillä (katso LICENSE). Toteutuksessa on käytetty Slint-työkalupakettia sekä secp256k1- ja zeroize-paketteja."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Lisenssit: Raptor Lite on julkaistu MIT-lisenssillä (katso LICENSE)."
 
 msgid "Light"
 msgstr "Vaalea"
@@ -1623,7 +1635,7 @@ msgid "Mint to"
 msgstr "Liikkeeseenlaskun kohde"
 
 msgid "Mint to another wallet?"
-msgstr "Lasketaanko tokenit liikkeeseen toiseen lompakkoon?"
+msgstr "Liikkeeseenlasku toiseen lompakkoon?"
 
 msgid "Mint to {}"
 msgstr "Laske liikkeeseen osoitteeseen {}"
@@ -1739,6 +1751,9 @@ msgstr "Electrum-palvelinta ei ole määritetty. Lisää ensin palvelin asetuksi
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Electrum-palvelinta ei ole määritetty. Lisää palvelin Asetukset-näkymässä ja yritä uudelleen"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Tämän lompakon osoitteille ei löytynyt lukittuja Future-maksuja"
+
 msgid "No activity yet"
 msgstr "Ei toimintaa vielä"
 
@@ -1766,17 +1781,11 @@ msgstr "Ei jäädytettyä pölyä"
 msgid "No futures yet"
 msgstr "Ei vielä Future-maksuja"
 
-msgid "No incoming locks"
-msgstr "Ei saapuvia lukituksia"
-
 msgid "No label"
 msgstr "Ei tunnistetta"
 
 msgid "No matches"
 msgstr "Ei osumia"
-
-msgid "No outgoing locks"
-msgstr "Ei lähteviä lukituksia"
 
 msgid "No peers"
 msgstr "Ei vertaisia"
@@ -1798,6 +1807,9 @@ msgstr "Ei tallennettuja osoitteita"
 
 msgid "No transactions in this range"
 msgstr "Tällä aikavälillä ei ole tapahtumia"
+
+msgid "No transactions match these filters"
+msgstr "Näitä suodattimia vastaavia tapahtumia ei löytynyt"
 
 msgid "No transactions match this search"
 msgstr "Hakua vastaavia tapahtumia ei löytynyt"
@@ -1985,6 +1997,9 @@ msgstr "P2PKH-testiosoite"
 msgid "Page"
 msgstr "Sivu"
 
+msgid "Palette"
+msgstr "Väripaletti"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Kierros {}: tarkistetaan uudelleen, mitkä kolikot on käytetty ja onko uusia osoitteita"
 
@@ -2008,6 +2023,12 @@ msgstr "Salasana, palautussanat ja automaattinen lukitus"
 
 msgid "Passwords do not match"
 msgstr "Salasanat eivät täsmää"
+
+msgid "Past 30 days"
+msgstr "Viimeiset 30 päivää"
+
+msgid "Past 7 days"
+msgstr "Viimeiset 7 päivää"
 
 msgid "Payment link copied"
 msgstr "Maksulinkki kopioitu"
@@ -2074,9 +2095,6 @@ msgstr "RTM-syötteet {} != lähdöt {} + louhijan kulu {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM-ylijäämä ({} sat) sisällytettiin kuluun (ei vaihtorahaa)"
-
-msgid "RTM wallet by {}"
-msgstr "RTM-lompakon tekijä on {}"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite -varmuuskopio"
@@ -2152,6 +2170,12 @@ msgstr "Toista salasana"
 
 msgid "Replace"
 msgstr "Korvaa"
+
+msgid "Report a problem"
+msgstr "Ilmoita ongelmasta"
+
+msgid "Report a problem on GitHub"
+msgstr "Ilmoita ongelmasta GitHubissa"
 
 msgid "Requesting address…"
 msgstr "Pyydetään osoitetta…"
@@ -2236,9 +2260,6 @@ msgstr "Sama kuin omistaja"
 
 msgid "Save"
 msgstr "Tallenna"
-
-msgid "Save services"
-msgstr "Tallenna palveluasetukset"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Tallenna nollauskoodi ja kytke sitten päälle asetus ”Olen tallentanut tämän”."
@@ -2339,6 +2360,9 @@ msgstr "Lähetetään 1 / {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Kun lähetät uudelleen Kiireellinen-tasolla, käytetään samoja kolikoita. Siksi vain toinen lähetys voi mennä läpi."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Omaisuuserien lähettämisestä perittävä kulu maksetaan RTM:nä. Jos lähetät koko RTM-saldosi lähettämättä ensin omaisuuseriäsi, sinun on lähetettävä RTM:ää takaisin tähän lompakkoon, jotta voit siirtää omaisuuserät myöhemmin."
+
 msgid "Sending disabled"
 msgstr "Lähettäminen estetty"
 
@@ -2390,14 +2414,14 @@ msgstr "Palvelu"
 msgid "Services"
 msgstr "Palvelut"
 
-msgid "Services saved"
-msgstr "Palveluasetukset tallennettu"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Määritä lohkomäärä, aika tai molemmat. Jos määrität molemmat, lukitus avautuu heti, kun jompikumpi ehto täyttyy."
 
 msgid "Set it up"
 msgstr "Ota käyttöön"
+
+msgid "Set new password"
+msgstr "Aseta uusi salasana"
 
 msgid "Set up now"
 msgstr "Ota käyttöön nyt"
@@ -2471,8 +2495,8 @@ msgstr "Smartnode-palkkio"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Osa tapahtumista on vielä lähettämättä. Suljetaanko silti?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Lähdekoodi ja julkaisut: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Lähdekoodi ja julkaisut:"
 
 msgid "Special (asset) fee"
 msgstr "Erikoiskulu (omaisuuserä)"
@@ -2570,6 +2594,9 @@ msgstr "Järjestelmä"
 msgid "System time zone"
 msgstr "Järjestelmän aikavyöhyke"
 
+msgid "Text files"
+msgstr "Tekstitiedostot"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Osoite kuuluu toiseen Raptoreum-verkkoon. Tarkista osoite ja yritä uudelleen"
 
@@ -2665,9 +2692,6 @@ msgstr "Tämä summa on lompakostasi lähtevä kokonaissumma, josta kulu vähenn
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Kulu on liian pieni verkon hyväksyttäväksi. Valitse suurempi kulu"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Tiedosto sisältää tapahtumahistoriasi salaamattomana tekstinä."
 
 msgid "The future lock is too long"
 msgstr "Future-lukitus on liian pitkä"
@@ -2773,6 +2797,9 @@ msgstr "Salasanassa on oltava iso kirjain."
 
 msgid "The password needs at least 12 characters."
 msgstr "Salasanassa on oltava vähintään 12 merkkiä."
+
+msgid "The password was not changed. Try again."
+msgstr "Salasanaa ei vaihdettu. Yritä uudelleen."
 
 msgid "The password you use now"
 msgstr "Salasana, jota käytät nyt"
@@ -2888,6 +2915,9 @@ msgstr "Lompakon käytettävissä olevat kolikot vaihtuivat tarkistuksen aikana.
 msgid "Theme"
 msgstr "Teema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Nämä sanat eivät kuulu tähän lompakkoon. Jos lompakolla on salalause, syötä myös se."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Tämä osoite ohjaa omaisuuserää ja allekirjoittaa jokaisen liikkeeseenlaskun, joten sen on oltava tässä lompakossa."
 
@@ -2896,6 +2926,9 @@ msgstr "Tämä osoite on jo tallennettu nimellä {}. Korvataanko se?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Palautussanasi eivät palauta tätä osoitetta, koska osoite on tuotu lompakkoon. Säilytä tuomasi yksityinen avain. Ilman sitä kukaan ei voi laskea tätä omaisuuserää liikkeeseen."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Tämä poistaa myös kaksivaiheisen todennuksen (2FA) käytöstä."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Tässä varmuuskopiossa on yksi vahvistamaton maksu ({}). Maksu on voinut jo poistua verkon jonosta, ja olet ehkä maksanut sen jälkeen uudelleen. Lähetetäänkö maksu uudelleen?"
@@ -3029,6 +3062,9 @@ msgstr "Tässä lompakossa on tuomasi yksityinen avain. Uudet osoitteet luodaan 
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Tämä lompakko sisältää vain tuotuja yksityisiä avaimia, joten sillä ei ole omia avaimia, joista uusia osoitteita voitaisiin luoda. Voit jatkaa vastaanottamista yllä olevaan osoitteeseen."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Tässä lompakossa on tuotuja yksityisiä avaimia. Näitä avaimia ei voi palauttaa palautussanoilla, joten salasanaa ei voi nollata. Käyttöoppaassa kerrotaan, miten saat kolikkosi takaisin yksityisellä avaimella, avainvientitiedostolla tai varmuuskopiotiedostolla."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Tässä lompakossa ei ole palautussanoja — se palautettiin avaimesta"
 
@@ -3046,9 +3082,6 @@ msgstr "Ajan esitysmuoto"
 
 msgid "Time zone"
 msgstr "Aikavyöhyke"
-
-msgid "Time zone: "
-msgstr "Aikavyöhyke: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Vinkki: saat vahvan ja helposti kirjoitettavan salasanan, kun käytät muutamaa satunnaista sanaa ja lisäät mukaan ison kirjaimen, numeron ja erikoismerkin."
@@ -3473,6 +3506,9 @@ msgstr "Väärä salasana. Yritä uudelleen {} kuluttua."
 msgid "Year"
 msgstr "Vuosi"
 
+msgid "Year to date"
+msgstr "Vuoden alusta"
+
 msgid "Yesterday"
 msgstr "Eilen"
 
@@ -3500,9 +3536,6 @@ msgstr "Osoitteesi"
 msgid "Your answer was not saved. Try again."
 msgstr "Vastaustasi ei tallennettu. Yritä uudelleen."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Omaisuuseräsi pysyvät tässä lompakossa. Jos haluat siirtää nekin, lähetä ne ennen RTM:n lähettämistä, koska niiden lähettämisestä perittävä kulu maksetaan RTM:nä."
-
 msgid "Your code"
 msgstr "Koodisi"
 
@@ -3511,6 +3544,12 @@ msgstr "Ensimmäinen osoitteesi"
 
 msgid "Your import left some items behind"
 msgstr "Osa kohteista jäi tuomatta"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Uusi salasana on asetettu ja kaksivaiheinen todennus (2FA) on poissa käytöstä. Avaa lompakon lukitus uudella salasanalla."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Uusi salasana on asetettu. Avaa lompakon lukitus sillä."
 
 msgid "Your password"
 msgstr "Salasanasi"

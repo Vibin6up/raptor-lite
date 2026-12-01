@@ -512,6 +512,8 @@ fn no_owned_asset_shows_no_block_and_a_failed_query_keeps_the_list() {
         balances: vec![bal(GOLD, "GOLD", 2, 1_250_000_000)],
         sources: verified(&[GOLD]),
         owned,
+        recent: Vec::new(),
+        tip: 0,
     };
     tx.send(fetch(None)).unwrap();
     assert!(rig.vm.lock().unwrap().pump_results());

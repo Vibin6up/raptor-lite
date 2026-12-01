@@ -146,8 +146,8 @@ takes three steps.
 
 ![Create a wallet](../reports/p5-shots/onboarding-create-light-1024x700.png)
 
-1. **Name and password.** Give the wallet a **Wallet name** (1–64 characters; no `/`, `\` or a
-   leading `.`), choose a **Vault password** and type it again in **Repeat the password**, then
+1. **Name and password.** Give the wallet a **Wallet name** (1–64 characters;
+   none of `< > : " / \ | ? *`, no `.` at the start, no space or `.` at the end), choose a **Vault password** and type it again in **Repeat the password**, then
    press **Create wallet**. The password unlocks the keys; you enter it to unlock the app,
    and to open sending when the 5-minute sending window is closed (see [Send](#send)).
 
@@ -164,7 +164,8 @@ takes three steps.
    Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
    The same rule and checklist apply to restore, import and **Change password**, and
    `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
-   words: if you forget its password, keep your original key or file.
+   words: keep your original key or file, because without it a forgotten password can't be
+   reset (see [If you forget your password](#if-you-forget-your-password)).
 
    *Existing wallets are never locked out.* If you unlock with a password made before this
    rule and it does not meet it, the app says so once and **Settings → Security** shows a
@@ -226,7 +227,9 @@ the process list for the process's life):
 Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
 them apart: **Restore from words** takes your recovery words, **Import a private key** a WIF key
 or an xpub, and **Import a dump file** a `dumpwallet` file; both import buttons open the same
-screen. **Restore from a backup file** opens a backup file made
+screen, where **Choose dump file…** opens the system's file dialog, so you pick the `dumpwallet`
+file with your operating system instead of typing its path. **Restore from a backup file** opens a
+backup file made
 under **Tools** (see [Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
@@ -312,10 +315,15 @@ source:
 - **xpub** — a watch-only account key, in **Account xpub (watch-only)**. The wallet can receive
   and follow balances, but it cannot spend.
 
+For a **WIF** or an **xpub** key it then asks **When was it created?** — the same month picker
+as the restore screen (see *Birthday* above); **I don't know** keeps the full history. A dump
+file brings its own dates, so there is no question for it.
+
 Then it asks how to scan, with the same **Private** and **Fast** cards as the restore screen,
 and **Fast** picked for you. Press **Import wallet** to start; the import shows the same steps
-and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: if you forget its password,
-keep your original key or file.
+and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: keep your
+original key or file, because without it a forgotten password can't be reset (see
+[If you forget your password](#if-you-forget-your-password)).
 
 ### From the command line
 ```
@@ -528,8 +536,9 @@ a set time, past its confirmation.
 
 The **Futures** screen lists your **Incoming** and **Outgoing** locks, each with its amount,
 unlock rule (blocks or time) and a live countdown. A lock is spendable when either trigger has
-fired. **History** below them lists the futures you received and sent, newest first (the last
-100), also after they are spent. **Send a future** opens the Send screen.
+fired. Without any, it says "No actively locked futures transactions detected for the addresses
+in this wallet": if you expected one, rescan the wallet. **Recent activity** below shows the five newest futures you received or sent, also after they are spent; **See all** opens
+Activity with only futures. **Send a future** opens the Send screen.
 
 To send a future, fill in the Send form as usual and press **Next**. On the review sheet, turn
 on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time from now in
@@ -566,6 +575,13 @@ filterable and paged. A row is titled by its label, or by its direction (**Recei
 Activity or change the filter; when nothing could be loaded, the list reads "Couldn't load
 activity. Open Activity page again to retry."
 
+Under the title, the **All**, **Received** and **Sent** chips show every payment, the ones in and
+the ones out. If the wallet has had a future or an asset, three switches join them — **RTM**,
+**Futures** and **Assets** — and the last switch left on cannot go off. The **Dates** drop-down
+narrows the list by time: All time, Past 7 days, Past 30 days, Year to date, or **Custom**, which
+adds **From** and **To** day buttons; a day left open reads First transaction or Today, and a day
+after the other takes its place so both sides read the same day.
+
 Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
@@ -599,7 +615,7 @@ allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
 Under Available, Home's balance card shows three smaller amounts, left to right:
 **Locked (futures)**, coins held in a future until its block or time trigger passes;
 **Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
-they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
+they are 101 blocks old, about 3½ hours (point at the line to read why); and **Pending**,
 payments that are not in a block yet. Each shows 0.00 RTM when it is empty (at the default two
 **Decimal places**), and in a narrow window
 the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
@@ -632,6 +648,9 @@ Settings.
 
 Raptoreum supports user-created assets (fungible tokens and unique items). The **Assets**
 screen lists your holdings per asset: name, amount, and any unique ranges.
+
+**Recent activity** below the list shows the five newest of your asset transactions (whether
+they moved RTM or not); **See all** opens Activity with only assets.
 
 ![Assets](../reports/p5-shots/assets-light-1024x700.png)
 
@@ -701,7 +720,9 @@ rl-cli asset mint <ID>
 
 ## Address book
 
-The **Address book** keeps named contacts.
+The **Address book** has two groups. **Addresses I send to** holds your named contacts, each marked
+**Contact** and with a **Send** button. **My addresses** lists this wallet's own receiving addresses,
+each marked **Mine**; **Show more** loads more of them.
 
 ![Address book](../reports/p5-shots/address-book-light-1024x700.png)
 
@@ -714,29 +735,29 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 ## Tools
 
-**Tools** sits in the navigation above Settings. It holds the tools you need now and then: first
-**Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)), then
-**Export transactions** and **Input consolidation**. Two more sections show up only when the
-wallet holds such coins: **Smartnode collateral** and **Dust**.
+**Tools** sits in the navigation above Settings. It holds the tools you need now and then:
+**Input consolidation**, **Export transactions** and **Back up the wallet file (encrypted)** (see
+[Back up and restore](#back-up-and-restore)). Two more sections show up only when the wallet holds
+such coins: **Smartnode collateral** and **Dust**.
 
 ### Export transactions
 
 **Export transactions…** saves your transactions for a date range as a CSV file, for a
 spreadsheet or your records. **From** is **First transaction** and **To** is **Today** until
 you pick a day; the ✕ beside a day goes back. **First transaction** starts the file on the day
-of your first transaction, the day its suggested name starts with. The sheet names the time
-zone the file's dates use, for example "Time zone: America/New_York (EST, UTC-5)", the same
+of your first transaction, the day its suggested name starts with. **Current time zone selected**
+names the zone the file's dates use, for example "America/New_York (EST, UTC-5)", the same
 name Settings → Time's **Time zone** drop-down shows: the zone you picked while
 **Manually adjust time zone** is on, otherwise your computer's zone. The From and To days, the
-dates in the file and in the suggested file name, and the date picker's today all use it. The
-*i* button beside it opens a short note on how to change the zone; press it again, or press
-Escape, to close the note. The file's `date_local` column always uses 24-hour times
+dates in the file and in the suggested file name, and the date picker's today all use it. Hold
+the mouse over the zone, or Tab to it, to read how to change it. The file's `date_local` column
+always uses 24-hour times
 (`2026-01-05 19:00:00 MST`), whatever you chose under **Time format**, so spreadsheets read it
 the same way; `date_utc` is in UTC (`2026-01-06T02:00:00Z`). The sheet shows how many
 transactions the range holds, and a start after the end turns **Export** off with a line that
 says why. **Export** opens the system's Save dialog on a suggested name
 (`raptor-lite-transactions-<from>-to-<to>.csv`); **Cancel** in the dialog writes nothing. The
-file holds your transaction history in plain text, so keep it private. The button is off while
+file is plain text, so anyone who gets it can read your history: keep it private. The button is off while
 the wallet is locked, and a lock closes the sheet.
 
 Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
@@ -774,12 +795,11 @@ the wallet.
   second press until it is paid. If the wallet file was changed outside Raptor Lite, the address
   list and **Unused address** show the same message as Receive (see [Receive](#receive)).
 - The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
-- Under the form, a summary from the wallet's own plan. A plan of one transaction reads, for
-  example, "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee
-  Estimate: 0.00074046 RTM." A plan of several reads "Combines 1,500 inputs (each under 200 RTM) into 1
-  output, repeatedly in 3 transactions. Fee Estimate: 0.00222138 RTM." *Each under* is the
-  threshold from the box above, and it follows the box as you change it. Each transaction
-  makes one output. The line describes this run only (the inputs, transactions and fee of one
+- Under the form, a summary from the wallet's own plan. A run of one transaction reads, for
+  example, "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate:
+  0.00074046 RTM." A run of several reads "This run: 5 transactions, each combining up to 487
+  inputs into one output. Fee Estimate: 0.0036 RTM.", with "Run again after they confirm to
+  combine those." while more than one run is needed. Each transaction makes one output. The line describes this run only (the inputs, transactions and fee of one
   round; see *One run, one round* below). The inputs left as they are come
   after it: "12 inputs are worth less than the fee to move them, so they stay.", "3 inputs are
   not confirmed yet.", "2 inputs are left for the next run." When nothing can be combined the line reads "Nothing to
@@ -787,7 +807,7 @@ the wallet.
   confirmed yet, wait for the next block.
 
 Press **Input Consolidation** to review the plan. The review sheet,
-**Review input consolidation**, shows this run's inputs, transactions and fee,
+**Review input consolidation**, shows this run's inputs, **Total in** (the value of those inputs), transactions and fee,
 the destination (under **To**: its label, or **Your first address** or **Unused address**,
 then the full address), and the total leaving your wallet, which is the fees only. It
 asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
@@ -874,8 +894,8 @@ dust attack).
 ![Settings](../reports/p5-shots/settings-light-1024x700.png)
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
-**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Language**,
-**Theme** (**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal
+**About**. Below them it holds **Language**, **Currency**, **General** (**Explorer links**),
+**Theme** (**Light**, **Dark** or **System**), **Palette**, **Time** and **Decimal
 places**, and then the **Services** section.
 
 **Language** offers English and 25 more: Chinese (Simplified), Czech, Danish, Dutch, Filipino,
@@ -888,10 +908,10 @@ file and a few technical messages are English in every language. Dates follow th
 times follow **Time format**. Chinese, Japanese and Korean use the computer's fonts: Windows has
 them; on Linux install one if the letters show as boxes (for example `fonts-noto-cjk`).
 
-**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
-**Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
+**Palette** offers **Blue**, **Ink** and **Raptoreum Classic** (the raptoreum.com colors).
+Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
 starts with **Light** and **Blue**. An upgrade keeps what you saved; if `gui.toml` holds no
-`scheme` yet, the scheme is **Blue**.
+`scheme` yet, the palette is **Blue**.
 
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
@@ -1063,8 +1083,8 @@ password rule, and your recovery words still restore the wallet anywhere without
 ### Services
 
 The **Services** section, at the bottom of the Settings screen, holds the outbound online
-services. They are optional and fail-closed — turning one off never blocks the wallet. Press
-**Save services** to keep your changes.
+services. They are optional and fail-closed — turning one off never blocks the wallet. Each
+change is saved as you make it.
 
 - **Show RTM prices** — fetches the live RTM price from CoinGecko (that request exposes your IP
   to them). Home then shows what your balance is worth under **Available** (for example
@@ -1203,6 +1223,35 @@ further try waits a little ("Wrong password. Try again in 2 seconds."), up to 30
 that it no longer matches its keys, the screen says so and does not unlock: restore the wallet
 from its words or a backup file.
 
+### If you forget your password
+
+Nobody can look the password up: it is the key of the wallet file. But the recovery words are
+everything the wallet protects, so they can set a new one. On the lock screen, press **Forgot
+your password?** and enter your **Recovery words**, the **Passphrase (optional)** if the wallet
+has one, and the new password twice (**New password**, **Repeat the new password**; the password
+rule applies). Press **Set new password**. The lock screen says "Your new password is set. Unlock
+with it."
+
+- Your coins, history, labels, contacts and settings stay as they are: nothing is restored or
+  rescanned.
+- If Two-Factor Authentication (2FA) was on, it is off afterwards, because its secret was locked
+  with the old password. Remove the old entry from your authenticator app and set 2FA up again.
+- Backup files you saved before keep their old password. Make a new one.
+- After 5 minutes without input the page closes itself and its boxes empty.
+
+*A wallet with imported private keys can't do this*, whether it was made from a private key or a
+dump file or a key was imported into it: those keys were only in the locked file, and words can't
+bring them back. The page says so. What gets your coins back there is what you kept:
+
+1. Close Raptor Lite and move its data folder somewhere safe (don't delete it: you may remember
+   the password; see [Data directory](#data-directory)).
+2. Start Raptor Lite and, on the Welcome page, use **Import a private key**, **Import a dump
+   file** or **Restore from a backup file** (a backup file asks for the password it was made
+   with).
+
+Labels and contacts of the old folder don't come with a private key or a dump file; a backup
+file has them.
+
 What the vault password protects at rest: the seed words and private keys (the vault blob in
 `wallet.sqlite`) are encrypted. What it does not protect: the account xpub (every address the
 wallet will ever have), the transaction history, labels and contacts are plain SQLite, readable
@@ -1337,7 +1386,7 @@ Commands:
 | Command | What it does |
 |---|---|
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
-| `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
+| `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`, `--name`, `--birthday <YYYY-MM>` (skips the blocks before that month), `--fast` and `--electrum` (see `restore --help`). |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
 | `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. It exits before the password is read. Keep the file private. `--json`. |
 | `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup whose password-check part of the header is damaged fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
@@ -1353,7 +1402,7 @@ Commands:
 | `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
-| `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
+| `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee), `--allow-high-fee` (accepts a fee over 1 RTM for this run). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
 | `consolidate --below <SATS>` | Input consolidation: combine the inputs in a block (one confirmation or more) worth less than SATS into a few large ones (inputs worth less than the fee to move them stay, and one run makes at most 100 transactions), paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so. Then, and also after a one-round run while inputs under SATS are still unconfirmed, a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |

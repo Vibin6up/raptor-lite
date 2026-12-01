@@ -830,3 +830,59 @@ fn unknown_envelope_version_is_a_format_error() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-X140: `replace_vault` seals other contents under a new password
+/// without opening the old vault; the old password and the old envelope are
+/// gone, the second-factor row is cleared with it; no vault is `NotFound`,
+/// and a vault changed since the snapshot is left alone.
+#[test]
+fn replace_vault_drops_the_old_contents_for_good() {
+    let dir = rl_store::testing::temp_dir("vault-replace");
+    let path = dir.join("wallet.sqlite");
+    let db = WalletDb::create(&path).unwrap();
+    let new = VaultSecrets::new("alpha beta", "", Vec::new());
+    assert!(matches!(
+        db.vault_snapshot(),
+        Err(StoreError::Vault(VaultError::NotFound))
+    ));
+    assert!(!db.has_vault().unwrap(), "no vault was made");
+
+    let old = VaultSecrets::new("gamma delta", "", Vec::new());
+    db.store_vault(b"old-password", &old).unwrap();
+    let stale = db.vault_snapshot().unwrap();
+    db.store_vault(b"old-password", &old).unwrap();
+    db.set_second_factor_hint(true, None).unwrap();
+    db.record_code_fail(1_800_000_000).unwrap();
+    assert!(matches!(
+        db.replace_vault(&stale, b"new-password", &new),
+        Err(StoreError::Vault(VaultError::Changed))
+    ));
+    assert!(
+        db.load_vault(b"old-password").is_ok(),
+        "nothing was written"
+    );
+    let nonce: Vec<u8> = db
+        .conn()
+        .query_row("SELECT nonce FROM vault WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+
+    let now = db.vault_snapshot().unwrap();
+    db.replace_vault(&now, b"new-password", &new).unwrap();
+    assert!(matches!(
+        db.load_vault(b"old-password"),
+        Err(StoreError::Vault(VaultError::Authentication))
+    ));
+    let got = db.load_vault(b"new-password").unwrap();
+    assert!(got.mnemonic() == b"alpha beta");
+    assert_eq!(
+        db.second_factor_state().unwrap(),
+        rl_store::SecondFactorState::default()
+    );
+    for f in [path.clone(), dir.join("wallet.sqlite-wal")] {
+        let bytes = std::fs::read(&f).unwrap_or_default();
+        assert!(
+            !bytes.windows(nonce.len()).any(|w| w == nonce),
+            "the old envelope is off the disk"
+        );
+    }
+}

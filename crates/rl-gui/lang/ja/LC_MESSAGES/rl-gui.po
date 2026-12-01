@@ -209,9 +209,6 @@ msgstr "この名前のウォレットは既に存在します。別の名前を
 msgid "About"
 msgstr "このアプリについて"
 
-msgid "About the time zone"
-msgstr "タイムゾーンについて"
-
 msgid "About {} left"
 msgstr "残り約 {}"
 
@@ -265,6 +262,9 @@ msgstr "アセット「GOLD」は発行可能回数の上限に達していま�
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "アセット「{}」は発行可能回数の上限に達しています。資金は使われていません。"
+
+msgid "All time"
+msgstr "全期間"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "すべてのウォレット接続（ピア、Electrum、価格、更新、IPFS）はプロキシを経由します。プロキシがダウンしている場合、ウォレットは接続できません。"
@@ -494,11 +494,17 @@ msgstr "ブロック行"
 msgid "Blue"
 msgstr "青"
 
+msgid "Brought to you by:"
+msgstr "開発元："
+
 msgid "Build future send"
 msgstr "フューチャー送金を作成"
 
 msgid "Building…"
 msgstr "作成中…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Slintツールキットと、secp256k1およびzeroizeのクレートを使用しています。"
 
 msgid "Button"
 msgstr "ボタン"
@@ -587,6 +593,9 @@ msgstr "強固なパスワードを設定"
 msgid "Choose a wallet name"
 msgstr "ウォレット名を選択してください"
 
+msgid "Choose dump file…"
+msgstr "ダンプファイルを選択…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "このウォレットのアドレスを1つ選択してください"
 
@@ -602,6 +611,9 @@ msgstr "終了日をクリア"
 msgid "Clear start date"
 msgstr "開始日をクリア"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "エクスポートすると、このウォレットの取引のうち、選択した期間内のものをすべてプレーンテキストの CSV ファイルとして保存できます。"
+
 msgid "Close"
 msgstr "閉じる"
 
@@ -610,6 +622,9 @@ msgstr "それでも閉じる"
 
 msgid "Close menu"
 msgstr "メニューを閉じる"
+
+msgid "Close the date picker"
+msgstr "日付ピッカーを閉じる"
 
 msgid "Close the status legend"
 msgstr "ステータスの説明を閉じる"
@@ -640,9 +655,6 @@ msgstr "現在使用できるコイン。"
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "現在使用できるコイン。≈の付いた行には、選択した通貨での概算額が表示されます。"
-
-msgid "Colour scheme"
-msgstr "配色"
 
 msgid "Combine inputs smaller than"
 msgstr "この金額未満の入力を統合"
@@ -863,6 +875,9 @@ msgstr "通貨"
 msgid "Current password"
 msgstr "現在のパスワード"
 
+msgid "Current time zone selected"
+msgstr "選択中のタイムゾーン"
+
 msgid "Custom"
 msgstr "カスタム"
 
@@ -877,6 +892,9 @@ msgstr "ダーク"
 
 msgid "Data (OP_RETURN)"
 msgstr "データ (OP_RETURN)"
+
+msgid "Dates"
+msgstr "期間"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "ファイル内の日付はこのタイムゾーンで記録されます。変更するには、設定 → 時刻を開き、「タイムゾーンを手動で調整」をオンにして、タイムゾーンを選択してください。"
@@ -1076,6 +1094,9 @@ msgstr "パスワードを入力してください"
 msgid "Enter your password first"
 msgstr "先にパスワードを入力してください"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "リカバリーワードを入力し、新しいパスワードを設定してください。コイン、履歴、ラベルはそのまま残ります。以前に保存したバックアップファイルのパスワードは変わりません。"
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "リカバリーワードとパスワードを入力してください。これにより二段階認証（2FA）は無効になりますが、ウォレットはロックされたままです。"
 
@@ -1084,9 +1105,6 @@ msgstr "リカバリーワードを入力してください。"
 
 msgid "Escape"
 msgstr "エスケープ"
-
-msgid "Estimating time left"
-msgstr "残り時間を推定中"
 
 msgid "Exceeds the held amount ({})"
 msgstr "保有量 ({}) を超えています"
@@ -1193,6 +1211,9 @@ msgstr "完了処理中"
 msgid "First transaction"
 msgstr "最初の取引"
 
+msgid "Forgot your password?"
+msgstr "パスワードをお忘れですか？"
+
 msgid "From"
 msgstr "開始日"
 
@@ -1213,9 +1234,6 @@ msgstr "フューチャー：ロック解除済み"
 
 msgid "Futures"
 msgstr "フューチャー"
-
-msgid "Futures history"
-msgstr "フューチャーの履歴"
 
 msgid "General"
 msgstr "一般"
@@ -1238,9 +1256,6 @@ msgstr "リカバリーワードを非表示"
 msgid "Hides in {}:{}"
 msgstr "非表示まで {}:{}"
 
-msgid "History"
-msgstr "履歴"
-
 msgid "Home"
 msgstr "ホーム"
 
@@ -1252,9 +1267,6 @@ msgstr "時間"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "所有者が発行できる回数です。最大供給量＝1回あたりの発行数量×発行回数。"
-
-msgid "How to change the time zone"
-msgstr "タイムゾーンの変更方法"
 
 msgid "I don't know"
 msgstr "わかりません"
@@ -1427,8 +1439,8 @@ msgstr "残り1分未満"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "許可すると、所有者は将来のバージョンのRaptor Liteでこれらの設定を変更できます。"
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "ライセンス：Raptor LiteはMITライセンスで提供されています（LICENSEを参照）。Slintツールキットと、secp256k1およびzeroizeのクレートを使用しています。"
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "ライセンス：Raptor LiteはMITライセンスで提供されています（LICENSEを参照）。"
 
 msgid "Light"
 msgstr "ライト"
@@ -1736,6 +1748,9 @@ msgstr "Electrumサーバーが設定されていません。先に設定で追�
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Electrum サーバーが設定されていません。設定で追加してから、もう一度お試しください"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "このウォレットのアドレスに関連するフューチャー取引のうち、現在ロックされているものは見つかりませんでした"
+
 msgid "No activity yet"
 msgstr "まだアクティビティはありません"
 
@@ -1763,17 +1778,11 @@ msgstr "凍結されたダストはありません"
 msgid "No futures yet"
 msgstr "フューチャーはまだありません"
 
-msgid "No incoming locks"
-msgstr "受取分のロックはありません"
-
 msgid "No label"
 msgstr "ラベルなし"
 
 msgid "No matches"
 msgstr "該当なし"
-
-msgid "No outgoing locks"
-msgstr "送金分のロックはありません"
 
 msgid "No peers"
 msgstr "ピアなし"
@@ -1795,6 +1804,9 @@ msgstr "保存されたアドレスはありません"
 
 msgid "No transactions in this range"
 msgstr "この範囲に取引はありません"
+
+msgid "No transactions match these filters"
+msgstr "指定した絞り込み条件に一致する取引はありません"
 
 msgid "No transactions match this search"
 msgstr "この検索に一致する取引はありません"
@@ -1982,6 +1994,9 @@ msgstr "P2PKH テストアドレス"
 msgid "Page"
 msgstr "ページ"
 
+msgid "Palette"
+msgstr "配色"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "{} 回目：使用済みコインと新しいアドレスを再確認中"
 
@@ -2005,6 +2020,12 @@ msgstr "パスワード、リカバリーワード、自動ロック"
 
 msgid "Passwords do not match"
 msgstr "パスワードが一致しません"
+
+msgid "Past 30 days"
+msgstr "過去 30 日間"
+
+msgid "Past 7 days"
+msgstr "過去 7 日間"
 
 msgid "Payment link copied"
 msgstr "支払いリンクをコピーしました"
@@ -2071,9 +2092,6 @@ msgstr "RTM 入力 {} != 出力 {} + マイナー手数料 {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM の余り {} sats は手数料に加算されました。おつりはありません"
-
-msgid "RTM wallet by {}"
-msgstr "{} による RTM ウォレット"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite バックアップ"
@@ -2149,6 +2167,12 @@ msgstr "パスワードを再入力してください"
 
 msgid "Replace"
 msgstr "上書き"
+
+msgid "Report a problem"
+msgstr "問題を報告"
+
+msgid "Report a problem on GitHub"
+msgstr "GitHub で問題を報告"
 
 msgid "Requesting address…"
 msgstr "アドレスを取得中…"
@@ -2233,9 +2257,6 @@ msgstr "所有者と同じ"
 
 msgid "Save"
 msgstr "保存"
-
-msgid "Save services"
-msgstr "サービス設定を保存"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "リセットコードを保存してから、「保存しました」をオンにしてください。"
@@ -2336,6 +2357,9 @@ msgstr "全 {} 件のうち1件目を送信中…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "「優先」で再送金すると同じコインを使うため、成立し得るのはどちらか一方だけです。"
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "アセットの送金には取引手数料として RTM が必要です。先にアセットを送金せずに RTM をすべて送金すると、後でアセットを移動するには、このウォレットに RTM を送り直す必要があります。"
+
 msgid "Sending disabled"
 msgstr "送金不可"
 
@@ -2387,14 +2411,14 @@ msgstr "サービス"
 msgid "Services"
 msgstr "サービス"
 
-msgid "Services saved"
-msgstr "サービス設定を保存しました"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "ブロック数、時間、または両方を設定します。両方を設定すると、先に満たされた条件でロックが解除されます。"
 
 msgid "Set it up"
 msgstr "セットアップする"
+
+msgid "Set new password"
+msgstr "新しいパスワードを設定"
 
 msgid "Set up now"
 msgstr "今すぐセットアップ"
@@ -2468,8 +2492,8 @@ msgstr "スマートノード報酬"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "一部の取引がまだ送信されていません。それでも閉じますか？"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "ソースとリリース: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "ソースとリリース:"
 
 msgid "Special (asset) fee"
 msgstr "特別手数料（アセット）"
@@ -2567,6 +2591,9 @@ msgstr "システム"
 msgid "System time zone"
 msgstr "システムタイムゾーン"
 
+msgid "Text files"
+msgstr "テキストファイル"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "別の Raptoreum ネットワーク用のアドレスです。確認して再試行してください"
 
@@ -2662,9 +2689,6 @@ msgstr "この金額がウォレットから出る総額です。手数料はこ
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "手数料がネットワークに対して低すぎます。より高い手数料を選択してください"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "ファイルには取引履歴がプレーンテキストで保存されます。"
 
 msgid "The future lock is too long"
 msgstr "フューチャーのロック期間が長すぎます"
@@ -2770,6 +2794,9 @@ msgstr "パスワードには大文字が必要です。"
 
 msgid "The password needs at least 12 characters."
 msgstr "パスワードは少なくとも12文字必要です。"
+
+msgid "The password was not changed. Try again."
+msgstr "パスワードは変更されませんでした。もう一度お試しください。"
 
 msgid "The password you use now"
 msgstr "現在使用しているパスワード"
@@ -2885,6 +2912,9 @@ msgstr "確認中にウォレットで使用できるコインが変わりまし
 msgid "Theme"
 msgstr "テーマ"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "入力したリカバリーワードは、このウォレットのものではありません。パスフレーズがある場合は、それも入力してください。"
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "アセットの管理と、発行のたびに行う署名に使うアドレスです。必ずこのウォレットに残してください。"
 
@@ -2893,6 +2923,9 @@ msgstr "このアドレスは、すでに「{}」という名前で保存され�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "このアドレスはインポートされたため、リカバリーワードでは復元できません。インポートした秘密鍵を保管してください。それがないと、誰もこのアセットを発行できません。"
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "これにより二段階認証（2FA）も無効になります。"
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "このバックアップには、{} に行った未確定の支払いが1件含まれています。その支払いはすでにネットワークに残っていない可能性があり、その後、同じ支払いを済ませている可能性もあります。再送信しますか？"
@@ -3026,6 +3059,9 @@ msgstr "このウォレットにはインポートした秘密鍵が保存され
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "このウォレットにはインポートした秘密鍵しかないため、新しいアドレスの生成に使える独自の鍵がありません。上のアドレスでは引き続きコインを受け取れます。"
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "このウォレットにはインポートした秘密鍵が含まれています。リカバリーワードではその秘密鍵を復元できないため、パスワードを再設定できません。秘密鍵、ダンプファイル、またはバックアップファイルからコインを取り戻す方法は、ユーザーガイドに記載されています。"
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "このウォレットは鍵から復元されたため、リカバリーワードがありません"
 
@@ -3043,9 +3079,6 @@ msgstr "時刻形式"
 
 msgid "Time zone"
 msgstr "タイムゾーン"
-
-msgid "Time zone: "
-msgstr "タイムゾーン: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "無作為に選んだ単語をいくつか組み合わせ、大文字、数字、記号を加えると、強固で入力しやすいパスワードになります。"
@@ -3467,6 +3500,9 @@ msgstr "パスワードが違います。{} 後に再試行してください。
 msgid "Year"
 msgstr "年"
 
+msgid "Year to date"
+msgstr "年初から今日まで"
+
 msgid "Yesterday"
 msgstr "昨日"
 
@@ -3494,9 +3530,6 @@ msgstr "あなたのアドレス"
 msgid "Your answer was not saved. Try again."
 msgstr "回答が保存されませんでした。もう一度お試しください。"
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "アセットはこのウォレットに留まります。アセットも移動する場合は、RTM より先にアセットを送金してください。アセットの送金には手数料として RTM が必要です。"
-
 msgid "Your code"
 msgstr "コード"
 
@@ -3505,6 +3538,12 @@ msgstr "最初のアドレス"
 
 msgid "Your import left some items behind"
 msgstr "インポートされなかった項目があります"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "新しいパスワードを設定し、二段階認証（2FA）をオフにしました。新しいパスワードでロックを解除してください。"
+
+msgid "Your new password is set. Unlock with it."
+msgstr "新しいパスワードを設定しました。新しいパスワードでロックを解除してください。"
 
 msgid "Your password"
 msgstr "パスワード"

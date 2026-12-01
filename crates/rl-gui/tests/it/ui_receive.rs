@@ -1241,6 +1241,22 @@ fn has_button(app: &Rc<rl_gui::App>, label: &str) -> bool {
         .any(|e| e.accessible_role() == Some(AccessibleRole::Button))
 }
 
+/// The owner's rc3f: the box's button ran over its lower border.
+fn button_inside_card(app: &rl_gui::App, button: &'static str, card: &'static str) {
+    let at = |id: &str| {
+        let e = ElementHandle::find_by_element_id(app, id)
+            .next()
+            .unwrap_or_else(|| panic!("no element {id}"));
+        (e.absolute_position().y, e.size().height)
+    };
+    let (by, bh) = at(button);
+    let (cy, ch) = at(card);
+    assert!(
+        by >= cy && by + bh + 12.0 <= cy + ch,
+        "{button} ({by} + {bh}) inside {card} ({cy} + {ch})"
+    );
+}
+
 /// P6-X74 (the owner, 11-27, rc.1 notes): a wallet imported from a dumpwallet
 /// file with an HD section holds an imported key AND its own key chain.
 /// Through the real controls: the first "New address" shows the warning and
@@ -1370,6 +1386,7 @@ fn new_address_in_a_wif_wallet_explains_there_are_none() {
             !has_text(&app, X74_WARN_TITLE),
             "not the imported-key warning"
         );
+        button_inside_card(&app, "ReceiveScreen::none-ok-b", "ReceiveScreen::none-card");
         assert_eq!(
             r().get_address_text().as_str(),
             X74_WIF_ADDR,

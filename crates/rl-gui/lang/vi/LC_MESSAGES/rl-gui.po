@@ -209,9 +209,6 @@ msgstr "Đã có ví với tên này. Hãy chọn tên khác."
 msgid "About"
 msgstr "Giới thiệu"
 
-msgid "About the time zone"
-msgstr "Về múi giờ"
-
 msgid "About {} left"
 msgstr "Còn khoảng {}"
 
@@ -265,6 +262,9 @@ msgstr "Các lượt phát hành của GOLD đã được dùng hết. Không c�
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Các lượt phát hành của {} đã được dùng hết. Không có khoản nào bị trừ."
+
+msgid "All time"
+msgstr "Toàn bộ thời gian"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Tất cả kết nối của ví (nút ngang hàng, Electrum, giá, cập nhật, IPFS) đều đi qua proxy. Nếu proxy không hoạt động, ví sẽ không kết nối được."
@@ -494,11 +494,17 @@ msgstr "Thông tin về số khối"
 msgid "Blue"
 msgstr "Xanh dương"
 
+msgid "Brought to you by:"
+msgstr "Được phát triển bởi:"
+
 msgid "Build future send"
 msgstr "Tạo giao dịch Future"
 
 msgid "Building…"
 msgstr "Đang tạo giao dịch…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Được xây dựng trên bộ công cụ Slint, các crate secp256k1 và zeroize."
 
 msgid "Button"
 msgstr "Nút"
@@ -584,6 +590,9 @@ msgstr "Chọn mật khẩu mạnh"
 msgid "Choose a wallet name"
 msgstr "Chọn tên ví"
 
+msgid "Choose dump file…"
+msgstr "Chọn tệp xuất ví…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Chọn một trong các địa chỉ của ví này"
 
@@ -599,6 +608,9 @@ msgstr "Xóa ngày kết thúc"
 msgid "Clear start date"
 msgstr "Xóa ngày bắt đầu"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Khi xuất, bạn sẽ nhận được một tệp CSV dạng văn bản thuần chứa tất cả giao dịch của ví này trong khoảng thời gian đã chọn."
+
 msgid "Close"
 msgstr "Đóng"
 
@@ -607,6 +619,9 @@ msgstr "Vẫn đóng"
 
 msgid "Close menu"
 msgstr "Đóng menu"
+
+msgid "Close the date picker"
+msgstr "Đóng bảng chọn ngày"
 
 msgid "Close the status legend"
 msgstr "Đóng chú giải trạng thái"
@@ -637,9 +652,6 @@ msgstr "Các coin bạn có thể chi tiêu ngay bây giờ."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Các coin bạn có thể chi tiêu ngay bây giờ. Dòng ≈ là ước tính bằng đơn vị tiền tệ bạn đã chọn."
-
-msgid "Colour scheme"
-msgstr "Bảng màu"
 
 msgid "Combine inputs smaller than"
 msgstr "Gộp các đầu vào có giá trị dưới"
@@ -860,6 +872,9 @@ msgstr "Đơn vị tiền tệ"
 msgid "Current password"
 msgstr "Mật khẩu hiện tại"
 
+msgid "Current time zone selected"
+msgstr "Múi giờ đang được sử dụng"
+
 msgid "Custom"
 msgstr "Tùy chỉnh"
 
@@ -874,6 +889,9 @@ msgstr "Tối"
 
 msgid "Data (OP_RETURN)"
 msgstr "Dữ liệu (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Khoảng thời gian"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Các ngày trong tệp sử dụng múi giờ này. Để thay đổi, mở Cài đặt → Thời gian, bật Điều chỉnh múi giờ thủ công và chọn một múi giờ."
@@ -1073,6 +1091,9 @@ msgstr "Nhập mật khẩu của bạn"
 msgid "Enter your password first"
 msgstr "Nhập mật khẩu trước"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Nhập cụm từ khôi phục và chọn mật khẩu mới. Coin, lịch sử và nhãn của bạn được giữ nguyên. Mật khẩu của từng tệp sao lưu bạn đã lưu trước đây không thay đổi."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Nhập cụm từ khôi phục và mật khẩu của bạn. Thao tác này tắt Xác thực hai yếu tố (2FA). Ví vẫn ở trạng thái khóa."
 
@@ -1081,9 +1102,6 @@ msgstr "Nhập các từ khôi phục của bạn."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Đang ước tính thời gian còn lại"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Vượt quá số lượng đang giữ ({})"
@@ -1193,6 +1211,9 @@ msgstr "Đang hoàn tất"
 msgid "First transaction"
 msgstr "Giao dịch đầu tiên"
 
+msgid "Forgot your password?"
+msgstr "Quên mật khẩu?"
+
 msgid "From"
 msgstr "Từ"
 
@@ -1213,9 +1234,6 @@ msgstr "Khoản Future đã mở khóa"
 
 msgid "Futures"
 msgstr "Khoản Future"
-
-msgid "Futures history"
-msgstr "Lịch sử các khoản Future"
 
 msgid "General"
 msgstr "Chung"
@@ -1238,9 +1256,6 @@ msgstr "Ẩn cụm từ khôi phục"
 msgid "Hides in {}:{}"
 msgstr "Sẽ ẩn sau {}:{}"
 
-msgid "History"
-msgstr "Lịch sử"
-
 msgid "Home"
 msgstr "Trang chủ"
 
@@ -1252,9 +1267,6 @@ msgstr "Giờ"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Số lần chủ sở hữu có thể phát hành. Nguồn cung tối đa = số lượng mỗi lần phát hành × số lần phát hành."
-
-msgid "How to change the time zone"
-msgstr "Cách đổi múi giờ"
 
 msgid "I don't know"
 msgstr "Tôi không biết"
@@ -1284,7 +1296,7 @@ msgid "IPFS hash (optional)"
 msgstr "Mã băm IPFS (tùy chọn)"
 
 msgid "Idle minutes"
-msgstr "Số phút không hoạt động"
+msgstr "Phút không hoạt động"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Nếu mất tệp ví này mà không có bản sao lưu, bạn sẽ mất toàn bộ số coin được gửi đến địa chỉ mới."
@@ -1427,8 +1439,8 @@ msgstr "Còn ít hơn một phút"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Cho phép chủ sở hữu thay đổi các cài đặt này trong một phiên bản Raptor Lite sau này."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Giấy phép: Raptor Lite được cấp phép theo MIT (xem LICENSE). Được xây dựng trên bộ công cụ Slint, các crate secp256k1 và zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Giấy phép: Raptor Lite được cấp phép theo MIT (xem LICENSE)."
 
 msgid "Light"
 msgstr "Sáng"
@@ -1733,6 +1745,9 @@ msgstr "Chưa cấu hình máy chủ Electrum. Hãy thêm một máy chủ trong
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Chưa thiết lập máy chủ Electrum. Hãy thêm máy chủ trong Cài đặt rồi thử lại"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Không phát hiện khoản Future nào đang bị khóa cho các địa chỉ trong ví này"
+
 msgid "No activity yet"
 msgstr "Chưa có hoạt động"
 
@@ -1760,17 +1775,11 @@ msgstr "Không có coin bụi bị đóng băng"
 msgid "No futures yet"
 msgstr "Chưa có khoản Future nào"
 
-msgid "No incoming locks"
-msgstr "Không có khoản Future nào nhận được"
-
 msgid "No label"
 msgstr "Không có nhãn"
 
 msgid "No matches"
 msgstr "Không có kết quả"
-
-msgid "No outgoing locks"
-msgstr "Không có khoản Future nào đã gửi"
 
 msgid "No peers"
 msgstr "Không có nút ngang hàng"
@@ -1792,6 +1801,9 @@ msgstr "Chưa có địa chỉ nào được lưu"
 
 msgid "No transactions in this range"
 msgstr "Không có giao dịch trong khoảng này"
+
+msgid "No transactions match these filters"
+msgstr "Không có giao dịch nào phù hợp với các bộ lọc này"
 
 msgid "No transactions match this search"
 msgstr "Không có giao dịch nào phù hợp với nội dung tìm kiếm"
@@ -1979,6 +1991,9 @@ msgstr "Địa chỉ kiểm thử P2PKH"
 msgid "Page"
 msgstr "Trang"
 
+msgid "Palette"
+msgstr "Bảng màu"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Lượt {}: kiểm tra lại các coin đã chi và địa chỉ mới"
 
@@ -2002,6 +2017,12 @@ msgstr "Mật khẩu, cụm từ khôi phục và tự động khóa"
 
 msgid "Passwords do not match"
 msgstr "Mật khẩu không khớp"
+
+msgid "Past 30 days"
+msgstr "30 ngày qua"
+
+msgid "Past 7 days"
+msgstr "7 ngày qua"
 
 msgid "Payment link copied"
 msgstr "Đã sao chép liên kết thanh toán"
@@ -2068,9 +2089,6 @@ msgstr "Đầu vào RTM {} != đầu ra {} + phí đào {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Phần RTM dư {} sats đã được gộp vào phí (không có tiền thừa)"
-
-msgid "RTM wallet by {}"
-msgstr "Ví RTM của {}"
 
 msgid "Raptor Lite backup"
 msgstr "Bản sao lưu Raptor Lite"
@@ -2146,6 +2164,12 @@ msgstr "Nhập lại mật khẩu"
 
 msgid "Replace"
 msgstr "Thay thế"
+
+msgid "Report a problem"
+msgstr "Báo cáo sự cố"
+
+msgid "Report a problem on GitHub"
+msgstr "Báo cáo sự cố trên GitHub"
 
 msgid "Requesting address…"
 msgstr "Đang yêu cầu địa chỉ…"
@@ -2230,9 +2254,6 @@ msgstr "Cùng địa chỉ với chủ sở hữu"
 
 msgid "Save"
 msgstr "Lưu"
-
-msgid "Save services"
-msgstr "Lưu cài đặt dịch vụ"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Lưu mã đặt lại, sau đó bật tùy chọn \"Tôi đã lưu mã này\"."
@@ -2333,6 +2354,9 @@ msgstr "Đang gửi giao dịch 1/{}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Gửi lại ở mức Ưu tiên sẽ chi cùng các coin, nên tối đa một trong hai giao dịch có thể thành công."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Để gửi tài sản, bạn cần RTM để trả phí giao dịch. Nếu bạn gửi hết RTM mà không gửi tài sản trước, bạn sẽ phải gửi RTM trở lại ví này để có thể chuyển tài sản sau này."
+
 msgid "Sending disabled"
 msgstr "Không thể gửi"
 
@@ -2384,14 +2408,14 @@ msgstr "Dịch vụ"
 msgid "Services"
 msgstr "Dịch vụ"
 
-msgid "Services saved"
-msgstr "Đã lưu cài đặt dịch vụ"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Chọn số khối, thời gian hoặc cả hai. Nếu chọn cả hai, khoản Future sẽ mở khóa ngay khi một trong hai điều kiện được đáp ứng."
 
 msgid "Set it up"
 msgstr "Thiết lập"
+
+msgid "Set new password"
+msgstr "Đặt mật khẩu mới"
 
 msgid "Set up now"
 msgstr "Thiết lập ngay"
@@ -2465,8 +2489,8 @@ msgstr "Phần thưởng smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Một số giao dịch chưa được gửi. Vẫn đóng?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Mã nguồn và bản phát hành: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Mã nguồn và bản phát hành:"
 
 msgid "Special (asset) fee"
 msgstr "Phí đặc biệt (tài sản)"
@@ -2564,6 +2588,9 @@ msgstr "Hệ thống"
 msgid "System time zone"
 msgstr "Múi giờ hệ thống"
 
+msgid "Text files"
+msgstr "Tệp văn bản"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Địa chỉ đó dành cho mạng Raptoreum khác. Hãy kiểm tra và thử lại"
 
@@ -2659,9 +2686,6 @@ msgstr "Phí được trừ vào số tiền này. Đây là tổng số tiền 
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Mức phí thấp hơn mức mạng chấp nhận. Hãy chọn mức phí cao hơn"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Tệp chứa lịch sử giao dịch của bạn dưới dạng văn bản thuần, không mã hóa."
 
 msgid "The future lock is too long"
 msgstr "Thời hạn khóa của giao dịch Future quá dài"
@@ -2767,6 +2791,9 @@ msgstr "Mật khẩu cần một chữ hoa."
 
 msgid "The password needs at least 12 characters."
 msgstr "Mật khẩu cần ít nhất 12 ký tự."
+
+msgid "The password was not changed. Try again."
+msgstr "Mật khẩu chưa được thay đổi. Hãy thử lại."
 
 msgid "The password you use now"
 msgstr "Mật khẩu bạn đang dùng"
@@ -2882,6 +2909,9 @@ msgstr "Các coin trong ví đã thay đổi trong lúc bạn kiểm tra. Không
 msgid "Theme"
 msgstr "Giao diện"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Cụm từ này không thuộc về ví này. Nếu ví có cụm mật khẩu, hãy nhập cả cụm mật khẩu đó."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Địa chỉ này kiểm soát tài sản và được dùng để ký mọi lần phát hành, nên phải được giữ trong ví này."
 
@@ -2890,6 +2920,9 @@ msgstr "Địa chỉ này đã được lưu với tên {}. Thay thế mục đ�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Địa chỉ này được nhập vào ví nên cụm từ khôi phục không thể khôi phục địa chỉ đó. Hãy giữ lại khóa riêng tư đã nhập. Không có khóa này, không ai có thể phát hành tài sản này."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Thao tác này cũng tắt Xác thực hai yếu tố (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Bản sao lưu này có 1 khoản thanh toán chưa được xác nhận từ thời điểm {}. Giao dịch có thể đã bị loại bỏ, và bạn có thể đã thanh toán lại kể từ đó. Bạn có muốn gửi lại giao dịch này không?"
@@ -3023,6 +3056,9 @@ msgstr "Ví này chứa khóa riêng tư bạn đã nhập. Địa chỉ mới �
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Ví này chỉ chứa các khóa riêng tư đã nhập nên không có bộ khóa của chính ví để tạo địa chỉ mới. Bạn vẫn có thể nhận tiền qua địa chỉ ở trên."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Ví này chứa khóa riêng tư đã nhập. Không thể dùng cụm từ khôi phục để lấy lại các khóa này, nên không thể đặt lại mật khẩu của ví. Hướng dẫn sử dụng cho biết cách lấy lại coin của bạn bằng khóa riêng tư, tệp xuất ví hoặc tệp sao lưu."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Ví được khôi phục từ khóa nên không có từ khôi phục."
 
@@ -3040,9 +3076,6 @@ msgstr "Định dạng thời gian"
 
 msgid "Time zone"
 msgstr "Múi giờ"
-
-msgid "Time zone: "
-msgstr "Múi giờ: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Mẹo: Bạn có thể tạo mật khẩu mạnh và dễ gõ bằng vài từ ngẫu nhiên, thêm một chữ hoa, một chữ số và một ký hiệu."
@@ -3467,6 +3500,9 @@ msgstr "Sai mật khẩu. Hãy thử lại sau {}."
 msgid "Year"
 msgstr "Năm"
 
+msgid "Year to date"
+msgstr "Từ đầu năm đến nay"
+
 msgid "Yesterday"
 msgstr "Hôm qua"
 
@@ -3494,9 +3530,6 @@ msgstr "Địa chỉ của bạn"
 msgid "Your answer was not saved. Try again."
 msgstr "Câu trả lời của bạn không được lưu. Hãy thử lại."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Tài sản của bạn vẫn nằm trong ví này. Để chuyển cả tài sản, hãy gửi tài sản trước khi gửi RTM, vì bạn cần RTM để trả phí gửi tài sản."
-
 msgid "Your code"
 msgstr "Mã của bạn"
 
@@ -3505,6 +3538,12 @@ msgstr "Địa chỉ đầu tiên của bạn"
 
 msgid "Your import left some items behind"
 msgstr "Một số mục đã bị bỏ qua khi nhập ví"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Đã đặt mật khẩu mới và Xác thực hai yếu tố (2FA) đang tắt. Hãy mở khóa bằng mật khẩu mới."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Đã đặt mật khẩu mới. Hãy mở khóa bằng mật khẩu này."
 
 msgid "Your password"
 msgstr "Mật khẩu của bạn"

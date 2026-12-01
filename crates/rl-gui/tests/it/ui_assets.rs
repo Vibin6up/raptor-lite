@@ -34,11 +34,11 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::support::input::{click, type_into};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use crate::support::input::{click, press_key, type_into};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot, init_no_event_loop};
 use rl_core::api::{
     AssetBalance, AssetSendRequest, CoreError, Draft, DraftId, ScriptView, SecretString,
-    SendRequest,
+    SendRequest, TxDetail, TxStatus, TxSummary,
 };
 use rl_core::{Address, AssetMeta, AssetTransfer, Chain, MetaSource, Params, Txid};
 use rl_gui::vm::router::Screen;
@@ -46,7 +46,7 @@ use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::Model;
 use slint::SharedString;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton};
 use std::sync::Arc;
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -2762,5 +2762,228 @@ fn asset_sheet_layout_renders_inside_the_1024x700_window() {
         cy >= ty + th - 1.0,
         "the Confirm sits below the total line (no overlap: confirm y={cy:.1}, total bottom {:.1})",
         ty + th
+    );
+}
+
+// ── P6-X144: the page's "Recent activity" ───────────────────────────────────
+
+/// A P6-X144 fixture: one asset transaction (`TxDetail`) — this wallet
+/// gained `got` raw units of the asset `id` (asset amounts sit on the 10^8
+/// grid, ERRATA P5-A4-1b), the RTM net is `rtm_net` sats (may be zero),
+/// confirmed at height `100 + n`.
+fn recent_tx(n: u8, timestamp: i64, id: &str, got: i64, rtm_net: i64) -> TxDetail {
+    let mut b = [0u8; 32];
+    b[31] = n;
+    TxDetail {
+        summary: TxSummary {
+            txid: Txid::from_stored(b),
+            height: Some(100 + n as u32),
+            timestamp,
+            status: TxStatus::Confirmed,
+            net_sats: rtm_net,
+            label: None,
+            instant_locked: false,
+            consolidation: false,
+            issue: None,
+            reward: None,
+            kind: Default::default(),
+        },
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: Vec::new(),
+            address: None,
+            value_sats: None,
+            is_ours: true,
+            asset: Some(AssetTransfer {
+                asset_id: id.to_owned(),
+                is_unique: false,
+                unique_id: None,
+                amount: got,
+            }),
+        }],
+        miner_fee_sats: None,
+        special_fee_sats: None,
+    }
+}
+
+/// P6-X144: the five newest asset transactions render UNDER the held-asset
+/// list (the "Recent activity" heading between them), newest first, each
+/// row titled by the asset's name and carrying the wallet's signed gain of
+/// it ("+12.3" = 1_230_000_000 raw at the asset's two decimals).
+#[test]
+fn recent_activity_rows_render_under_the_held_list() {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &gam,
+            Some(meta("GAM", 2, false)),
+            1_000_000_000,
+            Vec::new(),
+        )],
+        HashMap::new(),
+    );
+    let now = rl_gui::vm::home::unix_now();
+    vm.lock().expect("vm lock").apply_recent_assets(
+        (1..=5)
+            .map(|n| recent_tx(n as u8, now - i64::from(n) * 600, &gam, 1_230_000_000, 0))
+            .collect(),
+        105,
+    );
+    flush();
+
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Recent activity")
+            .next()
+            .is_some(),
+        "the section's heading"
+    );
+    let rows: Vec<ElementHandle> =
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details").collect();
+    assert_eq!(rows.len(), 5, "the five newest asset transactions");
+    // The held asset's row (its tappable area's label) sits above every
+    // recent row.
+    let held_y = ElementHandle::find_by_accessible_label(app.as_ref(), "Open asset details")
+        .next()
+        .expect("the held asset's row")
+        .absolute_position()
+        .y;
+    for r in &rows {
+        assert!(
+            r.absolute_position().y > held_y,
+            "a recent row (top y {:.0}) sits above the held list (top y {:.0})",
+            r.absolute_position().y,
+            held_y
+        );
+    }
+    // The row's accessible text (history-row's composite label): title
+    // (the asset's name), date and the wallet's gain at the right.
+    let row_labels: Vec<String> = app
+        .root_element()
+        .query_descendants()
+        .find_all()
+        .into_iter()
+        .filter_map(|e| e.accessible_label())
+        .filter(|l| l.starts_with("GAM "))
+        .map(|l| l.as_str().to_owned())
+        .collect();
+    assert!(
+        row_labels.iter().any(|l| l.ends_with("+12.3")),
+        "a recent row is titled by the asset's name and carries the gain ({row_labels:?})"
+    );
+}
+
+/// P6-X144: the heading's "See all" opens Activity with ONLY the Assets
+/// switch on (the RTM and Futures switches off — `kind-rtm` false,
+/// `kind-assets` true), and no search text.
+#[test]
+fn see_all_opens_activity_with_only_assets_on() {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &gam,
+            Some(meta("GAM", 2, false)),
+            1_000_000_000,
+            Vec::new(),
+        )],
+        HashMap::new(),
+    );
+    let now = rl_gui::vm::home::unix_now();
+    vm.lock().expect("vm lock").apply_recent_assets(
+        (1..=5)
+            .map(|n| recent_tx(n as u8, now - i64::from(n) * 600, &gam, 1_230_000_000, 0))
+            .collect(),
+        105,
+    );
+    flush();
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "See all")
+        .next()
+        .expect("the See all button")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Activity);
+    let a = app.global::<rl_gui::Activity>();
+    assert_eq!(
+        (a.get_kind_rtm(), a.get_kind_futures(), a.get_kind_assets()),
+        (false, false, true),
+        "only the Assets switch is on"
+    );
+    assert_eq!(a.get_label_query(), "", "no search");
+}
+
+/// P6-X144: without recent rows there is no section at all — no heading,
+/// no "See all", no rows (the held list is untouched).
+#[test]
+fn no_recent_section_without_rows() {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &gam,
+            Some(meta("GAM", 2, false)),
+            1_000_000_000,
+            Vec::new(),
+        )],
+        HashMap::new(),
+    );
+    vm.lock()
+        .expect("vm lock")
+        .apply_recent_assets(Vec::new(), 105);
+    flush();
+
+    absent(&app, "Recent activity");
+    absent(&app, "See all");
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+            .collect::<Vec<_>>()
+            .is_empty(),
+        "no recent rows"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open asset details")
+            .next()
+            .is_some(),
+        "the held list still shows"
+    );
+}
+
+/// P6-X144: clicking a recent row opens the transaction page; Back (Escape)
+/// returns to Assets.
+#[test]
+fn recent_row_click_opens_tx_detail_and_back_returns() {
+    let (app, vm) = app_on_assets();
+    let gam = aid("gam");
+    vm.lock().expect("vm lock").apply_assets(
+        vec![bal(
+            &gam,
+            Some(meta("GAM", 2, false)),
+            1_000_000,
+            Vec::new(),
+        )],
+        HashMap::new(),
+    );
+    let now = rl_gui::vm::home::unix_now();
+    vm.lock()
+        .expect("vm lock")
+        .apply_recent_assets(vec![recent_tx(1, now - 600, &gam, 1_230_000_000, 0)], 105);
+    flush();
+
+    let row = find(&app, "Open transaction details");
+    click(app.as_ref(), &row);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::TxDetail.discriminant(),
+        "the row opens the transaction page"
+    );
+
+    press_key(app.as_ref(), Key::Escape);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Assets.discriminant(),
+        "Back returns to Assets"
     );
 }

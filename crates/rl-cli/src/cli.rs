@@ -3382,6 +3382,7 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         direction: None,
         futures_only: false,
         futures_history: false,
+        kinds: Default::default(),
         before: None,
         limit: a.limit,
     }) {

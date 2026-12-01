@@ -281,16 +281,20 @@ export component ReceiveScreen inherits Rectangle {
                 border-radius: Theme.r-md;
                 border-color: Theme.danger;
                 border-width: Theme.s1 / 2;
+                // As tall as its wrapped lines at this width.
+                height: warn-lay.preferred-height;
 
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s2;
+                warn-lay := VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
 
                     warn-title-t := Text {
                         text: @tr("Before you make a new address");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
+                        horizontal-alignment: center;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.text;
                         accessible-label: self.text;
@@ -375,16 +379,20 @@ export component ReceiveScreen inherits Rectangle {
                 border-radius: Theme.r-md;
                 border-color: Theme.border;
                 border-width: Theme.s1 / 2;
+                // As tall as its wrapped lines at this width.
+                height: none-lay.preferred-height;
 
-                VerticalLayout {
-                    padding: Theme.s3;
-                    spacing: Theme.s2;
+                none-lay := VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
 
                     none-title-t := Text {
                         text: @tr("This wallet can't make new addresses");
                         color: Theme.text;
                         font-size: Theme.t-title;
                         font-weight: 600;
+                        horizontal-alignment: center;
                         wrap: word-wrap;
                         accessible-role: AccessibleRole.text;
                         accessible-label: self.text;
@@ -409,7 +417,7 @@ export component ReceiveScreen inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        alignment: start;
+                        alignment: center;
 
                         none-ok-b := KitButton {
                             text: @tr("OK");

@@ -226,6 +226,16 @@ impl LockVm {
         }
     }
 
+    /// P6-X140: a new password was set: the wrong tries before it count for
+    /// nothing and no wait is left.
+    pub fn password_replaced(&mut self) {
+        self.wrong_passwords = 0;
+        self.wait = None;
+        self.wait_secs = 0;
+        self.hint_code = false;
+        self.begin_lock_screen();
+    }
+
     /// The unlock attempt was fired: the error lines clear and the button
     /// disables until the result lands.
     pub fn begin_unlock(&mut self) {

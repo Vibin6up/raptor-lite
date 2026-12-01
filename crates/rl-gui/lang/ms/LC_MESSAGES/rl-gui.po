@@ -206,9 +206,6 @@ msgstr "Dompet dengan nama ini sudah ada di sini. Pilih nama lain."
 msgid "About"
 msgstr "Perihal"
 
-msgid "About the time zone"
-msgstr "Tentang zon waktu"
-
 msgid "About {} left"
 msgstr "Kira-kira {} berbaki"
 
@@ -262,6 +259,9 @@ msgstr "Kuota penempaan bagi GOLD telah habis digunakan. Tiada apa yang dibelanj
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Kuota penempaan bagi {} telah habis digunakan. Tiada apa yang dibelanjakan."
+
+msgid "All time"
+msgstr "Semua tarikh"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Semua sambungan dompet (rakan setara, Electrum, harga, kemas kini, IPFS) melalui proksi. Jika proksi tidak berfungsi, dompet tidak akan membuat sebarang sambungan."
@@ -488,11 +488,17 @@ msgstr "Baris blok"
 msgid "Blue"
 msgstr "Biru"
 
+msgid "Brought to you by:"
+msgstr "Dibangunkan oleh:"
+
 msgid "Build future send"
 msgstr "Bina transaksi Future"
 
 msgid "Building…"
 msgstr "Membina…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Dibina menggunakan kit alat Slint dan pakej Rust secp256k1 serta zeroize."
 
 msgid "Button"
 msgstr "Butang"
@@ -581,6 +587,9 @@ msgstr "Kata laluan kuat"
 msgid "Choose a wallet name"
 msgstr "Pilih nama dompet"
 
+msgid "Choose dump file…"
+msgstr "Pilih fail eksport…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Pilih salah satu alamat milik dompet ini"
 
@@ -596,6 +605,9 @@ msgstr "Kosongkan tarikh akhir"
 msgid "Clear start date"
 msgstr "Kosongkan tarikh mula"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Apabila mengeksport, anda akan mendapat fail CSV dalam format teks biasa yang mengandungi semua transaksi dompet ini dalam tempoh yang dipilih."
+
 msgid "Close"
 msgstr "Tutup"
 
@@ -604,6 +616,9 @@ msgstr "Tutup juga"
 
 msgid "Close menu"
 msgstr "Tutup menu"
+
+msgid "Close the date picker"
+msgstr "Tutup pemilih tarikh"
 
 msgid "Close the status legend"
 msgstr "Tutup petunjuk status"
@@ -634,9 +649,6 @@ msgstr "Syiling yang boleh anda belanjakan sekarang."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Syiling yang boleh anda belanjakan sekarang. Baris ≈ ialah anggaran dalam mata wang pilihan anda."
-
-msgid "Colour scheme"
-msgstr "Skema warna"
 
 msgid "Combine inputs smaller than"
 msgstr "Gabungkan input yang lebih kecil daripada"
@@ -857,6 +869,9 @@ msgstr "Mata wang"
 msgid "Current password"
 msgstr "Kata laluan semasa"
 
+msgid "Current time zone selected"
+msgstr "Zon waktu yang dipilih"
+
 msgid "Custom"
 msgstr "Tersuai"
 
@@ -868,6 +883,9 @@ msgstr "Tersuai · {} sat/vB"
 
 msgid "Dark"
 msgstr "Gelap"
+
+msgid "Dates"
+msgstr "Tarikh"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Tarikh dalam fail menggunakan zon waktu ini. Untuk mengubahnya, buka Tetapan → Masa, hidupkan Laraskan zon waktu secara manual, dan pilih satu zon."
@@ -1067,6 +1085,9 @@ msgstr "Masukkan kata laluan anda"
 msgid "Enter your password first"
 msgstr "Masukkan kata laluan anda dahulu"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Masukkan perkataan pemulihan anda dan pilih kata laluan baharu. Syiling, sejarah dan label anda kekal seperti sedia ada. Fail salinan sandaran yang anda simpan sebelum ini mengekalkan kata laluan lamanya."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Masukkan perkataan pemulihan dan kata laluan anda. Tindakan ini mematikan Pengesahan Dua Faktor (2FA). Dompet kekal terkunci."
 
@@ -1075,9 +1096,6 @@ msgstr "Masukkan perkataan pemulihan anda."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Menganggar masa berbaki"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Melebihi jumlah yang dipegang ({})"
@@ -1178,6 +1196,9 @@ msgstr "Hampir selesai"
 msgid "First transaction"
 msgstr "Transaksi pertama"
 
+msgid "Forgot your password?"
+msgstr "Terlupa kata laluan?"
+
 msgid "From"
 msgstr "Dari"
 
@@ -1198,9 +1219,6 @@ msgstr "Kunci Future dibuka"
 
 msgid "Futures"
 msgstr "Future"
-
-msgid "Futures history"
-msgstr "Sejarah Future"
 
 msgid "General"
 msgstr "Am"
@@ -1223,9 +1241,6 @@ msgstr "Sembunyikan perkataan pemulihan"
 msgid "Hides in {}:{}"
 msgstr "Akan disembunyikan dalam {}:{}"
 
-msgid "History"
-msgstr "Sejarah"
-
 msgid "Home"
 msgstr "Utama"
 
@@ -1237,9 +1252,6 @@ msgstr "Jam"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Bilangan kali pemilik boleh menempa token. Bekalan maksimum = jumlah setiap penempaan × bilangan penempaan."
-
-msgid "How to change the time zone"
-msgstr "Cara mengubah zon waktu"
 
 msgid "I don't know"
 msgstr "Saya tidak tahu"
@@ -1400,8 +1412,8 @@ msgstr "Kurang daripada satu minit berbaki"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Membolehkan pemilik mengubah tetapan ini dalam versi Raptor Lite yang akan datang."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Lesen: Raptor Lite berlesen MIT (lihat LICENSE). Dibina menggunakan kit alat Slint dan pakej Rust secp256k1 serta zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Lesen: Raptor Lite berlesen MIT (lihat LICENSE)."
 
 msgid "Light"
 msgstr "Cerah"
@@ -1703,6 +1715,9 @@ msgstr "Tiada pelayan Electrum yang dikonfigurasi. Tambah pelayan dalam Tetapan 
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Tiada pelayan Electrum ditetapkan. Tambah satu dalam Tetapan, kemudian cuba lagi"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Tiada transaksi Future yang masih terkunci dikesan bagi mana-mana alamat dalam dompet ini"
+
 msgid "No activity yet"
 msgstr "Belum ada aktiviti"
 
@@ -1730,17 +1745,11 @@ msgstr "Tiada habuk beku"
 msgid "No futures yet"
 msgstr "Belum ada Future"
 
-msgid "No incoming locks"
-msgstr "Tiada Future masuk yang dikunci"
-
 msgid "No label"
 msgstr "Tiada label"
 
 msgid "No matches"
 msgstr "Tiada padanan"
-
-msgid "No outgoing locks"
-msgstr "Tiada Future keluar yang dikunci"
 
 msgid "No peers"
 msgstr "Tiada rakan setara"
@@ -1762,6 +1771,9 @@ msgstr "Belum ada alamat yang disimpan"
 
 msgid "No transactions in this range"
 msgstr "Tiada transaksi dalam julat ini"
+
+msgid "No transactions match these filters"
+msgstr "Tiada transaksi sepadan dengan penapis ini"
 
 msgid "No transactions match this search"
 msgstr "Tiada transaksi sepadan dengan carian ini"
@@ -1943,6 +1955,9 @@ msgstr "Alamat ujian P2PKH"
 msgid "Page"
 msgstr "Halaman"
 
+msgid "Palette"
+msgstr "Palet warna"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Pusingan {} · Menyemak semula syiling yang telah dibelanjakan dan alamat baharu"
 
@@ -1966,6 +1981,12 @@ msgstr "Kata laluan, perkataan pemulihan dan kunci automatik"
 
 msgid "Passwords do not match"
 msgstr "Kata laluan tidak sepadan"
+
+msgid "Past 30 days"
+msgstr "30 hari terakhir"
+
+msgid "Past 7 days"
+msgstr "7 hari terakhir"
 
 msgid "Payment link copied"
 msgstr "Pautan bayaran disalin"
@@ -2032,9 +2053,6 @@ msgstr "Input RTM {} != output {} + yuran pelombong {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Lebihan RTM sebanyak {} sats dimasukkan ke dalam yuran kerana tiada baki pulangan"
-
-msgid "RTM wallet by {}"
-msgstr "Dompet RTM oleh {}"
 
 msgid "Raptor Lite backup"
 msgstr "Salinan sandaran Raptor Lite"
@@ -2113,6 +2131,12 @@ msgstr "Ulangi kata laluan"
 
 msgid "Replace"
 msgstr "Ganti"
+
+msgid "Report a problem"
+msgstr "Laporkan masalah"
+
+msgid "Report a problem on GitHub"
+msgstr "Laporkan masalah di GitHub"
 
 msgid "Requesting address…"
 msgstr "Meminta alamat…"
@@ -2200,9 +2224,6 @@ msgstr "Sama seperti pemilik"
 
 msgid "Save"
 msgstr "Simpan"
-
-msgid "Save services"
-msgstr "Simpan tetapan perkhidmatan"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Simpan kod set semula, kemudian hidupkan pilihan \"Saya telah menyimpan ini\"."
@@ -2303,6 +2324,9 @@ msgstr "Menghantar 1 daripada {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Penghantaran semula dengan pilihan Keutamaan menggunakan syiling yang sama. Hanya satu daripada dua transaksi itu boleh berjaya."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Anda memerlukan RTM untuk membayar yuran transaksi semasa menghantar aset. Jika anda menghantar semua RTM tanpa menghantar aset anda terlebih dahulu, anda perlu menghantar RTM semula ke dompet ini untuk memindahkan aset tersebut kemudian."
+
 msgid "Sending disabled"
 msgstr "Penghantaran dilumpuhkan"
 
@@ -2348,14 +2372,14 @@ msgstr "Perkhidmatan"
 msgid "Services"
 msgstr "Perkhidmatan"
 
-msgid "Services saved"
-msgstr "Perkhidmatan disimpan"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Tetapkan bilangan blok, tempoh masa atau kedua-duanya. Jika kedua-duanya ditetapkan, kunci dibuka sebaik sahaja salah satu syarat dipenuhi."
 
 msgid "Set it up"
 msgstr "Sediakan"
+
+msgid "Set new password"
+msgstr "Tetapkan kata laluan baharu"
 
 msgid "Set up now"
 msgstr "Sediakan sekarang"
@@ -2429,8 +2453,8 @@ msgstr "Ganjaran nod pintar"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Beberapa transaksi belum dihantar lagi. Tutup juga?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Kod sumber dan keluaran: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Kod sumber dan keluaran:"
 
 msgid "Special (asset) fee"
 msgstr "Yuran khas (aset)"
@@ -2528,6 +2552,9 @@ msgstr "Sistem"
 msgid "System time zone"
 msgstr "Zon waktu sistem"
 
+msgid "Text files"
+msgstr "Fail teks"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Alamat itu untuk rangkaian Raptoreum yang berbeza. Semak dan cuba lagi"
 
@@ -2623,9 +2650,6 @@ msgstr "Yuran ditolak daripada jumlah ini. Jumlah ini ialah keseluruhan amaun ya
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Yuran terlalu rendah untuk rangkaian. Pilih yuran yang lebih tinggi"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Fail ini mengandungi sejarah transaksi anda dalam teks biasa."
 
 msgid "The future lock is too long"
 msgstr "Tempoh kunci Future terlalu panjang"
@@ -2731,6 +2755,9 @@ msgstr "Kata laluan mesti mengandungi huruf besar."
 
 msgid "The password needs at least 12 characters."
 msgstr "Kata laluan mesti mengandungi sekurang-kurangnya 12 aksara."
+
+msgid "The password was not changed. Try again."
+msgstr "Kata laluan tidak ditukar. Cuba lagi."
 
 msgid "The password you use now"
 msgstr "Kata laluan yang anda gunakan sekarang"
@@ -2846,6 +2873,9 @@ msgstr "Syiling dalam dompet berubah semasa anda menyemak. Tiada apa yang dihant
 msgid "Theme"
 msgstr "Tema"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Perkataan pemulihan ini tidak sepadan dengan dompet ini. Jika dompet ini mempunyai frasa laluan, masukkan juga frasa itu."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Alamat ini mengawal aset dan digunakan untuk menandatangani setiap penempaan. Alamat ini mesti kekal dalam dompet ini."
 
@@ -2854,6 +2884,9 @@ msgstr "Alamat ini sudah disimpan sebagai {}. Gantikan entri itu?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Alamat ini diimport, jadi frasa pemulihan anda tidak dapat memulihkan alamat ini. Simpan kunci peribadi yang anda import. Tanpa kunci itu, tiada sesiapa boleh menempa aset ini."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Tindakan ini juga mematikan Pengesahan Dua Faktor (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Salinan sandaran ini mengandungi 1 bayaran belum disahkan dari {}. Bayaran itu mungkin sudah digugurkan dan anda mungkin sudah membuat bayaran sekali lagi sejak itu. Hantar semula bayaran itu?"
@@ -2987,6 +3020,9 @@ msgstr "Dompet ini menyimpan kunci peribadi yang anda import. Alamat baharu dija
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Dompet ini hanya menyimpan kunci peribadi yang diimport. Dompet ini tiada kunci sendiri untuk menjana alamat baharu. Anda masih boleh menerima syiling di alamat di atas."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Dompet ini mengandungi kunci peribadi yang diimport. Kunci ini tidak dapat dipulihkan dengan perkataan pemulihan, jadi kata laluan dompet ini tidak dapat ditetapkan semula. Panduan pengguna menerangkan cara mendapatkan semula syiling anda dengan kunci peribadi, fail eksport atau fail salinan sandaran."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Dompet ini tidak menyimpan perkataan pemulihan — dompet ini dipulihkan menggunakan kunci"
 
@@ -3004,9 +3040,6 @@ msgstr "Format masa"
 
 msgid "Time zone"
 msgstr "Zon waktu"
-
-msgid "Time zone: "
-msgstr "Zon waktu: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Petua: Gunakan beberapa perkataan rawak bersama huruf besar, nombor dan simbol untuk menghasilkan kata laluan yang kukuh dan mudah ditaip."
@@ -3431,6 +3464,9 @@ msgstr "Kata laluan salah. Cuba lagi dalam {}."
 msgid "Year"
 msgstr "Tahun"
 
+msgid "Year to date"
+msgstr "Sejak awal tahun"
+
 msgid "Yesterday"
 msgstr "Semalam"
 
@@ -3458,9 +3494,6 @@ msgstr "Alamat anda"
 msgid "Your answer was not saved. Try again."
 msgstr "Jawapan anda tidak disimpan. Cuba lagi."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Aset anda kekal dalam dompet ini. Untuk memindahkannya juga, hantar aset tersebut sebelum menghantar RTM anda kerana yuran penghantaran aset perlu dibayar dalam RTM."
-
 msgid "Your code"
 msgstr "Kod anda"
 
@@ -3469,6 +3502,12 @@ msgstr "Alamat pertama anda"
 
 msgid "Your import left some items behind"
 msgstr "Sesetengah item tidak diimport"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Kata laluan baharu anda telah ditetapkan dan Pengesahan Dua Faktor (2FA) dimatikan. Buka kunci dompet dengan kata laluan baharu."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Kata laluan baharu anda telah ditetapkan. Buka kunci dompet dengannya."
 
 msgid "Your password"
 msgstr "Kata laluan anda"

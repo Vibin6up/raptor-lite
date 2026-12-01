@@ -13,7 +13,7 @@
 //! 1. **A restore on a high-based store extends it and books the coin
 //!    below the old base.** A wallet with birthday 2026-06-15 (its
 //!    cover: checkpoint 1,360,000, the newest checkpoint at or below
-//!    B − 1 day) is restored against a store based at 1,460,000. The
+//!    B − 1 day) is restored against a store based at 1,480,000. The
 //!    header pass extends the store down; the scan starts at the
 //!    birthday-resolved height (1,368,026); a coin mined at 1,400,000 —
 //!    below the old base, unreachable before the extension — is booked,
@@ -83,11 +83,11 @@ const T0: u64 = 1_781_000_000;
 /// `BIRTHDAY − 1 day` (checkpoints 1,360,000 @ 2026-06-07 and 1,370,000 @
 /// 2026-06-22 straddle the cutoff).
 const COVER: u64 = 1_360_000;
-/// The OLD store's base — the newest embedded checkpoint (1,460,000 @
-/// 2026-10-27): a machine that has never held a store older than that.
-const OLD_BASE: u64 = 1_460_000;
+/// The OLD store's base — the newest embedded checkpoint (1,480,000 @
+/// 2026-11-24): a machine that has never held a store older than that.
+const OLD_BASE: u64 = 1_480_000;
 /// The synthetic chain's tip (and the scripted side's tip).
-const TIP: u64 = 1_460_100;
+const TIP: u64 = 1_480_100;
 /// The coin's mined height: below the old base, at/after the
 /// birthday-resolved scan start (1,368,026).
 const COIN_HEIGHT: u64 = 1_400_000;
@@ -119,7 +119,7 @@ fn synth_header(prev: BlockHash, h: u64) -> BlockHeader {
 
 /// The full chain's hashes, indexed by `height − COVER` (index 0 is the
 /// fabricated parent of [`COVER`]). One generation serves every store so
-/// the old store's tail (1,460,000..=tip) is byte-identical to the
+/// the old store's tail (1,480,000..=tip) is byte-identical to the
 /// extended store's — the swap keeps the same tip.
 fn chain_hashes() -> Vec<BlockHash> {
     let mut v = vec![BlockHash::ZERO];
@@ -487,7 +487,7 @@ fn restore_extends_a_high_based_store_and_books_the_coin_below_the_old_base() {
     let chain_dir = dir.join("main");
     let hashes = chain_hashes();
     // The machine's existing store: based at the newest checkpoint, so it
-    // covers NOTHING below 1,460,000.
+    // covers NOTHING below 1,480,000.
     build_store(&chain_dir, OLD_BASE, &hashes);
     // What the down-extension produces (checkpoint 1,360,000 ..= tip),
     // sharing the old store's tail byte-for-byte.
@@ -639,7 +639,7 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
         chain_dir: chain_dir.clone(),
         extended: Some(extended),
         // The scripted failure: the down-extension aborts every round,
-        // so the store stays based at 1,460,000.
+        // so the store stays based at 1,480,000.
         extend_ok: Arc::new(AtomicBool::new(false)),
         pending_cover: Mutex::new(None),
         cover_requests: Mutex::new(Vec::new()),
@@ -1305,7 +1305,7 @@ fn respond(method: &str, req: &Value, state: &FakeState) -> Result<Value, (i64, 
 /// The fresh machine's cold store base: the newest embedded checkpoint
 /// at or below `now − 1 day` — what `create_wallet` writes as
 /// `scan_from` and what the header pass's down-extension reaches. On
-/// the pinned table this is 1,460,000 (the newest row).
+/// the pinned table this is 1,480,000 (the newest row).
 fn new_wallet_base() -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1909,7 +1909,7 @@ fn running_app(
 /// cover; the next round's header pass extends the store down; the scan
 /// then runs from the birthday height and books the coin at 1,400,000.
 /// On 8f82d230 round 1 scans straight away, the side raises the start to
-/// 1,460,000, the coin is never delivered and the wallet reads synced
+/// 1,480,000, the coin is never delivered and the wallet reads synced
 /// at the tip.
 #[test]
 fn a_restore_while_the_app_runs_books_the_coin_below_the_stored_base() {
@@ -1997,7 +1997,7 @@ fn a_restore_while_the_app_runs_books_the_coin_below_the_stored_base() {
 /// be fetched, the wallet is never synced and nothing is scanned.** The
 /// same restore with the extension scripted to fail: every round keeps
 /// `uncovered_below` at the base (the pill and the CLI line read
-/// "incomplete: history below 1460000 not scanned yet"), no scan runs, no
+/// "incomplete: history below 1480000 not scanned yet"), no scan runs, no
 /// resume point is stored, nothing is booked — never a partial balance.
 /// When the extension lands at last, the coin is booked.
 #[test]

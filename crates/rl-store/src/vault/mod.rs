@@ -33,6 +33,7 @@ pub use kdf::{
     measure_unlock,
 };
 pub use secrets::{PAYLOAD_VERSION, RESET_HASH_LEN, TOTP_SECRET_LEN, VaultSecrets};
+pub use store::VaultSnapshot;
 
 pub(crate) use blob::random_salt;
 

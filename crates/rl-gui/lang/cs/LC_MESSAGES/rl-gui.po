@@ -209,9 +209,6 @@ msgstr "Peněženka s tímto názvem už existuje. Zvolte jiný název."
 msgid "About"
 msgstr "O aplikaci"
 
-msgid "About the time zone"
-msgstr "O časovém pásmu"
-
 msgid "About {} left"
 msgstr "Zbývá asi {}"
 
@@ -265,6 +262,9 @@ msgstr "Všechna vydání aktiva GOLD už byla využita. Nic nebylo utraceno."
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Všechna vydání aktiva {} už byla využita. Nic nebylo utraceno."
+
+msgid "All time"
+msgstr "Celé období"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Všechna připojení peněženky (peery, Electrum, ceny, aktualizace, IPFS) procházejí přes proxy. Pokud je proxy nedostupná, peněženka se nepřipojí."
@@ -494,11 +494,17 @@ msgstr "Řádek bloků"
 msgid "Blue"
 msgstr "Modrá"
 
+msgid "Brought to you by:"
+msgstr "Vytvořili:"
+
 msgid "Build future send"
 msgstr "Připravit platbu Future"
 
 msgid "Building…"
 msgstr "Vytváření…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Využívá sadu nástrojů Slint a knihovny secp256k1 a zeroize."
 
 msgid "Button"
 msgstr "Tlačítko"
@@ -584,6 +590,9 @@ msgstr "Zvolte silné heslo"
 msgid "Choose a wallet name"
 msgstr "Vyberte název peněženky"
 
+msgid "Choose dump file…"
+msgstr "Vybrat soubor s exportem peněženky…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Vyberte jednu z vlastních adres této peněženky"
 
@@ -599,6 +608,9 @@ msgstr "Vymazat koncové datum"
 msgid "Clear start date"
 msgstr "Vymazat počáteční datum"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Při exportu získáte nešifrovaný textový soubor CSV se všemi transakcemi této peněženky za zvolené období."
+
 msgid "Close"
 msgstr "Zavřít"
 
@@ -607,6 +619,9 @@ msgstr "Přesto zavřít"
 
 msgid "Close menu"
 msgstr "Zavřít menu"
+
+msgid "Close the date picker"
+msgstr "Zavřít výběr data"
 
 msgid "Close the status legend"
 msgstr "Zavřít legendu stavů"
@@ -637,9 +652,6 @@ msgstr "Mince, které můžete utratit nyní."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Mince, které můžete utratit nyní. Na řádku se symbolem ≈ je odhad jejich hodnoty ve zvolené měně."
-
-msgid "Colour scheme"
-msgstr "Barevné schéma"
 
 msgid "Combine inputs smaller than"
 msgstr "Sloučit vstupy menší než"
@@ -860,6 +872,9 @@ msgstr "Měna"
 msgid "Current password"
 msgstr "Aktuální heslo"
 
+msgid "Current time zone selected"
+msgstr "Vybrané časové pásmo"
+
 msgid "Custom"
 msgstr "Vlastní"
 
@@ -871,6 +886,9 @@ msgstr "Vlastní · {} sat/vB"
 
 msgid "Dark"
 msgstr "Tmavý"
+
+msgid "Dates"
+msgstr "Období"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Datum a čas se v souboru uvádějí v tomto časovém pásmu. Chcete-li pásmo změnit, v Nastavení → Čas zapněte volbu „Ruční úprava časového pásma“ a vyberte pásmo."
@@ -1070,6 +1088,9 @@ msgstr "Zadejte své heslo"
 msgid "Enter your password first"
 msgstr "Nejprve zadejte heslo"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Zadejte svá slova pro obnovu a zvolte nové heslo. Vaše mince, historie a popisky zůstanou beze změny. Dříve uložené záložní soubory si ponechají staré heslo."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Zadejte svá slova pro obnovu a své heslo. Tím se dvoufaktorové ověření (2FA) vypne. Peněženka zůstane zamčená."
 
@@ -1078,9 +1099,6 @@ msgstr "Zadejte slova pro obnovu."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Odhad zbývajícího času"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Překračuje držené množství ({})"
@@ -1187,6 +1205,9 @@ msgstr "Dokončování"
 msgid "First transaction"
 msgstr "První transakce"
 
+msgid "Forgot your password?"
+msgstr "Zapomněli jste heslo?"
+
 msgid "From"
 msgstr "Od"
 
@@ -1207,9 +1228,6 @@ msgstr "Platba Future odemčena"
 
 msgid "Futures"
 msgstr "Platby Future"
-
-msgid "Futures history"
-msgstr "Historie plateb Future"
 
 msgid "General"
 msgstr "Obecné"
@@ -1232,9 +1250,6 @@ msgstr "Skrýt slova"
 msgid "Hides in {}:{}"
 msgstr "Skryje se za {}:{}"
 
-msgid "History"
-msgstr "Historie"
-
 msgid "Home"
 msgstr "Domů"
 
@@ -1246,9 +1261,6 @@ msgstr "Hodiny"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Kolikrát může vlastník vydat tokeny. Maximální zásoba = množství na jedno vydání × počet vydání."
-
-msgid "How to change the time zone"
-msgstr "Jak změnit časové pásmo"
 
 msgid "I don't know"
 msgstr "Nevím"
@@ -1278,7 +1290,7 @@ msgid "IPFS hash (optional)"
 msgstr "Hash IPFS (volitelný)"
 
 msgid "Idle minutes"
-msgstr "Doba nečinnosti v minutách"
+msgstr "Nečinnost (min)"
 
 msgid "If you lose this wallet file and have no backup of it, any coins sent to a new address are lost."
 msgstr "Pokud ztratíte soubor této peněženky a nemáte jeho zálohu, mince odeslané na novou adresu se ztratí."
@@ -1418,8 +1430,8 @@ msgstr "Zbývá méně než minuta"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Umožní vlastníku změnit tato nastavení v pozdější verzi Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Licence: Raptor Lite je k dispozici pod licencí MIT (viz LICENSE). Využívá sadu nástrojů Slint a knihovny secp256k1 a zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Licence: Raptor Lite je k dispozici pod licencí MIT (viz LICENSE)."
 
 msgid "Light"
 msgstr "Světlý"
@@ -1721,6 +1733,9 @@ msgstr "Není nastaven žádný server Electrum. Nejprve ho přidejte v Nastaven
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Není nastaven žádný server Electrum. Přidejte ho v Nastavení a zkuste to znovu"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Pro adresy v této peněžence nebyly nalezeny žádné aktuálně uzamčené platby Future"
+
 msgid "No activity yet"
 msgstr "Zatím žádná aktivita"
 
@@ -1748,17 +1763,11 @@ msgstr "Žádný zmrazený prach"
 msgid "No futures yet"
 msgstr "Zatím žádné platby Future"
 
-msgid "No incoming locks"
-msgstr "Žádné příchozí platby Future"
-
 msgid "No label"
 msgstr "Bez štítku"
 
 msgid "No matches"
 msgstr "Žádné výsledky"
-
-msgid "No outgoing locks"
-msgstr "Žádné odchozí platby Future"
 
 msgid "No peers"
 msgstr "Žádné peery"
@@ -1780,6 +1789,9 @@ msgstr "Zatím žádné uložené adresy"
 
 msgid "No transactions in this range"
 msgstr "V tomto rozmezí nejsou žádné transakce"
+
+msgid "No transactions match these filters"
+msgstr "Žádné transakce neodpovídají těmto filtrům"
 
 msgid "No transactions match this search"
 msgstr "Žádné transakce neodpovídají tomuto vyhledávání"
@@ -1967,6 +1979,9 @@ msgstr "Testovací adresa P2PKH"
 msgid "Page"
 msgstr "Stránka"
 
+msgid "Palette"
+msgstr "Paleta"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Průchod {}: znovu se ověřuje, které mince byly utraceny, a hledají se nové adresy"
 
@@ -1990,6 +2005,12 @@ msgstr "Heslo, slova a automatické zamknutí"
 
 msgid "Passwords do not match"
 msgstr "Hesla se neshodují"
+
+msgid "Past 30 days"
+msgstr "Posledních 30 dní"
+
+msgid "Past 7 days"
+msgstr "Posledních 7 dní"
 
 msgid "Payment link copied"
 msgstr "Platební odkaz zkopírován"
@@ -2056,9 +2077,6 @@ msgstr "Vstupy RTM {} != výstupy {} + poplatek těžaře {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Přebytek RTM ve výši {} sat byl připočten k poplatku. Transakce nemá výstup pro vrácení zbytku"
-
-msgid "RTM wallet by {}"
-msgstr "Peněženka pro RTM od {}"
 
 msgid "Raptor Lite backup"
 msgstr "Záloha Raptor Lite"
@@ -2134,6 +2152,12 @@ msgstr "Zadejte heslo znovu"
 
 msgid "Replace"
 msgstr "Nahradit"
+
+msgid "Report a problem"
+msgstr "Nahlásit problém"
+
+msgid "Report a problem on GitHub"
+msgstr "Nahlásit problém na GitHubu"
 
 msgid "Requesting address…"
 msgstr "Získávání adresy…"
@@ -2215,9 +2239,6 @@ msgstr "Stejná adresa jako u vlastníka"
 
 msgid "Save"
 msgstr "Uložit"
-
-msgid "Save services"
-msgstr "Uložit nastavení služeb"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Uložte resetovací kód a pak zapněte přepínač „Toto jsem uložil(a)“."
@@ -2318,6 +2339,9 @@ msgstr "Odesílání 1 z {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Při opětovném odeslání se sazbou „Prioritní“ se použijí stejné mince, takže se může potvrdit jen jedna z obou transakcí."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "K odeslání aktiv potřebujete RTM na transakční poplatek. Pokud odešlete celý zůstatek v RTM, aniž byste nejprve odeslali aktiva, budete muset poslat RTM zpět do této peněženky, abyste mohli aktiva odeslat později."
+
 msgid "Sending disabled"
 msgstr "Odesílání zakázáno"
 
@@ -2369,14 +2393,14 @@ msgstr "Služba"
 msgid "Services"
 msgstr "Služby"
 
-msgid "Services saved"
-msgstr "Služby uloženy"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Nastavte počet bloků, čas nebo obojí. Pokud nastavíte obojí, platba se odemkne, jakmile se splní jedna z těchto podmínek."
 
 msgid "Set it up"
 msgstr "Nastavit"
+
+msgid "Set new password"
+msgstr "Nastavit nové heslo"
 
 msgid "Set up now"
 msgstr "Nastavit nyní"
@@ -2450,8 +2474,8 @@ msgstr "Odměna za smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Některé transakce ještě nebyly odeslány. Zavřít přesto?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Zdrojový kód a vydání: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Zdrojový kód a vydání:"
 
 msgid "Special (asset) fee"
 msgstr "Speciální poplatek za aktivum"
@@ -2549,6 +2573,9 @@ msgstr "Systém"
 msgid "System time zone"
 msgstr "Systémové časové pásmo"
 
+msgid "Text files"
+msgstr "Textové soubory"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Tato adresa je pro jinou síť Raptoreum. Zkontrolujte ji a zkuste to znovu"
 
@@ -2644,9 +2671,6 @@ msgstr "Poplatek se odečte z této částky. Z peněženky tak celkem odejde pr
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Poplatek je pro síť příliš nízký. Zvolte vyšší poplatek"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Soubor obsahuje historii vašich transakcí v prostém textu."
 
 msgid "The future lock is too long"
 msgstr "Zamčení platby Future je příliš dlouhé"
@@ -2752,6 +2776,9 @@ msgstr "Heslo musí obsahovat velké písmeno."
 
 msgid "The password needs at least 12 characters."
 msgstr "Heslo musí mít alespoň 12 znaků."
+
+msgid "The password was not changed. Try again."
+msgstr "Heslo nebylo změněno. Zkuste to znovu."
 
 msgid "The password you use now"
 msgstr "Heslo, které nyní používáte"
@@ -2867,6 +2894,9 @@ msgstr "Mince v peněžence se během kontroly změnily. Nic nebylo odesláno. Z
 msgid "Theme"
 msgstr "Motiv"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Tato slova nepatří k této peněžence. Pokud má heslovou frázi, zadejte i tu."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Tato adresa ovládá aktivum a podepisuje každé vydání, takže musí zůstat v této peněžence."
 
@@ -2875,6 +2905,9 @@ msgstr "Tato adresa je už uložená pod jménem {}. Nahradit záznam?"
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Tato adresa byla importována, takže ji nelze obnovit pomocí slov pro obnovu. Uschovejte si importovaný soukromý klíč. Bez něj nebude moci nikdo vydávat další jednotky tohoto aktiva."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Tím se vypne také dvoufaktorové ověření (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Tato záloha obsahuje 1 nepotvrzenou platbu z {}. Síť ji už mohla vyřadit a možná jste mezitím zaplatili znovu. Odeslat ji znovu?"
@@ -3008,6 +3041,9 @@ msgstr "Tato peněženka obsahuje soukromý klíč, který jste importovali. Nov
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Tato peněženka obsahuje pouze importované soukromé klíče, takže nemá vlastní klíče pro tvorbu nových adres. Platby můžete dál přijímat na výše uvedenou adresu."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Tato peněženka obsahuje importované soukromé klíče. Tyto klíče nelze obnovit pomocí slov pro obnovu, proto nelze nastavit nové heslo. V uživatelské příručce je popsáno, jak získat mince zpět pomocí soukromého klíče, souboru s exportem peněženky nebo záložního souboru."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Tato peněženka neobsahuje slova pro obnovu, protože byla obnovena z klíče"
 
@@ -3025,9 +3061,6 @@ msgstr "Formát času"
 
 msgid "Time zone"
 msgstr "Časové pásmo"
-
-msgid "Time zone: "
-msgstr "Časové pásmo: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Tip: Několik náhodných slov doplněných velkým písmenem, číslicí a symbolem tvoří silné heslo, které se snadno zadává."
@@ -3452,6 +3485,9 @@ msgstr "Špatné heslo. Zkuste to znovu za {}."
 msgid "Year"
 msgstr "Rok"
 
+msgid "Year to date"
+msgstr "Od začátku roku"
+
 msgid "Yesterday"
 msgstr "Včera"
 
@@ -3479,9 +3515,6 @@ msgstr "Vaše adresy"
 msgid "Your answer was not saved. Try again."
 msgstr "Vaše odpověď nebyla uložena. Zkuste to znovu."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Vaše aktiva zůstávají v této peněžence. Chcete-li je také přesunout, odešlete je dříve, než odešlete RTM, protože k odeslání aktiv potřebujete RTM na poplatek."
-
 msgid "Your code"
 msgstr "Váš kód"
 
@@ -3490,6 +3523,12 @@ msgstr "Vaše první adresa"
 
 msgid "Your import left some items behind"
 msgstr "Některé položky nebyly importovány"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Nové heslo je nastaveno a dvoufaktorové ověření (2FA) je vypnuté. Odemkněte peněženku novým heslem."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Nové heslo je nastaveno. Odemkněte jím peněženku."
 
 msgid "Your password"
 msgstr "Vaše heslo"
@@ -3618,7 +3657,7 @@ msgid "electrum/p2p history disagreement: {}"
 msgstr "Nesoulad historie electrum/p2p: {}"
 
 msgid "empty if none"
-msgstr "Pokud žádnou nemáte, nechte pole prázdné"
+msgstr "Nemáte-li, nechte prázdné"
 
 msgid "expected socks5://host:port (port 1–65535)"
 msgstr "očekává se socks5://host:port (port 1–65535)"

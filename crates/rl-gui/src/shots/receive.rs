@@ -66,3 +66,22 @@ pub fn render(
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }
+
+/// The "can't make new addresses" box (the scripted wallet has words, so the
+/// scene opens the box itself).
+pub fn render_none(
+    ctx: &mut super::ShotCtx,
+    window: &Rc<MinimalSoftwareWindow>,
+    dark: bool,
+    width: u32,
+    height: u32,
+) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
+    render(ctx, window, dark, width, height)?;
+    let app = ctx.app()?.clone();
+    let g = app.global::<rl_gui::Receive>();
+    g.set_panel("none".into());
+    ctx.pump_ticks(5);
+    let out = ctx.draw(window, dark, width, height);
+    g.set_panel("".into());
+    out
+}

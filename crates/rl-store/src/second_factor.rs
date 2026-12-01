@@ -193,15 +193,20 @@ impl WalletDb {
     /// Two-step unlock was turned off (or reset): hints off, counter, wait
     /// and last step cleared.
     pub fn clear_second_factor_state(&self) -> Result<(), StoreError> {
-        let conn = self.conn();
-        conn.execute(ENSURE_ROW, [])?;
-        conn.execute(
-            "UPDATE second_factor SET enabled = 0, reset_kind = NULL, failed = 0, \
-             wait_until = 0, last_step = NULL WHERE id = 1",
-            [],
-        )?;
-        Ok(())
+        clear_state(self.conn())
     }
+}
+
+/// [`WalletDb::clear_second_factor_state`] on `conn` (a transaction of the
+/// vault's own, P6-X140).
+pub(crate) fn clear_state(conn: &rusqlite::Connection) -> Result<(), StoreError> {
+    conn.execute(ENSURE_ROW, [])?;
+    conn.execute(
+        "UPDATE second_factor SET enabled = 0, reset_kind = NULL, failed = 0, \
+         wait_until = 0, last_step = NULL WHERE id = 1",
+        [],
+    )?;
+    Ok(())
 }
 
 fn read_state(conn: &rusqlite::Connection) -> Result<SecondFactorState, StoreError> {

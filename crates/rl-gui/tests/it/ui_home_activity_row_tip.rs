@@ -69,6 +69,7 @@ fn tx(id: u8, timestamp: i64, reward: Option<RewardTag>) -> TxSummary {
         consolidation: false,
         reward,
         issue: None,
+        kind: Default::default(),
     }
 }
 
@@ -347,8 +348,14 @@ fn scrolling_takes_the_tip_away() {
 fn a_key_that_scrolls_the_list_takes_the_tip_away() {
     for screen in SCREENS {
         let at = format!("{screen:?}");
-        // Low enough that Home's five rows do not fit.
-        let (app, _vm) = seeded(screen, (480.0, 300.0), 30);
+        // Low enough that the rows do not fit: Home's five, and Activity's
+        // list under its filter row (which leaves no row at 300).
+        let h = if screen == Screen::Activity {
+            360.0
+        } else {
+            300.0
+        };
+        let (app, _vm) = seeded(screen, (480.0, h), 30);
         // The focus ring lies on a row.
         let on_row = || {
             let at = rings(&app);
@@ -504,9 +511,11 @@ fn the_badges_add_no_focus_stop() {
             }));
         let plain: Vec<TxSummary> = (1..=5).map(|i| tx(i, 900 - i64::from(i), None)).collect();
         if screen == Screen::Activity {
-            vm.lock()
-                .expect("vm lock")
-                .apply_activity_page(None, &plain);
+            let mut vm = vm.lock().expect("vm lock");
+            vm.apply_activity_page(None, &plain);
+            // It had futures too: Activity shows its switches.
+            vm.apply_aux(locks(), vec![]);
+            vm.apply_aux(vec![], vec![]);
         } else {
             flush(&vm, TIP, plain);
         }

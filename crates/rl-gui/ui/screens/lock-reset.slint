@@ -5,6 +5,10 @@
 //   the password → `Core::reset_second_factor_with_words`;
 // - Code (a wallet made from imported keys): the reset code and the
 //   password → `Core::reset_second_factor_with_code`.
+// - A forgotten password (P6-X140, from the lock screen's "Forgot your
+//   password?"): the recovery words, the passphrase and a new password (twice,
+//   with the checklist) → `Core::reset_password_with_words`. A wallet with
+//   imported keys gets a text instead of the form.
 // Any failure is one sentence ("That did not match this wallet." — Core
 // does not say which input was wrong, and each failure is a strike); Core's
 // wait counts down instead. A success does NOT unlock (D5): the VM goes back
@@ -18,7 +22,7 @@
 // words form fits 480x360. Base kit components and Theme tokens only.
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitField, KitPageHeader, KitScrollbar } from "../components/kit.slint";
+import { KitButton, KitField, KitPageHeader, KitPasswordChecklist, KitScrollbar, PasswordChecks } from "../components/kit.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 
 /// The reset form's view state (the VM writes; the boxes read/write their
@@ -26,6 +30,15 @@ import { AutoLock } from "../components/auto-lock.slint";
 export global LockReset {
     // Core's hint: the reset-code form (an imported-keys wallet).
     in property<bool> code-kind: false;
+    // P6-X140: the forgotten-password form; `blocked`: this wallet's words
+    // cannot do it; `two-step`: 2FA is on and goes off with it.
+    in property<bool> password-kind: false;
+    in property<bool> blocked: false;
+    in property<bool> two-step: false;
+    in property<PasswordChecks> checks;
+    in-out property<string> new-password: "";
+    in-out property<string> repeat-password: "";
+    callback new-password-edited(string);
     in-out property<string> words: "";
     in-out property<string> passphrase: "";
     in-out property<string> reset-code: "";
@@ -45,6 +58,7 @@ export component LockResetScreen inherits Rectangle {
     // the navigation, so the boxes sit in `if`s: the ask is a counter each watches,
     // and a box that appears while the page is shown takes the focus itself.
     property<int> focus-ask: 0;
+    property<bool> words-form: LockReset.password-kind ? !LockReset.blocked : !LockReset.code-kind;
     public function focus-first() {
         root.focus-ask += 1;
     }
@@ -58,7 +72,7 @@ export component LockResetScreen inherits Rectangle {
 
         // Back = Escape: back to the lock screen, the boxes emptied.
         header := KitPageHeader {
-            title: @tr("Lost your authenticator?");
+            title: LockReset.password-kind ? @tr("Forgot your password?") : @tr("Lost your authenticator?");
         }
 
         form-flick := Flickable {
@@ -74,7 +88,11 @@ export component LockResetScreen inherits Rectangle {
                 padding-bottom: Theme.s2;
 
                 intro-t := Text {
-                    text: LockReset.code-kind
+                    text: LockReset.password-kind
+                        ? (LockReset.blocked
+                            ? @tr("This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file.")
+                            : @tr("Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."))
+                        : LockReset.code-kind
                         ? @tr("Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked.")
                         : @tr("Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked.");
                     color: Theme.text;
@@ -84,7 +102,16 @@ export component LockResetScreen inherits Rectangle {
                     accessible-label: self.text;
                 }
 
-                if !LockReset.code-kind: words-field := KitField {
+                if LockReset.password-kind && !LockReset.blocked && LockReset.two-step: two-step-t := Text {
+                    text: @tr("This also turns Two-Factor Authentication (2FA) off.");
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                }
+
+                if root.words-form: words-field := KitField {
                     // P6-W31: the arrival focus (focus-first above).
                     property<int> asked: root.focus-ask;
                     changed asked => {
@@ -105,7 +132,7 @@ export component LockResetScreen inherits Rectangle {
                     }
                 }
 
-                if !LockReset.code-kind: passphrase-field := KitField {
+                if root.words-form: passphrase-field := KitField {
                     label: @tr("Passphrase (optional)");
                     password: true;
                     value <=> LockReset.passphrase;
@@ -117,7 +144,7 @@ export component LockResetScreen inherits Rectangle {
                     }
                 }
 
-                if LockReset.code-kind: code-field := KitField {
+                if LockReset.code-kind && !LockReset.password-kind: code-field := KitField {
                     // P6-W31: the arrival focus (focus-first above).
                     property<int> asked: root.focus-ask;
                     changed asked => {
@@ -138,11 +165,43 @@ export component LockResetScreen inherits Rectangle {
                     }
                 }
 
-                pw-field := KitField {
+                if !LockReset.password-kind: pw-field := KitField {
                     label: @tr("Wallet password");
                     password: true;
                     value <=> LockReset.password;
                     placeholder: @tr("Your wallet password");
+                    show-error-line: false;
+                    max-width: Theme.content-max-form;
+                    submitted => {
+                        LockReset.reset-requested();
+                    }
+                }
+
+                if LockReset.password-kind && !LockReset.blocked: new-field := KitField {
+                    label: @tr("New password");
+                    password: true;
+                    value <=> LockReset.new-password;
+                    placeholder: @tr("Choose a strong password");
+                    show-error-line: false;
+                    reveal-toggle: true;
+                    max-width: Theme.content-max-form;
+                    changed value => {
+                        LockReset.new-password-edited(self.value);
+                    }
+                    submitted => {
+                        LockReset.reset-requested();
+                    }
+                }
+
+                if LockReset.password-kind && !LockReset.blocked: checklist := KitPasswordChecklist {
+                    checks: LockReset.checks;
+                }
+
+                if LockReset.password-kind && !LockReset.blocked: repeat-field := KitField {
+                    label: @tr("Repeat the new password");
+                    password: true;
+                    value <=> LockReset.repeat-password;
+                    placeholder: @tr("Type it again");
                     show-error-line: false;
                     max-width: Theme.content-max-form;
                     submitted => {
@@ -159,13 +218,14 @@ export component LockResetScreen inherits Rectangle {
                     accessible-label: LockReset.error;
                 }
 
-                btn-row := HorizontalLayout {
+                if !(LockReset.password-kind && LockReset.blocked): btn-row := HorizontalLayout {
                     alignment: start;
                     spacing: Theme.s3;
 
                     reset-btn := KitButton {
-                        text: @tr("Turn 2FA OFF");
-                        disabled: LockReset.in-flight || LockReset.waiting;
+                        text: LockReset.password-kind ? @tr("Set new password") : @tr("Turn 2FA OFF");
+                        disabled: LockReset.in-flight || LockReset.waiting
+                            || (LockReset.password-kind && !LockReset.checks.ok);
                         clicked => {
                             LockReset.reset-requested();
                         }

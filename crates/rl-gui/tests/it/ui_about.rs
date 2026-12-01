@@ -20,7 +20,7 @@ use std::time::Duration;
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
-use rl_gui::vm::about::{MAKER_SITE_URL, SOURCE_URL};
+use rl_gui::vm::about::{MAKER_SITE_URL, PROBLEMS_URL, SOURCE_URL};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
@@ -108,6 +108,7 @@ fn all_links_render_at_1024x700() {
         "AboutScreen::maker-link",
         "AboutScreen::site-link",
         "AboutScreen::source-link",
+        "AboutScreen::problem-link",
     ] {
         assert_eq!(
             by_id(&app, id).accessible_role(),
@@ -162,6 +163,32 @@ fn the_source_line_opens_the_github_page() {
     source.mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(launched_urls(&launches), vec![SOURCE_URL.to_owned(); 2]);
+}
+
+/// "Report a problem" opens the issues page, by a click and by a key.
+#[test]
+fn report_a_problem_opens_the_issues_page() {
+    let (app, _vm, launches) = about_app();
+    let link = by_id(&app, "AboutScreen::problem-link");
+    assert_eq!(
+        link.accessible_label().as_deref(),
+        Some("Report a problem on GitHub")
+    );
+    link.mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(launched_urls(&launches), [PROBLEMS_URL.to_owned()]);
+    // Tab until the focus ring marks it, then Return.
+    let at = Bx::of(&link);
+    for _ in 0..24 {
+        key(&app, Key::Tab);
+        pump();
+        if rings(app.as_ref()).iter().any(|r| r.marks(&at)) {
+            break;
+        }
+    }
+    key(&app, Key::Return);
+    pump();
+    assert_eq!(launched_urls(&launches), vec![PROBLEMS_URL.to_owned(); 2]);
 }
 
 /// Keyboard activation of the logo: Tab reaches it (the focus ring marks it),

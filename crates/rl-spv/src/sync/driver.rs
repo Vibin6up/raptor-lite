@@ -123,6 +123,10 @@ impl PowHasher for GhostRiderHasher {
     fn pow_hash(&self, header: &[u8; 80]) -> [u8; 32] {
         *rl_ghostrider::pow_hash(header).inner()
     }
+
+    fn rest(&self) {
+        rl_ghostrider::release_buffer();
+    }
 }
 
 /// A ban request produced when a serving peer fails the sync gate

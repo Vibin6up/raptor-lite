@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::support::input::{click, press_key};
+use crate::support::input::{click, press_key, type_into};
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
 use rl_core::Txid;
 use rl_core::api::{FutureDirection, FutureLock, TxStatus, TxSummary};
@@ -146,6 +146,7 @@ fn hist_tx(id: u8, timestamp: i64, net: i64) -> TxSummary {
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -554,7 +555,7 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
     // a recipient line — P6-FUT-2): the column overflows the 360 px
     // viewport (the outgoing row's countdown dips below the fold), so the
     // Flickable must scroll rather than compress.
-    let now = 1_700_000_000i64;
+    let now = rl_gui::vm::home::unix_now();
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
     vm.lock().expect("vm lock").apply_futures(
         vec![
@@ -669,6 +670,77 @@ fn pump() {
     mock_elapsed_time(Duration::from_millis(10));
 }
 
+/// The owner's rc3f: a section without a lock hides, and with none at all one
+/// line says so; "See all" opens Activity with only futures on.
+#[test]
+fn empty_sections_hide_and_see_all_opens_only_futures() {
+    const NONE: &str =
+        "No actively locked futures transactions detected for the addresses in this wallet";
+    let (app, vm) = app_on_futures();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    let shown = |label: &str| {
+        pump();
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .is_some()
+    };
+    let now = rl_gui::vm::home::unix_now();
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    vm.lock()
+        .expect("vm lock")
+        .apply_futures(vec![], 105, Vec::new());
+    assert!(shown(NONE));
+    assert!(!shown("Incoming locks") && !shown("Outgoing locks"));
+    assert!(!shown("See all"), "nothing to see");
+
+    vm.lock().expect("vm lock").apply_futures(
+        vec![lock(
+            1,
+            150_000_000,
+            Some(10),
+            None,
+            Some(100),
+            Some(now - 3_600),
+        )],
+        105,
+        (0..7)
+            .map(|i| hist_tx(9 - i, 1_700_000_009 - i64::from(i), 100))
+            .collect(),
+    );
+    assert!(!shown(NONE));
+    assert!(shown("Incoming locks") && !shown("Outgoing locks"));
+    let rows =
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details").count();
+    assert_eq!(rows, 5, "the five newest");
+
+    // An old search on Activity is cleared by "See all".
+    vm.lock().expect("vm lock").nav_to(Screen::Activity);
+    pump();
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
+        .next()
+        .expect("the search box");
+    type_into(app.as_ref(), &search, "old");
+    assert_eq!(app.global::<rl_gui::Activity>().get_label_query(), "old");
+    vm.lock().expect("vm lock").nav_to(Screen::Futures);
+    pump();
+    ElementHandle::find_by_accessible_label(app.as_ref(), "See all")
+        .next()
+        .expect("See all")
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    let a = app.global::<rl_gui::Activity>();
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Activity);
+    assert_eq!(
+        (a.get_kind_rtm(), a.get_kind_futures(), a.get_kind_assets()),
+        (false, true, false)
+    );
+    assert_eq!(a.get_label_query(), "", "no search");
+}
+
 /// P6-X130: the history rows render below the Outgoing section.
 #[test]
 fn history_rows_render_below_outgoing() {
@@ -682,8 +754,17 @@ fn history_rows_render_below_outgoing() {
         slint::platform::update_timers_and_animations();
     }
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    let now = rl_gui::vm::home::unix_now();
     vm.lock().expect("vm lock").apply_futures(
-        vec![],
+        vec![outgoing(
+            4,
+            400_000_000,
+            Some(10),
+            None,
+            Some(100),
+            Some(now - 3_600),
+            "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+        )],
         105,
         vec![
             hist_tx(3, 1_700_000_003, 100),

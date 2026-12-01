@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
-use rl_core::api::{AssetBalance, FutureDirection, FutureLock, TxStatus, TxSummary};
+use rl_core::api::{AssetBalance, FutureDirection, FutureLock, TxKind, TxStatus, TxSummary};
 use rl_core::{AssetMeta, BlockHash, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
@@ -45,6 +45,7 @@ fn tx_h(id: u32, height: u32, timestamp: i64, status: TxStatus, net: i64) -> TxS
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -60,6 +61,7 @@ fn tx_label(id: u32, timestamp: i64, status: TxStatus, net: i64, label: &str) ->
         instant_locked: false,
         consolidation: false,
         reward: None,
+        kind: Default::default(),
         issue: None,
     }
 }
@@ -688,14 +690,20 @@ fn activity_filters_switch() {
     );
     assert!(recv.iter().all(|r| r.trailing.as_str().starts_with('+')));
 
-    // Futures (chip 3): the lock row with its countdown.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Futures filter")
-        .next()
-        .expect("the Futures chip")
-        .mock_single_click(PointerEventButton::Left);
-    vm.lock()
-        .expect("vm lock")
-        .apply_activity_page(None, &[tx(90, 450, TxStatus::Confirmed, -2_000_000_000)]);
+    // Only futures (P6-X142: the RTM and Assets switches off): the lock row
+    // with its countdown. The last switch left on cannot go off.
+    click(&app, "All filter");
+    click(&app, "RTM filter");
+    click(&app, "Assets filter");
+    click(&app, "Futures filter");
+    assert!(activity(&app).get_kind_futures(), "the last one stays on");
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[TxSummary {
+            kind: TxKind::Future,
+            ..tx(90, 450, TxStatus::Confirmed, -2_000_000_000)
+        }],
+    );
     let fut = activity(&app).get_rows();
     assert_eq!(fut.row_count(), 1, "Futures shows the lock row");
     // P6-X111: the lock row carries its badge in the countdown slot.
@@ -711,11 +719,9 @@ fn activity_filters_switch() {
         "the unlock badge renders ({word})"
     );
 
-    // Assets (chip 4): the per-asset rows, titled by the asset name.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Assets filter")
-        .next()
-        .expect("the Assets chip")
-        .mock_single_click(PointerEventButton::Left);
+    // Only assets: the per-asset rows, titled by the asset name.
+    click(&app, "Assets filter");
+    click(&app, "Futures filter");
     vm.lock().expect("vm lock").apply_activity_page(
         Some("aaaa1111".to_owned()),
         &[tx(5, 500, TxStatus::Final, -1_000_000)],
@@ -728,11 +734,10 @@ fn activity_filters_switch() {
         "the row is titled by the asset name"
     );
 
-    // Back to All.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "All filter")
-        .next()
-        .expect("the All chip")
-        .mock_single_click(PointerEventButton::Left);
+    // Back to everything.
+    click(&app, "RTM filter");
+    click(&app, "Futures filter");
+    assert!(!activity(&app).get_narrowed());
     vm.lock().expect("vm lock").apply_activity_page(
         None,
         &[
@@ -1374,7 +1379,7 @@ fn search_then_clear_pages_all_from_its_own_last_row() {
     assert_eq!(activity(&app).get_rows().row_count(), 200);
 }
 
-/// Fable 059 item 3, on screen: the Futures page is still in flight when the
+/// Fable 059 item 3, on screen: the Received page is still in flight when the
 /// user taps All; it lands after All's page and is dropped (an older
 /// generation): All's rows and paging state stay as they were.
 #[test]
@@ -1384,10 +1389,10 @@ fn a_late_page_of_the_previous_chip_is_dropped() {
     let all = core_page(&wallet, |_| true, None);
     vm.lock().expect("vm lock").apply_activity_page(None, &all);
 
-    click(&app, "Futures filter");
+    click(&app, "Received filter");
     let stale_gen = vm.lock().expect("vm lock").activity().generation();
-    // Futures' answer: three old rows the All page does not hold.
-    let futures: Vec<TxSummary> = wallet[300..303].to_vec();
+    // Its answer: three old rows the All page does not hold.
+    let late: Vec<TxSummary> = wallet[300..303].to_vec();
 
     click(&app, "All filter");
     vm.lock().expect("vm lock").apply_activity_page(None, &all);
@@ -1395,11 +1400,11 @@ fn a_late_page_of_the_previous_chip_is_dropped() {
 
     vm.lock()
         .expect("vm lock")
-        .apply_activity_page_at(stale_gen, None, &futures);
+        .apply_activity_page_at(stale_gen, None, &late);
     assert_eq!(
         activity(&app).get_rows().row_count(),
         200,
-        "the late Futures rows never show under All"
+        "the late rows never show under All"
     );
     assert_eq!(
         vm.lock().expect("vm lock").activity().next_page_plan(),
@@ -1419,7 +1424,7 @@ fn asset_rows_sharing_a_txid_both_confirm_on_a_zero_net_flush() {
         Vec::new(),
         vec![coin("aaaa1111", "Coin A"), coin("bbbb2222", "Coin B")],
     );
-    click(&app, "Assets filter");
+    click(&app, "RTM filter");
     let mut t = tx(7, 500, TxStatus::Unconfirmed, 0);
     t.height = None;
     for id in ["aaaa1111", "bbbb2222"] {
@@ -2291,7 +2296,7 @@ fn one_failing_asset_leaves_the_other_loading_and_paging() {
         Vec::new(),
         vec![coin("aaaa1111", "Coin A"), coin("bbbb2222", "Coin B")],
     );
-    click(&app, "Assets filter");
+    click(&app, "RTM filter");
     {
         let mut v = vm.lock().expect("vm lock");
         v.note_activity_page_in_flight();
@@ -2561,6 +2566,481 @@ fn the_unconfirmed_future_row_fits_its_row_at_480_560_757_and_1280() {
             assert!(
                 !(ox > 1.5 && oy > 1.5),
                 "{at}: the pill overlaps by {ox:.1}x{oy:.1} px"
+            );
+        }
+    }
+}
+
+// ── 15. The dates filter (P6-X143): the drop-down, the custom-day card, the row ─
+
+/// Open the "Dates" drop-down and click the named option.
+fn pick_dates_option(app: &rl_gui::App, option: &str) {
+    click(app, "Dates");
+    settle();
+    click(app, option);
+    settle();
+}
+
+/// The element labelled `label` as an (x, y, w, h) box, or `None` when it
+/// does not render.
+fn box_of(app: &rl_gui::App, label: &str) -> Option<(f32, f32, f32, f32)> {
+    let el = ElementHandle::find_by_accessible_label(app, label).next()?;
+    let (p, s) = (el.absolute_position(), el.size());
+    Some((p.x, p.y, s.width, s.height))
+}
+
+/// Walk the keyboard focus ring (Tab presses from where it is now) until
+/// exactly one ring sits on `el`.
+fn tab_to(app: &rl_gui::App, el: &ElementHandle, what: &str, max: usize) {
+    for _ in 0..max {
+        press_key(app, Key::Tab);
+        settle();
+        if rings(app).len() == 1 && ring_on(app, el) {
+            return;
+        }
+    }
+    panic!("Tab never reached {what} (rings {:?})", rings(app));
+}
+
+/// Pick "Past 7 days": the next page query carries the `from` bound, both
+/// older-than-7-days rows are gone from the list, and the empty list says
+/// "No transactions match these filters" (not "No activity yet").
+#[test]
+fn activity_dates_past7_narrows_the_query_and_the_empty_list_says_so() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    // Both rows are older than 7 days.
+    let now = rl_gui::vm::home::unix_now();
+    let wallet = [
+        tx(1, now - 10 * 86_400, TxStatus::Final, 50_000_000),
+        tx(2, now - 30 * 86_400, TxStatus::Final, -40_000_000),
+    ];
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &core_page(&wallet, |_| true, None));
+    assert_eq!(activity(&app).get_rows().row_count(), 2, "both rows show");
+
+    pick_dates_option(&app, "Past 7 days");
+
+    let q = vm
+        .lock()
+        .expect("vm lock")
+        .activity()
+        .page_query(&None::<rl_gui::vm::activity::AssetRef>, None);
+    let from = q.from.expect("the Past 7 days choice carries a from bound");
+    assert!(
+        from > now - 8 * 86_400 && from <= now,
+        "from is ~7 days back (from {from}, now {now})"
+    );
+    assert_eq!(
+        vm.lock()
+            .expect("vm lock")
+            .activity()
+            .dates()
+            .discriminant(),
+        1,
+        "the VM holds Past7"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().dates_text(),
+        "Past 7 days",
+        "the drop-down shows the choice"
+    );
+
+    // Core's narrowed answer: neither row survives the 7-day window.
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &core_page(&wallet, |t| t.timestamp >= from, None));
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        0,
+        "both rows are older than 7 days"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "No transactions match these filters"
+        )
+        .next()
+        .is_some(),
+        "the narrowed empty state"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No activity yet")
+            .next()
+            .is_none(),
+        "not the un-narrowed empty state"
+    );
+}
+
+/// Pick "Custom", open the From side, roll the month wheel back a month with
+/// the keyboard, Done: the button shows the day and the query carries it.
+/// Escape closes the card without a change; the ✕ clears the day.
+#[test]
+fn activity_dates_custom_picks_from_with_the_wheel_escapes_and_clears() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    // Today rolls to the real date — otherwise the wheels are pinned to the
+    // genesis day (the export test's rule) and there is nowhere to roll.
+    vm.lock().expect("vm lock").on_auto_lock_tick();
+    let now = rl_gui::vm::home::unix_now();
+    let wallet = [tx(1, now - 3 * 86_400, TxStatus::Final, 50_000_000)];
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &core_page(&wallet, |_| true, None));
+
+    pick_dates_option(&app, "Custom");
+
+    // While open the sides read their default words.
+    assert!(
+        box_of(&app, "From: First transaction").is_some(),
+        "the From button"
+    );
+    assert!(box_of(&app, "To: Today").is_some(), "the To button");
+
+    // Open From; the keyboard focus walks to the month wheel; one press
+    // rolls it back a month (the row's day keeps its day number).
+    click(&app, "From: First transaction");
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Start date")
+            .next()
+            .is_some(),
+        "the card opens over the list"
+    );
+    tab_to(
+        &app,
+        &by_label_role(&app, "Month", AccessibleRole::Spinbox),
+        "the month wheel",
+        80,
+    );
+    press_key(app.as_ref(), Key::UpArrow);
+    settle();
+
+    click(&app, "Done");
+    settle();
+
+    // The button shows the picked day; the next query carries it.
+    let dates = vm.lock().expect("vm lock").activity().dates();
+    let picked = match dates {
+        rl_gui::vm::activity::Dates::Custom {
+            from: Some(day), ..
+        } => day,
+        other => panic!("Done set the From day (got {other:?})"),
+    };
+    let shown = rl_gui::vm::export::day_text(picked);
+    assert!(
+        box_of(&app, &format!("From: {shown}")).is_some(),
+        "the From button reads \"{shown}\""
+    );
+    let q = vm
+        .lock()
+        .expect("vm lock")
+        .activity()
+        .page_query(&None::<rl_gui::vm::activity::AssetRef>, None);
+    let from_secs = q.from.expect("the Custom choice carries a from bound");
+    assert!(
+        from_secs <= now,
+        "the From day ({from_secs}) is not in the future"
+    );
+
+    // The row is newer than the From day, so Core's narrowed page keeps it.
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &core_page(&wallet, |t| t.timestamp >= from_secs, None),
+    );
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        1,
+        "the row is newer than the From day"
+    );
+
+    // "Custom" picked again keeps the day.
+    pick_dates_option(&app, "Custom");
+    assert!(
+        box_of(&app, &format!("From: {shown}")).is_some(),
+        "the day is kept"
+    );
+
+    // The day's button opens the card on it.
+    click(&app, &format!("From: {shown}"));
+    settle();
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().picking(),
+        1,
+        "the From side is picked again"
+    );
+
+    // Escape closes the card without a change.
+    escape(&app);
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Start date")
+            .next()
+            .is_none(),
+        "the card is gone"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().picking(),
+        0,
+        "nothing is being picked"
+    );
+    assert!(
+        box_of(&app, &format!("From: {shown}")).is_some(),
+        "the day is kept"
+    );
+
+    // The ✕ clears the day: no card, the side is open again.
+    click(&app, "Clear start date");
+    settle();
+    assert_eq!(vm.lock().expect("vm lock").activity().picking(), 0);
+    assert!(
+        box_of(&app, "From: First transaction").is_some(),
+        "the side is open again"
+    );
+    let q = vm
+        .lock()
+        .expect("vm lock")
+        .activity()
+        .page_query(&None::<rl_gui::vm::activity::AssetRef>, None);
+    assert_eq!(q.from, None, "no bound is left");
+}
+
+/// The drop-down by keyboard: Space opens it, the arrows move, Return picks,
+/// Escape closes without a change; the focus ring is on the button after.
+#[test]
+fn activity_dates_by_keyboard() {
+    let (app, vm) = app_on_activity();
+    let button = by_label_role(&app, "Dates", AccessibleRole::Combobox);
+    let chosen = || {
+        vm.lock()
+            .expect("vm lock")
+            .activity()
+            .dates()
+            .discriminant()
+    };
+    tab_to(&app, &button, "the dates drop-down", 80);
+    press_key(app.as_ref(), Key::Space);
+    settle();
+    assert!(activity(&app).get_dates_open(), "Space opens the list");
+    press_key(app.as_ref(), Key::DownArrow);
+    press_key(app.as_ref(), Key::DownArrow);
+    press_key(app.as_ref(), Key::Return);
+    settle();
+    assert!(!activity(&app).get_dates_open());
+    assert_eq!(chosen(), 2, "Past 30 days");
+    assert!(ring_on(&app, &button), "the focus is back on the button");
+
+    press_key(app.as_ref(), Key::Space);
+    settle();
+    press_key(app.as_ref(), Key::DownArrow);
+    press_key(app.as_ref(), Key::Escape);
+    settle();
+    assert!(!activity(&app).get_dates_open(), "Escape closes the list");
+    assert_eq!(chosen(), 2, "and changes nothing");
+    assert!(ring_on(&app, &button), "the focus is back on the button");
+
+    // A press outside closes it too.
+    click(&app, "Dates");
+    settle();
+    assert!(activity(&app).get_dates_open());
+    click(&app, "Activity");
+    settle();
+    assert!(!activity(&app).get_dates_open());
+    assert_eq!(chosen(), 2);
+}
+
+/// From after To: the side just set wins, and both buttons show the same
+/// day.
+#[test]
+fn activity_dates_custom_from_after_to_takes_the_same_day() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock().expect("vm lock").on_auto_lock_tick();
+    let now = rl_gui::vm::home::unix_now();
+    let wallet = [tx(1, now - 3 * 86_400, TxStatus::Final, 50_000_000)];
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &core_page(&wallet, |_| true, None));
+    pick_dates_option(&app, "Custom");
+    // Core's page for the Custom range arrives: the From side's default is
+    // the oldest row's day (the wallet's first transaction).
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &core_page(&wallet, |_| true, None));
+
+    // From: roll the month FORWARD → a day after the To side's.
+    click(&app, "From: First transaction");
+    settle();
+    tab_to(
+        &app,
+        &by_label_role(&app, "Month", AccessibleRole::Spinbox),
+        "the month wheel",
+        80,
+    );
+    press_key(app.as_ref(), Key::DownArrow);
+    settle();
+    click(&app, "Done");
+    settle();
+
+    // To: today's day; roll the month back two → before the From day.
+    click(&app, "To: Today");
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "End date")
+            .next()
+            .is_some(),
+        "the To card opens"
+    );
+    tab_to(
+        &app,
+        &by_label_role(&app, "Month", AccessibleRole::Spinbox),
+        "the month wheel",
+        80,
+    );
+    press_key(app.as_ref(), Key::UpArrow);
+    settle();
+    press_key(app.as_ref(), Key::UpArrow);
+    settle();
+    click(&app, "Done");
+    settle();
+
+    // The side just set wins: both sides show the same day.
+    let dates = vm.lock().expect("vm lock").activity().dates();
+    let (from_d, to_d) = match dates {
+        rl_gui::vm::activity::Dates::Custom {
+            from: Some(f),
+            to: Some(t),
+        } => (f, t),
+        other => panic!("both sides are set (got {other:?})"),
+    };
+    assert_eq!(from_d, to_d, "From took the To day");
+    let shown = rl_gui::vm::export::day_text(from_d);
+    assert!(
+        box_of(&app, &format!("From: {shown}")).is_some(),
+        "the From button reads \"{shown}\""
+    );
+    assert!(
+        box_of(&app, &format!("To: {shown}")).is_some(),
+        "the To button reads \"{shown}\""
+    );
+}
+
+/// While the wallet locks, the picker card closes.
+#[test]
+fn activity_dates_picker_closes_when_the_wallet_locks() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock().expect("vm lock").on_auto_lock_tick();
+    let now = rl_gui::vm::home::unix_now();
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &core_page(
+            &[tx(1, now - 3 * 86_400, TxStatus::Final, 1)],
+            |_| true,
+            None,
+        ),
+    );
+    pick_dates_option(&app, "Custom");
+    click(&app, "From: First transaction");
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Start date")
+            .next()
+            .is_some(),
+        "the card is open"
+    );
+
+    // The lock lands through the app's result channel.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.results_sender()
+            .send(vm::VmResult::Lock)
+            .expect("the result channel");
+        assert!(v.pump_results(), "the lock result is applied");
+    }
+    settle();
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().picking(),
+        0,
+        "the picker closed"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Start date")
+            .next()
+            .is_none(),
+        "the card is gone"
+    );
+}
+
+/// At 480 × 700 and 1024 × 700 the chips, the switches (with aux) and the
+/// drop-down all fit inside the window and none of them overlaps.
+#[test]
+fn activity_filter_row_fits_480_and_1024_with_and_without_switches() {
+    // One app, five window states: the testing backend's platform is
+    // thread-local and a second init in the same test would panic, so the
+    // wallet grows (aux appears once) while the window shrinks and grows
+    // around it.
+    let (app, vm) = app_on_activity();
+    let base = ["All filter", "Received filter", "Sent filter", "Dates"];
+    let auxed = [
+        "All filter",
+        "Received filter",
+        "Sent filter",
+        "RTM filter",
+        "Futures filter",
+        "Assets filter",
+        "Dates",
+    ];
+    let check = |width: f32, labels: &[&str]| {
+        app.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(width, 700.0),
+        });
+        settle();
+        let boxes: Vec<_> = labels.iter().filter_map(|l| box_of(&app, l)).collect();
+        assert_eq!(
+            boxes.len(),
+            labels.len(),
+            "every part is on screen at {width} px"
+        );
+        check_filter_layout(width, 700.0, &boxes);
+    };
+    // 480 and 1024 without aux: three chips and the drop-down only.
+    check(480.0, &base);
+    check(1024.0, &base);
+    // All three switches show.
+    vm.lock().expect("vm lock").apply_aux(
+        vec![future_lock(90, 3_600, 3_600)],
+        vec![coin("aaaa1111", "Coin A")],
+    );
+    settle();
+    // 1024 and 480 with the switches.
+    check(1024.0, &auxed);
+    check(480.0, &auxed);
+}
+
+/// Every box is inside the window (a 1 px antialiasing touch is not a
+/// collision) and no two boxes overlap.
+fn check_filter_layout(width: f32, height: f32, boxes: &[(f32, f32, f32, f32)]) {
+    let overlap = |(ax, ay, aw, ah): (f32, f32, f32, f32),
+                   (bx, by, bw, bh): (f32, f32, f32, f32)| {
+        (
+            (ax + aw).min(bx + bw) - ax.max(bx),
+            (ay + ah).min(by + bh) - ay.max(by),
+        )
+    };
+    for (i, (x, y, w, h)) in boxes.iter().enumerate() {
+        assert!(
+            *x >= -0.5 && *y >= -0.5 && x + w <= width + 0.5 && y + h <= height + 0.5,
+            "part {i} ({x:.1}, {y:.1}, {w:.1} x {h:.1}) is inside the {width}x{height:.0} window"
+        );
+    }
+    for i in 0..boxes.len() {
+        for j in (i + 1)..boxes.len() {
+            let (ox, oy) = overlap(boxes[i], boxes[j]);
+            assert!(
+                !(ox > 1.5 && oy > 1.5),
+                "parts {i} and {j} overlap by {ox:.1}x{oy:.1} px"
             );
         }
     }

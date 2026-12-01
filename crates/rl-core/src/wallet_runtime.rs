@@ -2023,6 +2023,13 @@ fn persist_dump_restore(
     secrets.set_account_xpub(hd_xpub.clone());
     db.store_vault(password, secrets).map_err(map_store)?;
 
+    // P4-B5-F1: the imported keys' rows — written BEFORE `persist_scan_from`
+    // (the caller's order), so the ledger's relevance gate sees them from
+    // the restored wallet's first scan, locked or unlocked. And before the
+    // xpub row (P6-X140): a restore cut off here never looks like a wallet
+    // whose words bring everything back.
+    persist_imported_addresses(db, &res.imported, params)?;
+
     if let Some(xpub) = &hd_xpub {
         store_xpub_rows(db, xpub)?;
         if let Some(c) = res.scan_ranges.first() {
@@ -2048,10 +2055,6 @@ fn persist_dump_restore(
         db.settings_set("birthday", &b.to_string())
             .map_err(map_store)?;
     }
-    // P4-B5-F1: the imported keys' rows — written BEFORE `persist_scan_from`
-    // (the caller's order), so the ledger's relevance gate sees them from
-    // the restored wallet's first scan, locked or unlocked.
-    persist_imported_addresses(db, &res.imported, params)?;
     Ok(())
 }
 
