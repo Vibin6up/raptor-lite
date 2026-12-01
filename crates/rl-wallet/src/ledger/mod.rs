@@ -75,7 +75,7 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{AssetTransfer, FutureTx, RawTx, TxOut, Txid};
+use rl_primitives::tx::{AssetTransfer, FutureTx, OutPoint, RawTx, TxOut, Txid};
 use rl_store::WalletDb;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -879,9 +879,15 @@ impl Ledger {
             .query_map([], balance_row)?
             .collect::<Result<Vec<_>, _>>()?;
         let change_addrs = load_change_addrs(conn)?;
-        // Header times loaded ONCE per call; `effective_now` caps the wall
-        // clock at the newest entry.
-        let headers = load_header_times(conn)?;
+        // The header times are read ONCE per call, and in full only for a
+        // future-locked coin (the one rule that looks a height up): the
+        // `effective_now` cap needs the newest entry alone (P6-X152 — a
+        // large wallet records one entry per wallet block).
+        let headers = if rows.iter().any(|r| r.7 & FLAG_FUTURE_LOCKED != 0) {
+            load_header_times(conn)?
+        } else {
+            load_newest_header_time(conn)?
+        };
         let now = effective_now(&headers);
         let bodies: BTreeSet<&[u8]> = rows
             .iter()
@@ -1411,6 +1417,38 @@ impl Ledger {
         Self::utxo_rows(conn)
     }
 
+    /// P6-X152: the outpoints the watch set keeps, in `(txid, vout)` order:
+    /// the unspent coins, and the spent ones whose spending tx is not `Final`
+    /// yet (P6-M5). Two index-only reads on a caller's already-open wallet
+    /// connection; the rows of the coins are not touched, so the read stays
+    /// small for a wallet of many coins.
+    pub fn watched_outpoints_on(conn: &Connection) -> Result<Vec<OutPoint>, LedgerError> {
+        let mut out: Vec<OutPoint> = Vec::new();
+        for sql in [WATCHED_UNSPENT_SQL, WATCHED_SPENT_SQL] {
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (txid, vout) = row?;
+                out.push(OutPoint {
+                    txid: hash_from_bytes(txid, "utxos.txid")?,
+                    vout: vout as u32,
+                });
+            }
+        }
+        out.sort_unstable_by(|a, b| (a.txid.as_bytes(), a.vout).cmp(&(b.txid.as_bytes(), b.vout)));
+        Ok(out)
+    }
+
+    /// P6-X152: the unspent future-locked coins, in `(txid, vout)` order (the
+    /// rows [`Self::utxos`] returns for them; most wallets have none).
+    pub fn future_locked_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
+        Self::utxo_rows_where(
+            self.db.conn(),
+            "WHERE (flags & 2) != 0 AND spent_by_txid IS NULL",
+        )
+    }
+
     /// The coins coin selection may spend (Fable F17). The ledger-side half
     /// of the [`crate::coinselect::Coin::is_spendable`] state gate:
     /// - unspent rows only — a coin a spending tx already holds is an orphan
@@ -1589,10 +1627,16 @@ impl Ledger {
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
     /// [`Ledger::utxos`] and [`Ledger::selectable_utxos`].
     fn utxo_rows(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
-        let mut stmt = conn.prepare_cached(
+        Self::utxo_rows_where(conn, "")
+    }
+
+    /// [`Self::utxo_rows`] narrowed by `clause` (a `WHERE` of this module's
+    /// own text, or "").
+    fn utxo_rows_where(conn: &Connection, clause: &str) -> Result<Vec<UtxoView>, LedgerError> {
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id, asset_amount, asset_unique_id
-             FROM utxos ORDER BY txid, vout",
-        )?;
+             FROM utxos {clause} ORDER BY txid, vout",
+        ))?;
         let raw: Vec<UtxoListRow> = stmt
             .query_map([], |r| {
                 Ok((
@@ -2470,30 +2514,50 @@ pub const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
 /// fresh process (every CLI call is one) sees what the sync process
 /// recorded.
 fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerError> {
-    let value: Option<String> = conn
+    let Some(value) = header_times_value(conn)? else {
+        return Ok(BTreeMap::new());
+    };
+    let mut map = BTreeMap::new();
+    for pair in value.split(',').filter(|s| !s.is_empty()) {
+        let (h, t) = header_time_pair(pair)?;
+        map.insert(h, t);
+    }
+    Ok(map)
+}
+
+/// [`load_header_times`]'s newest entry alone (the stored pairs are in
+/// height order, so it is the last one); empty when none is recorded.
+fn load_newest_header_time(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerError> {
+    let value = header_times_value(conn)?.unwrap_or_default();
+    match value.rsplit(',').find(|s| !s.is_empty()) {
+        Some(pair) => Ok(BTreeMap::from([header_time_pair(pair)?])),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+/// The stored header-times text.
+fn header_times_value(conn: &Connection) -> Result<Option<String>, LedgerError> {
+    Ok(conn
         .query_row_cached(
             "SELECT value FROM settings WHERE key = ?1",
             params![HEADER_TIMES_KEY],
             |r| r.get(0),
         )
-        .optional()?;
-    let Some(value) = value else {
-        return Ok(BTreeMap::new());
-    };
-    let mut map = BTreeMap::new();
-    for pair in value.split(',').filter(|s| !s.is_empty()) {
-        let (h, t) = pair
-            .split_once(':')
-            .ok_or_else(|| LedgerError::Corrupt(format!("header_times entry {pair:?}")))?;
-        let h: u64 = h
-            .parse()
-            .map_err(|_| LedgerError::Corrupt(format!("header_times height {pair:?}")))?;
-        let t: i64 = t
-            .parse()
-            .map_err(|_| LedgerError::Corrupt(format!("header_times time {pair:?}")))?;
-        map.insert(h, t);
-    }
-    Ok(map)
+        .optional()?)
+}
+
+/// One stored `height:time` pair.
+fn header_time_pair(pair: &str) -> Result<(u64, i64), LedgerError> {
+    let (h, t) = pair
+        .split_once(':')
+        .ok_or_else(|| LedgerError::Corrupt(format!("header_times entry {pair:?}")))?;
+    let h = h
+        .parse()
+        .map_err(|_| LedgerError::Corrupt(format!("header_times height {pair:?}")))?;
+    let t = t
+        .parse()
+        .map_err(|_| LedgerError::Corrupt(format!("header_times time {pair:?}")))?;
+    Ok((h, t))
 }
 
 /// Persist the recorded header times, pruned to the bounded set (P4-B1-F2
@@ -3049,6 +3113,16 @@ const COINBASE_YOUNG_SQL: &str = "SELECT txid, vout, height, flags FROM utxos \
 /// The watch set's not-yet-`Final` txids ([`Ledger::unfinal_txids_on`]),
 /// served by the v10 partial index `idx_transactions_unfinal`.
 const UNFINAL_SQL: &str = "SELECT txid FROM transactions WHERE status != 'Final'";
+/// [`Ledger::watched_outpoints_on`]'s unspent coins, served by v11's
+/// `idx_utxos_unspent` alone.
+const WATCHED_UNSPENT_SQL: &str = "SELECT txid, vout FROM utxos WHERE spent_by_txid IS NULL";
+/// [`Ledger::watched_outpoints_on`]'s spent coins: the not-yet-`Final` txs
+/// (v10's `idx_transactions_unfinal`), then each one's coins by v11's
+/// `idx_utxos_spent_by` (`CROSS JOIN` keeps that order). Both indexes are
+/// read alone.
+const WATCHED_SPENT_SQL: &str = "SELECT u.txid, u.vout FROM transactions t \
+     CROSS JOIN utxos u ON u.spent_by_txid = t.txid AND u.spent_by_txid IS NOT NULL \
+     WHERE t.status != 'Final'";
 /// The Final rule's per-tip read of the `Confirmed` rows (`on_tip`),
 /// served by the v5 partial index `idx_transactions_confirmed`.
 const TIP_CONFIRMED_SQL: &str = "SELECT txid, height FROM transactions WHERE status = 'Confirmed'";

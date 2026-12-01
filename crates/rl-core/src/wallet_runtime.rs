@@ -279,6 +279,7 @@ impl CoreRuntime {
         // addresses, not only 0..50 (P4F-21). No counter/rows → stays at
         // 0..50.
         rt.seed_gap_from_counters()?;
+        rt.note_first_scan();
         Ok(rt)
     }
 
@@ -1632,7 +1633,19 @@ impl CoreRuntime {
         // (P4F-21; a create/xpub/WIF restore carries no counters and stays
         // at 0..50).
         self.seed_gap_from_counters()?;
+        self.note_first_scan();
         Ok(())
+    }
+
+    /// P6-X153: what the screens read before a send ([`crate::spv::spv_first_scan_pending`]),
+    /// from the wallet that just became the open one. An unreadable flag
+    /// counts as set, as the sends read it.
+    fn note_first_scan(&self) {
+        let pending = self
+            .db
+            .as_ref()
+            .is_some_and(|db| crate::send::first_scan_pending(db).unwrap_or(true));
+        crate::spv::set_first_scan_pending(pending);
     }
 
     /// P6-V23 (finding 065 A): move a restored backup's database into the
@@ -1666,6 +1679,7 @@ impl CoreRuntime {
         self.db = Some(db);
         self.wallet_name = Some(name.to_string());
         self.watch_changed();
+        self.note_first_scan();
         Ok(())
     }
 

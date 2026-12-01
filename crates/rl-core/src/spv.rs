@@ -858,6 +858,33 @@ pub fn spv_scan_state() -> Option<ScanState> {
     }
 }
 
+#[cfg(not(test))]
+fn first_scan_slot<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
+    static FIRST_SCAN: AtomicBool = AtomicBool::new(false);
+    f(&FIRST_SCAN)
+}
+
+/// One per thread in the lib's own tests, as [`scan_state_slot`].
+#[cfg(test)]
+fn first_scan_slot<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
+    thread_local! {
+        static FIRST_SCAN: AtomicBool = const { AtomicBool::new(false) };
+    }
+    FIRST_SCAN.with(f)
+}
+
+/// P6-X153: the open wallet's first scan is not settled, so a send or an
+/// asset create is refused (`CoreError::FirstScanPending`): the saved flag
+/// those read, from the wallet's open to the scan that settles it. For the
+/// screens, which say so before the press; the refusal stays the rule.
+pub fn spv_first_scan_pending() -> bool {
+    first_scan_slot(|s| s.load(Ordering::Acquire))
+}
+
+pub(crate) fn set_first_scan_pending(pending: bool) {
+    first_scan_slot(|s| s.store(pending, Ordering::Release));
+}
+
 pub(crate) fn set_scan_state(state: ScanState) {
     let n = match state {
         ScanState::Initial => 1,
@@ -7154,7 +7181,8 @@ impl SpvRuntime {
         let mut stmt = conn
             .prepare(
                 "SELECT txid, raw, time FROM transactions \
-                 WHERE status = 'Pending' AND is_own = 1 AND raw NOT NULL",
+                 WHERE status NOT IN ('Confirmed', 'Final') \
+                 AND status = 'Pending' AND is_own = 1 AND raw NOT NULL",
             )
             .map_err(|e| CoreError::Io(e.to_string()))?;
         let rows = stmt
@@ -7432,7 +7460,8 @@ impl SpvRuntime {
                         (t.is_own = 1 AND NOT EXISTS \
                             (SELECT 1 FROM utxos u WHERE u.txid = t.txid)) \
                  FROM transactions t \
-                 WHERE t.status IN ('Unverified', 'Pending', 'Instant') AND t.raw NOT NULL",
+                 WHERE t.status NOT IN ('Confirmed', 'Final') \
+                 AND t.status IN ('Unverified', 'Pending', 'Instant') AND t.raw NOT NULL",
             )
             .map_err(|e| CoreError::Io(e.to_string()))?;
         let rows = stmt
@@ -9337,11 +9366,12 @@ impl SpvRuntime {
         if !self.unfinished_first_scan(marker) {
             return;
         }
-        if let Err(e) = self.write_setting(path, crate::send::FIRST_SCAN_PENDING_KEY, "1") {
-            eprintln!(
+        match self.write_setting(path, crate::send::FIRST_SCAN_PENDING_KEY, "1") {
+            Ok(()) => set_first_scan_pending(true),
+            Err(e) => eprintln!(
                 "spv: writing the first-scan flag failed ({e}) — the wallet \
                  reads pre-flag behaviour until the next open tries again"
-            );
+            ),
         }
     }
 
@@ -9416,6 +9446,7 @@ impl SpvRuntime {
             eprintln!("scan: settled at {tip}");
         }
         set_scan_state(ScanState::Settled);
+        set_first_scan_pending(false);
         true
     }
 
@@ -10035,9 +10066,9 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         // P6-V41a (finding 057 item 3): the ledger rows through the
         // runtime's open connection — no second `Ledger` (a fresh
         // connection, the migrations check, a WAL checkpoint) per build.
-        // The two reads compile one statement each.
+        // Two statements (P6-X152: indexes alone serve both, the coins' rows
+        // are not read).
         bump(|c| c.stmts_prepared += 2);
-        let utxos = Ledger::utxos_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
         // P6-M5 (the owner's 11-21 Windows test): a spent coin stays
         // watched until the tx that spends it is Final. A send with
         // no change pays none of our addresses, so its input's
@@ -10046,26 +10077,9 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         // F7); dropping the outpoint then meant the send's block was
         // never delivered and the send stayed Pending for good. Kept
         // until Final, a reorg that un-mines the send is seen too.
-        let unfinal =
-            Ledger::unfinal_txids_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
-        // P6-F016: O(1) outpoint de-dup (the old `Vec::contains`
-        // was quadratic in the unspent count).
-        let mut seen_ops: HashSet<OutPoint> = HashSet::new();
-        for u in utxos {
-            let watched = match u.spent_by {
-                None => true,
-                Some((spender, _)) => unfinal.contains(&spender),
-            };
-            if watched {
-                let op = OutPoint {
-                    txid: u.txid,
-                    vout: u.vout,
-                };
-                if seen_ops.insert(op) {
-                    ws.outpoints.push(op);
-                }
-            }
-        }
+        let coins =
+            Ledger::watched_outpoints_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
+        ws.outpoints.extend(coins);
     }
     Ok(ws)
 }
@@ -18578,6 +18592,7 @@ mod v41a_tests {
             let (mut spv, mut rx) = x52a_spv(&fx, side.clone(), None);
             spv.startup(&watch).expect("the startup completes");
             x77_set_flag(&fx, value);
+            set_first_scan_pending(true);
 
             // The tip moves on; this round's scan step is empty.
             side.tip.store(101, Ordering::SeqCst);
@@ -18586,12 +18601,14 @@ mod v41a_tests {
             spv.pump(&watch).expect("the short round completes");
             assert_eq!(fx.scanned_height(), Some(100));
             assert_eq!(x77_flag(&fx).as_deref(), Some(value), "behind the tip");
+            assert!(spv_first_scan_pending(), "the screens still say so");
 
             // The quiet round that reads the block.
             side.no_scan.store(false, Ordering::SeqCst);
             spv.pump(&watch).expect("the catch-up round completes");
             assert_eq!(fx.scanned_height(), Some(101));
             assert_eq!(x77_flag(&fx).as_deref(), Some("0"), "at the tip");
+            assert!(!spv_first_scan_pending(), "and no longer");
             x52a_syncs(&mut rx);
 
             // And from the same round's own `Tip` too.

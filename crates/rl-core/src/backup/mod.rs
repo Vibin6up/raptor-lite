@@ -251,7 +251,8 @@ fn old_sends(db: &WalletDb, at: u64) -> Result<(i64, i64), CoreError> {
     db.conn()
         .query_row(
             "SELECT COUNT(*), COALESCE(MIN(time), 0) FROM transactions \
-             WHERE status = 'Pending' AND is_own = 1 AND raw NOT NULL AND time <= ?1",
+             WHERE status NOT IN ('Confirmed', 'Final') AND status = 'Pending' \
+             AND is_own = 1 AND raw NOT NULL AND time <= ?1",
             [i64::try_from(at).unwrap_or(i64::MAX)],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )

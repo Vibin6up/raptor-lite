@@ -20,6 +20,10 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// through `prepare_cached`, more distinct ones than rusqlite's default 16.
 const STATEMENT_CACHE: usize = 128;
 
+/// The page cache of a wallet connection, in KiB (64 MB; memory is taken as
+/// pages are read, so a small wallet's connection stays small).
+const PAGE_CACHE_KIB: i64 = 64 * 1024;
+
 /// P6-F006 item 1: tighten a wallet database file (and its `-wal` / `-shm`
 /// siblings, when present) to owner-only `0600`. Returns `true` when the
 /// main file was group- or other-readable before the fix — the "fix-on-open"
@@ -197,6 +201,11 @@ impl WalletDb {
     /// rather than left for a file copy to recover — a user who rotates a
     /// weak password expects the old one to stop working on this file.
     ///
+    /// P6-X152: the page cache holds a large wallet's coin table (at most
+    /// [`PAGE_CACHE_KIB`], used as pages are read). With SQLite's 2 MB a read
+    /// of every coin in key order fetched the same pages from the file again
+    /// and again (44,000 reads a second on Windows).
+    ///
     /// P6-V04 (finding 012): a 5 s `busy_timeout`, so a write that meets
     /// another connection's lock (a brief overlap with a read-only tool or a
     /// backup) waits instead of failing at once with `SQLITE_BUSY`.
@@ -223,6 +232,7 @@ impl WalletDb {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
         )?;
+        conn.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
         migrations::apply(conn)?;
         Ok(())
     }

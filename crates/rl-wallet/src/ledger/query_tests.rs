@@ -223,9 +223,12 @@ fn hot_reads_use_their_indexes() {
     generate(&mut ledger, 200);
     let conn = ledger.db().conn();
     for (sql, index) in [
-        (UNFINAL_SQL, "idx_transactions_unfinal"),
+        (UNFINAL_SQL, "COVERING INDEX idx_transactions_unfinal"),
         (TIP_CONFIRMED_SQL, "idx_transactions_confirmed"),
         (BALANCE_UNSPENT_SQL, "idx_utxos_unspent"),
+        (WATCHED_UNSPENT_SQL, "COVERING INDEX idx_utxos_unspent"),
+        (WATCHED_SPENT_SQL, "COVERING INDEX idx_utxos_spent_by"),
+        (WATCHED_SPENT_SQL, "COVERING INDEX idx_transactions_unfinal"),
         (COINBASE_YOUNG_SQL, "idx_utxos_coinbase_height"),
         (COINBASE_FLAGGED_SQL, "idx_utxos_immature"),
         (BALANCE_META_SQL, "sqlite_autoindex_transactions_1"),
@@ -247,6 +250,123 @@ fn hot_reads_use_their_indexes() {
     let steps = plan(conn, COINBASE_YOUNG_SQL).join(" | ");
     assert_eq!(steps.matches("SEARCH utxos").count(), 2, "{steps}");
     assert!(!steps.contains("SCAN utxos"), "{steps}");
+    drop(ledger);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// P6-X152: the watch list's index read equals the rule over every coin (the
+/// unspent ones, and the spent ones whose spender is not `Final`), in the
+/// same order, and the future-locked read equals the filter over all coins.
+#[test]
+fn watched_outpoints_match_the_rule_over_every_coin() {
+    let (path, mut ledger) = temp_ledger("x152-watch");
+    generate(&mut ledger, 600);
+    let conn = ledger.db().conn();
+    // Some spends of every kind: a Final spender, an unfinal one, and one
+    // the ledger has no row for.
+    let mut spenders: Vec<Vec<u8>> = conn
+        .prepare("SELECT txid FROM transactions ORDER BY txid LIMIT 3")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .expect("spenders");
+    conn.execute(
+        "UPDATE transactions SET status = 'Final' WHERE txid = ?1",
+        [&spenders[0]],
+    )
+    .expect("final");
+    conn.execute(
+        "UPDATE transactions SET status = 'Confirmed' WHERE txid = ?1",
+        [&spenders[1]],
+    )
+    .expect("unfinal");
+    spenders[2] = vec![0xEEu8; 32];
+    for (k, s) in spenders.iter().enumerate() {
+        conn.execute(
+            "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = 0 WHERE rowid % 7 = ?2",
+            params![s, k as i64],
+        )
+        .expect("spend");
+    }
+    conn.execute("UPDATE utxos SET flags = flags | 2 WHERE rowid % 5 = 0", [])
+        .expect("lock");
+    let unfinal = ledger.unfinal_txids().expect("unfinal");
+    let all = ledger.utxos().expect("utxos");
+    let want: Vec<OutPoint> = all
+        .iter()
+        .filter(|u| u.spent_by.is_none_or(|(s, _)| unfinal.contains(&s)))
+        .map(|u| OutPoint {
+            txid: u.txid,
+            vout: u.vout,
+        })
+        .collect();
+    let got = Ledger::watched_outpoints_on(conn).expect("watched");
+    assert_eq!(got, want);
+    let kept = |k: usize| {
+        all.iter()
+            .filter(|u| {
+                u.spent_by
+                    .is_some_and(|(s, _)| s.as_bytes()[..] == spenders[k][..])
+            })
+            .filter(|u| {
+                got.contains(&OutPoint {
+                    txid: u.txid,
+                    vout: u.vout,
+                })
+            })
+            .count()
+    };
+    assert_eq!(
+        (kept(0), kept(2)),
+        (0, 0),
+        "a Final spender, an unknown one"
+    );
+    assert!(kept(1) > 0, "an unfinal spender keeps its coins watched");
+    let locked: Vec<UtxoView> = all
+        .into_iter()
+        .filter(|u| u.is_future_locked() && u.spent_by.is_none())
+        .collect();
+    assert!(!locked.is_empty());
+    assert_eq!(ledger.future_locked_utxos().expect("locked"), locked);
+    drop(ledger);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// P6-X152: the balances need the newest header time alone, unless a coin is
+/// future-locked; both reads agree on it.
+#[test]
+fn the_newest_header_time_is_the_last_pair() {
+    let (path, ledger) = temp_ledger("x152-times");
+    let conn = ledger.db().conn();
+    assert!(load_newest_header_time(conn).expect("none").is_empty());
+    for (value, newest) in [
+        ("5:50", Some((5, 50))),
+        ("5:50,9:90,12:120", Some((12, 120))),
+        ("5:50,", Some((5, 50))),
+        ("", None),
+    ] {
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            params![HEADER_TIMES_KEY, value],
+        )
+        .expect("set");
+        let all = load_header_times(conn).expect("all");
+        let one = load_newest_header_time(conn).expect("newest");
+        assert_eq!(
+            one.last_key_value().map(|(h, t)| (*h, *t)),
+            newest,
+            "{value:?}"
+        );
+        assert_eq!(one.last_key_value(), all.last_key_value(), "{value:?}");
+        assert_eq!(effective_now(&one), effective_now(&all), "{value:?}");
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, '5:50,x')",
+        params![HEADER_TIMES_KEY],
+    )
+    .expect("set");
+    assert!(matches!(
+        load_newest_header_time(conn),
+        Err(LedgerError::Corrupt(_))
+    ));
     drop(ledger);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
