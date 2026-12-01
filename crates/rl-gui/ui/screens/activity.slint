@@ -19,7 +19,7 @@ import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
 import { KitToggle } from "../components/kit.slint"; // P6-X142: the kind switches
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
-import { KitSelect } from "../components/select.slint"; // P6-X143: the dates drop-down
+import { KitFocusRing } from "../components/kit.slint"; // P6-X143: the dates drop-down
 import { KitDatePicker } from "../components/kit.slint"; // P6-X143: the custom day wheels
 import { ExportSideRow } from "../components/day-row.slint"; // P6-X143: the From / To rows
 
@@ -94,23 +94,24 @@ export global Activity {
     callback load-more-requested;
     // A row was tapped: its txid (the VM opens the tx detail, P5-B1-3).
     callback row-clicked(string);
-    // P6-X143: the dates drop-down — the current choice (0 "All time",
-    // 1 "Past 7 days", 2 "Past 30 days", 3 "Year to date", 4 "Custom"),
-    // the button's text for it, the options the open list shows (the
-    // search line filters them, the VM side) and the choice's index in
-    // that list (-1 when the search hid it).
+    // P6-X143: the dates drop-down: the current choice (0 "All time",
+    // 1 "Past 7 days", 2 "Past 30 days", 3 "Year to date", 4 "Custom"), its
+    // text and all five texts.
     in property<int> selected-dates: 0;
     in property<string> dates-text: "";
     in property<[string]> dates-options;
-    in property<int> dates-current-index: -1;
-    // The dates list's search line ("" = all options): the box writes it, a
-    // picked row empties it (the VM).
+    // The drop-down's list is open, and where (window coordinates: under the
+    // button). `dates-refocus`: how it closed (1 = a key, 2 = the pointer;
+    // 0 = the page went away), for the button's focus.
+    in-out property<bool> dates-open: false;
+    in-out property<length> dates-x: 0px;
+    in-out property<length> dates-y: 0px;
+    in-out property<int> dates-refocus: 0;
     // A KindSwitches reports its laid-out width here, so the
     // FilterRow compares it with the page width (a component instance's
     // own preferred-width reads 0 in 1.18.1; its allocated width is the
     // measured one).
     in property<length> sw-meas: 0px;
-    in-out property<string> dates-search: "";
     // "Custom" picked: the two day buttons' words ("First transaction" /
     // "Today" while a side is still open, the day once it is set) and
     // which sides are set (the ✕ shows only on a set side).
@@ -130,8 +131,6 @@ export global Activity {
     in-out property<int> pick-day: 26;
     // A drop-down row was picked (0–4).
     callback dates-picked(int);
-    // The dates list's search line changed ("" shows all the options).
-    callback dates-search-edited(string);
     // A custom day button was pressed (side 1 = From, 2 = To; the second
     // argument: a key did it).
     callback day-picked(int, bool);
@@ -195,25 +194,174 @@ export component KindSwitches inherits HorizontalLayout {
     }
 }
 
-// P6-X143: the dates drop-down (the Settings currency / language kit
-// select's shape). Its list is filtered by its search line on the VM side
-// (the options it holds ARE the filtered ones); the button shows the
-// current choice. It stays usable while a label search is active (the
-// dates cut a search too) — unlike the chips and switches.
-export component DatesSelect inherits Rectangle {
-    dates-select := KitSelect {
-        width: parent.width;
-        label: @tr("Dates");
-        text: Activity.dates-text;
-        options: Activity.dates-options;
-        current-index: Activity.dates-current-index;
-        search-text <=> Activity.dates-search;
-        disabled: false;
-        search-edited(t) => {
-            Activity.dates-search-edited(t);
+// P6-X143: the dates drop-down's button. Its list is the screen's overlay
+// (`dates-menu`), so nothing under the row moves when it opens (the kit
+// select opens inside the page). It stays usable while a label search is
+// active (the dates cut a search too), unlike the chips and switches.
+component DatesSelect inherits FocusScope {
+    height: Theme.s6 + Theme.s2;
+    accessible-role: AccessibleRole.combobox;
+    accessible-label: @tr("Dates");
+    accessible-value: Activity.dates-text;
+    accessible-action-default => {
+        root.open-menu();
+    }
+
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
+    function open-menu() {
+        AutoLock.activity();
+        Activity.dates-x = root.absolute-position.x;
+        Activity.dates-y = root.absolute-position.y + root.height;
+        Activity.dates-refocus = 0;
+        Activity.dates-open = true;
+    }
+    // The list closed: the focus comes back, with the ring after a key.
+    property<bool> opened: Activity.dates-open;
+    changed opened => {
+        if (!root.opened && Activity.dates-refocus != 0) {
+            root.focus();
+            root.keyboard-focus = Activity.dates-refocus == 1;
         }
-        picked(i) => {
-            Activity.dates-picked(i);
+    }
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return || event.text == Key.DownArrow) {
+            root.open-menu();
+            return accept;
+        }
+        return reject;
+    }
+
+    KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+    Rectangle {
+        border-radius: Theme.r-md;
+        background: Theme.surface;
+        border-width: Theme.s1 / 2;
+        border-color: Theme.control-border;
+    }
+    Text {
+        accessible-role: none;
+        x: Theme.s3;
+        y: (root.height - self.height) / 2;
+        width: root.width - Theme.s3 - Theme.s6;
+        text: Activity.dates-text;
+        overflow: elide;
+        color: Theme.text;
+        font-size: Theme.t-body;
+    }
+    Text {
+        accessible-role: none;
+        x: root.width - Theme.s3 - self.width;
+        y: (root.height - self.height) / 2;
+        text: Activity.dates-open ? "▴" : "▾";
+        color: Theme.muted;
+        font-size: Theme.t-body;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
+        clicked => {
+            root.open-menu();
+        }
+    }
+}
+
+// The open list: under the button, slid to stay inside the page.
+component DatesMenu inherits FocusScope {
+    property<int> highlight: Activity.selected-dates;
+    property<length> left: Activity.dates-x - root.absolute-position.x;
+    property<length> top: Activity.dates-y - root.absolute-position.y + Theme.s1;
+
+    init => {
+        self.focus();
+    }
+    function close(how: int) {
+        Activity.dates-refocus = how;
+        Activity.dates-open = false;
+    }
+    function pick(i: int, how: int) {
+        root.close(how);
+        Activity.dates-picked(i);
+    }
+    key-pressed(event) => {
+        if (event.text == Key.DownArrow) {
+            root.highlight = min(root.highlight + 1, Activity.dates-options.length - 1);
+        } else if (event.text == Key.UpArrow) {
+            root.highlight = max(root.highlight - 1, 0);
+        } else if (event.text == Key.Return || event.text == Key.Space) {
+            root.pick(root.highlight, 1);
+        } else if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab) {
+            root.close(1);
+        }
+        return accept;
+    }
+
+    // A press outside closes it.
+    TouchArea {
+        accessible-role: none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.close(2);
+            }
+        }
+    }
+    box := Rectangle {
+        x: max(Theme.s2, min(root.left, root.width - self.width - Theme.s2));
+        y: max(Theme.s2, min(root.top, root.height - self.height - Theme.s2));
+        width: 220px;
+        height: rows.preferred-height + 2 * Theme.s2;
+        border-radius: Theme.r-md;
+        background: Theme.surface;
+        border-width: Theme.s1 / 4;
+        border-color: Theme.border;
+
+        rows := VerticalLayout {
+            x: Theme.s2;
+            y: Theme.s2;
+            width: parent.width - 2 * Theme.s2;
+
+            for option[i] in Activity.dates-options: Rectangle {
+                height: Theme.s6;
+                border-radius: Theme.r-sm;
+                background: touch.has-hover || i == root.highlight ? Theme.bg : transparent;
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: option;
+                accessible-item-selected: i == Activity.selected-dates;
+
+                Text {
+                    accessible-role: none;
+                    x: Theme.s3;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width - 2 * Theme.s3;
+                    text: option;
+                    overflow: elide;
+                    color: i == Activity.selected-dates ? Theme.accent-text : Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: i == Activity.selected-dates ? 600 : 400;
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: none;
+                    clicked => {
+                        root.pick(i, 2);
+                    }
+                }
+            }
         }
     }
 }
@@ -231,10 +379,9 @@ export component FilterRow inherits Rectangle {
     // The hidden twins' widths (the texts are translated).
     property<length> chips-w: chip-row.width;
     property<length> switches-w: Activity.sw-meas;
-    // The whole row on one line… (the component's own width: a property
-    // binding has no enclosing scope, so no `parent`).
-    property<bool> fits-all: self.chips-w + Theme.s3 + self.switches-w
-        + Theme.s3 + self.sel-w <= self.width;
+    // The whole row on one line…
+    property<bool> fits-all: self.chips-w + Theme.s4 + self.switches-w
+        + Theme.s4 + self.sel-w <= self.width;
     // …and the chips with the drop-down beside each other.
     property<bool> fits-select: self.chips-w + Theme.s3 + self.sel-w <= self.width;
 
@@ -242,34 +389,37 @@ export component FilterRow inherits Rectangle {
         return i == 0 ? @tr("All") : i == 1 ? @tr("Received") : @tr("Sent");
     }
 
+    vertical-stretch: 0;
     VerticalLayout {
         width: parent.width;
         spacing: Theme.s3;
 
-        HorizontalLayout {
-            alignment: start;
-            spacing: Theme.s3;
-            cross-axis-alignment: center;
+        Rectangle {
+            height: Theme.s6 + Theme.s2;
 
-            chip-row := KitChipRow {
-                options: [chip-text-of(0), chip-text-of(1), chip-text-of(2)];
-                selected-index: Activity.selected-filter;
-                label-suffix: @tr(" filter");
-                // P6-V35 (Fable 062 item 7): a search covers every
-                // transaction, so the chips do not apply while one is
-                // active — they dim and take no tap or key until the box
-                // is cleared.
-                disabled: Activity.label-active;
-                opacity: Activity.label-active ? 0.5 : 1.0;
-                changed(i) => {
-                    Activity.filter-selected(i);
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.s4;
+                cross-axis-alignment: center;
+
+                chip-row := KitChipRow {
+                    options: [chip-text-of(0), chip-text-of(1), chip-text-of(2)];
+                    selected-index: Activity.selected-filter;
+                    label-suffix: @tr(" filter");
+                    // P6-V35 (Fable 062 item 7): a search covers every
+                    // transaction, so the chips do not apply while one is
+                    // active — they dim and take no tap or key until the box
+                    // is cleared.
+                    disabled: Activity.label-active;
+                    opacity: Activity.label-active ? 0.5 : 1.0;
+                    changed(i) => {
+                        Activity.filter-selected(i);
+                    }
                 }
-            }
-            if root.fits-all: switches-inline := KindSwitches {}
-            if root.fits-select: HorizontalLayout {
-                horizontal-stretch: 1;
+                if root.fits-all: switches-inline := KindSwitches {}
             }
             if root.fits-select: dates-select := DatesSelect {
+                x: parent.width - root.sel-w;
                 width: root.sel-w;
             }
         }
@@ -314,6 +464,16 @@ export component ActivityScreen inherits Rectangle {
     // draws the ring; a pointer close (backdrop, Done by click) takes the
     // focus back WITHOUT the ring, as a pointer press elsewhere would.
     property<bool> date-pointer-close: false;
+    // Another page: the open list and the wheels' card close.
+    property<bool> shown: root.visible;
+    changed shown => {
+        if (!self.shown) {
+            Activity.dates-open = false;
+            if (Activity.date-picking != 0) {
+                Activity.day-cancelled();
+            }
+        }
+    }
     property<int> date-side-seen: Activity.date-picking;
     property<int> date-open-side: 0;
     property<int> date-focus-ask: 0;
@@ -418,6 +578,7 @@ export component ActivityScreen inherits Rectangle {
         // as on the export sheet: its name, the day button, and the ✕ that
         // clears a day.
         if Activity.selected-dates == 4: days := HorizontalLayout {
+            vertical-stretch: 0;
             alignment: start;
             spacing: Theme.s4;
             property <length> side-w: min(240px, (filter-row.width - Theme.s4) / 2);
@@ -702,6 +863,12 @@ export component ActivityScreen inherits Rectangle {
         }
     }
 
+    // P6-X143: the dates drop-down's open list (over the page).
+    if Activity.dates-open: DatesMenu {
+        width: parent.width;
+        height: parent.height;
+    }
+
     // P6-X143: the wheels' card over the list — a custom day button opens
     // it (the export sheet's picker view in the legend overlay's shape): a
     // dimmed backdrop that closes it, a centred card with the date wheels
@@ -727,7 +894,7 @@ export component ActivityScreen inherits Rectangle {
             width: min(parent.width - Theme.s4 * 2, Theme.content-max-sheet);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            height: date-body.preferred-height + Theme.s4 * 2;
+            height: date-body.preferred-height;
             background: Theme.surface;
             border-radius: Theme.r-lg;
             border-color: Theme.border;
@@ -794,7 +961,7 @@ export component ActivityScreen inherits Rectangle {
         text: self.at-row >= 0 ? Activity.rows[self.at-row].badge-tip : "";
         row-txid: self.at-row >= 0 ? Activity.rows[self.at-row].txid : "";
         rows-top: list.absolute-position.y + list.content-y;
-        covered: Activity.legend-open || Activity.date-picking != 0;
+        covered: Activity.legend-open || Activity.dates-open || Activity.date-picking != 0;
         area-width: root.width;
         area-height: root.height;
     }

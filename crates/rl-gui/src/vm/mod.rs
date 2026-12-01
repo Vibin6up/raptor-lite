@@ -3440,8 +3440,9 @@ impl AppVm {
                     self.sections.lock.dirty = true;
                     self.lock.apply_lock();
                     self.show_lock();
-                    // P6-X143: the activity's wheels' card closes with the
-                    // lock.
+                    // P6-X143: the activity's dates list and wheels' card
+                    // close with the lock.
+                    self.app.global::<ActivityGlobal>().set_dates_open(false);
                     if self.activity.picking() != 0 {
                         self.activity.set_picking(0);
                         self.sync_activity();
@@ -4852,23 +4853,9 @@ impl AppVm {
         self.activity.set_dates(dates, range);
     }
 
-    /// The dates list's search line changed (P6-X143): only the options the
-    /// open list shows change (the choice applies when a row is picked).
-    pub fn on_activity_dates_search(&mut self, q: String) {
-        self.note_activity();
-        self.activity.set_dates_search(&q);
-        self.sync_activity();
-    }
-
     /// A row of the dates list was picked (P6-X143).
     pub fn on_activity_dates_picked(&mut self, index: i32) {
-        match self.activity.pick_dates(index) {
-            Some(dates) => self.on_activity_dates(dates),
-            None => {
-                self.note_activity();
-                self.sync_activity();
-            }
-        }
+        self.on_activity_dates(self.activity.picked_dates(index));
     }
 
     /// A custom day button (P6-X143): the wheels' card opens on its side.
@@ -9327,17 +9314,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<ActivityGlobal>().on_label_changed(move |q| {
         with_vm(&v, |vm| vm.on_activity_label(q.to_string()));
     });
-    // P6-X143: the dates drop-down (the choice and the list's search line)
-    // and the two custom day buttons / their card.
+    // P6-X143: the dates drop-down and the two custom day buttons / their
+    // card.
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_dates_picked(move |i| {
         with_vm(&v, |vm| vm.on_activity_dates_picked(i));
     });
-    let v = vm.clone();
-    app.global::<ActivityGlobal>()
-        .on_dates_search_edited(move |q| {
-            with_vm(&v, |vm| vm.on_activity_dates_search(q.to_string()));
-        });
     let v = vm.clone();
     app.global::<ActivityGlobal>()
         .on_day_picked(move |side, keyboard| {

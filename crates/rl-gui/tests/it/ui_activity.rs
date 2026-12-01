@@ -2806,39 +2806,48 @@ fn activity_dates_custom_picks_from_with_the_wheel_escapes_and_clears() {
     assert_eq!(q.from, None, "no bound is left");
 }
 
-/// Rows of a searched list stand for their own choice, not for their place
-/// in the whole list, and the next open shows every choice again.
+/// The drop-down by keyboard: Space opens it, the arrows move, Return picks,
+/// Escape closes without a change; the focus ring is on the button after.
 #[test]
-fn activity_dates_a_searched_row_picks_its_own_choice() {
+fn activity_dates_by_keyboard() {
     let (app, vm) = app_on_activity();
-    click(&app, "Dates");
-    settle();
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search Dates")
-        .next()
-        .expect("the list's search line");
-    search.set_accessible_value("year");
-    settle();
-    assert_eq!(
-        vm.lock().expect("vm lock").activity().dates_options(),
-        ["Year to date"]
-    );
-    click(&app, "Year to date");
-    settle();
-    assert_eq!(
+    let button = by_label_role(&app, "Dates", AccessibleRole::Combobox);
+    let chosen = || {
         vm.lock()
             .expect("vm lock")
             .activity()
             .dates()
-            .discriminant(),
-        3,
-        "the row's own choice"
-    );
-    assert_eq!(
-        vm.lock().expect("vm lock").activity().dates_options().len(),
-        5,
-        "the search line is empty again"
-    );
-    assert_eq!(activity(&app).get_dates_search().as_str(), "");
+            .discriminant()
+    };
+    tab_to(&app, &button, "the dates drop-down", 80);
+    press_key(app.as_ref(), Key::Space);
+    settle();
+    assert!(activity(&app).get_dates_open(), "Space opens the list");
+    press_key(app.as_ref(), Key::DownArrow);
+    press_key(app.as_ref(), Key::DownArrow);
+    press_key(app.as_ref(), Key::Return);
+    settle();
+    assert!(!activity(&app).get_dates_open());
+    assert_eq!(chosen(), 2, "Past 30 days");
+    assert!(ring_on(&app, &button), "the focus is back on the button");
+
+    press_key(app.as_ref(), Key::Space);
+    settle();
+    press_key(app.as_ref(), Key::DownArrow);
+    press_key(app.as_ref(), Key::Escape);
+    settle();
+    assert!(!activity(&app).get_dates_open(), "Escape closes the list");
+    assert_eq!(chosen(), 2, "and changes nothing");
+    assert!(ring_on(&app, &button), "the focus is back on the button");
+
+    // A press outside closes it too.
+    click(&app, "Dates");
+    settle();
+    assert!(activity(&app).get_dates_open());
+    click(&app, "Activity");
+    settle();
+    assert!(!activity(&app).get_dates_open());
+    assert_eq!(chosen(), 2);
 }
 
 /// From after To: the side just set wins, and both buttons show the same

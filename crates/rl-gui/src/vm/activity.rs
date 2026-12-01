@@ -131,7 +131,7 @@ pub enum Dates {
 }
 
 /// The drop-down's option texts in `discriminant` order (P6-X143) — the
-/// list the screen's `KitSelect` shows, filtered by its search line.
+/// list the screen's drop-down shows.
 pub const DATES_OPTIONS: [&str; 5] = [
     "All time",
     "Past 7 days",
@@ -352,9 +352,6 @@ pub struct ActivityVm {
     /// The date drop-down's choice, and that choice as Unix seconds.
     dates: Dates,
     range: TsRange,
-    /// The dates list's search line (empty = all options shown). The box
-    /// writes it; picking a row empties it.
-    dates_search: String,
     /// The wheels' card open over the list (0 = none, 1 = the From side,
     /// 2 = the To side); the wallet's lock closes it.
     picking: u8,
@@ -669,40 +666,22 @@ impl ActivityVm {
         self.date_focus_key = keyboard;
     }
 
-    /// The dates list's search line (the box is its only writer).
-    pub fn set_dates_search(&mut self, q: &str) {
-        self.dates_search = q.to_owned();
-    }
-
-    /// The options the open list shows: [`DATES_OPTIONS`] filtered by the
-    /// search line (a case-insensitive substring, the label search's rule;
-    /// an empty line shows them all).
+    /// The choices' texts, in `discriminant` order.
     #[must_use]
     pub fn dates_options(&self) -> Vec<String> {
-        self.dates_shown().into_iter().map(|(_, o)| o).collect()
-    }
-
-    /// The options the open list shows, each with its `discriminant`.
-    fn dates_shown(&self) -> Vec<(i32, String)> {
-        let needle = self.dates_search.trim().to_lowercase();
-        (0..)
-            .zip(DATES_OPTIONS)
-            .map(|(d, o)| (d, crate::i18n::tr(o).into_owned()))
-            .filter(|(_, o)| needle.is_empty() || o.to_lowercase().contains(&needle))
+        DATES_OPTIONS
+            .iter()
+            .map(|o| crate::i18n::tr(o).into_owned())
             .collect()
     }
 
-    /// A row of the open list was picked: the choice it stands for (the
-    /// search line may have hidden the rows above it). "Custom" picked again
-    /// keeps its days. The search line starts empty the next time.
-    pub fn pick_dates(&mut self, index: i32) -> Option<Dates> {
-        let picked = usize::try_from(index)
-            .ok()
-            .and_then(|i| self.dates_shown().get(i).map(|(d, _)| *d));
-        self.dates_search.clear();
-        match (picked?, self.dates) {
-            (4, kept @ Dates::Custom { .. }) => Some(kept),
-            (d, _) => Some(Dates::from_ui(d)),
+    /// The choice a picked row stands for; "Custom" picked again keeps its
+    /// days.
+    #[must_use]
+    pub fn picked_dates(&self, index: i32) -> Dates {
+        match Dates::from_ui(index) {
+            Dates::Custom { .. } if matches!(self.dates, Dates::Custom { .. }) => self.dates,
+            picked => picked,
         }
     }
 
@@ -711,18 +690,6 @@ impl ActivityVm {
     pub fn dates_text(&self) -> String {
         let d = usize::try_from(self.dates().discriminant()).unwrap_or(0);
         crate::i18n::tr(DATES_OPTIONS[d.min(DATES_OPTIONS.len() - 1)]).into_owned()
-    }
-
-    /// The current choice's position inside the filtered list (`-1` when
-    /// the search hid it).
-    #[must_use]
-    pub fn dates_current_index(&self) -> i32 {
-        let now = self.dates.discriminant();
-        self.dates_shown()
-            .iter()
-            .position(|(d, _)| *d == now)
-            .and_then(|p| i32::try_from(p).ok())
-            .unwrap_or(-1)
     }
 
     /// The oldest loaded row's timestamp (the From wheel's default day when
@@ -1542,14 +1509,9 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
         .map(|l| SharedString::from(crate::i18n::tr(l).into_owned()))
         .collect();
     g.set_legend_lines(ModelRc::from(legend_lines.as_slice()));
-    // P6-X143: the dates drop-down and the two custom days. The search line
-    // is only emptied (a row was picked), never written back.
-    if vm.dates_search.is_empty() && !g.get_dates_search().is_empty() {
-        g.set_dates_search(SharedString::new());
-    }
+    // P6-X143: the dates drop-down and the two custom days.
     g.set_selected_dates(vm.dates().discriminant());
     g.set_dates_text(SharedString::from(vm.dates_text()));
-    g.set_dates_current_index(vm.dates_current_index());
     let options: Vec<SharedString> = vm
         .dates_options()
         .into_iter()
