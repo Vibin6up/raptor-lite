@@ -2075,6 +2075,21 @@ impl Core {
         }
     }
 
+    /// P6-X144 (contract addition): the wallet's `limit` newest transactions
+    /// of kind `TxKind::Asset`, newest first — whether they moved RTM or not,
+    /// each with its full detail. The Assets page's "Recent activity" section
+    /// reads this. No wallet reads as empty; corrupt ledger data is a typed
+    /// error.
+    ///
+    /// # Errors
+    /// The ledger's typed error (never secret material).
+    pub async fn recent_assets(&self, limit: u32) -> Result<Vec<TxDetail>, CoreError> {
+        match crate::core::with_runtime(|rt| crate::queries::recent_assets(rt, limit)) {
+            Err(CoreError::NoWallet) => Ok(Vec::new()),
+            other => other,
+        }
+    }
+
     /// P6-X142: which kinds of transaction this wallet has ever had (a wallet
     /// without futures and assets shows no switches for them in Activity).
     /// No wallet reads as none; corrupt ledger data is a typed error.

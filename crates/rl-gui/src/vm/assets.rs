@@ -35,19 +35,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rl_core::api::{
-    AssetBalance, AssetSendRequest, Core, CoreError, Draft, IpfsPreviews, PreviewResult,
+    AssetBalance, AssetSendRequest, Core, CoreError, Draft, IpfsPreviews, IssueKind, PreviewResult,
+    TxDetail,
 };
 use rl_core::{Address, AssetMeta, Chain, MetaSource, Params};
 
 use crate::core_handle::CoreHandle;
 use crate::vm::AppVm;
+use crate::vm::activity;
 use crate::vm::asset_mint::{self, OwnedRow, OwnerView};
-use crate::vm::format;
 use crate::vm::messages::{self, AmountProblem};
 use crate::vm::router::Screen;
 use crate::vm::send;
+use crate::vm::{format, home};
 use crate::{
-    App, AssetDetail as AssetDetailGlobal, AssetRow as AssetRowGlobal, Assets as AssetsGlobal,
+    ActivityRow, App, AssetDetail as AssetDetailGlobal, AssetRow as AssetRowGlobal,
+    Assets as AssetsGlobal,
 };
 use slint::ComponentHandle;
 use slint::Image;
@@ -67,6 +70,11 @@ pub const ASSET_UNIT: i64 = rl_core::amount::COIN_I64;
 /// first sight — the assets screen is where assets are explained).
 pub const ASSET_NOTE: &str = "An asset is a token on Raptoreum: a fungible amount, or a set of \
 unique IDs (NFTs), tracked per asset.";
+
+/// P6-X144: how many rows the page's "Recent activity" section shows — the
+/// five newest asset transactions (the owner's 11-30 wish); the full list
+/// lives in Activity ("See all").
+pub const RECENT_LIMIT: usize = 5;
 
 /// One row of the list (the VM formats; the screen binds).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -320,6 +328,16 @@ pub struct AssetsVm {
     /// The last sheet view written to the global (identical views are not
     /// re-written).
     last_verify: VerifyView,
+    // ── the page's "Recent activity" (P6-X144) ──────────────────────────────
+    /// The page's recent activity — this wallet's newest asset transactions
+    /// (Core returns them newest first, capped at [`RECENT_LIMIT`]).
+    recent: Vec<TxDetail>,
+    /// The tip height at the read (the recent rows' badge confirmation-count
+    /// reference; `None` = unknown — the rows show their plain status).
+    recent_tip: Option<u32>,
+    /// The last recent rows written to the global (identical views are not
+    /// re-written).
+    last_recent: Vec<ActivityRow>,
 }
 
 impl AssetsVm {
@@ -352,6 +370,9 @@ impl AssetsVm {
             last_preview: PreviewView::default(),
             verify: VerifyState::default(),
             last_verify: VerifyView::default(),
+            recent: Vec::new(),
+            recent_tip: None,
+            last_recent: Vec::new(),
         }
     }
 
@@ -364,6 +385,26 @@ impl AssetsVm {
     ) {
         self.balances = balances;
         self.sources = sources;
+    }
+
+    /// P6-X144: the page's "Recent activity" read (the node-less UI tests
+    /// feed the same shape straight in): this wallet's newest asset
+    /// transactions, newest first — capped at [`RECENT_LIMIT`] (Core caps
+    /// the query; the cap is kept here too, so a longer feed can never
+    /// overflow the section). `tip` is the tip height at the read (the rows'
+    /// badge confirmation-count reference).
+    pub fn set_recent(&mut self, rows: Vec<TxDetail>, tip: Option<u32>) {
+        let mut rows = rows;
+        rows.truncate(RECENT_LIMIT);
+        self.recent = rows;
+        self.recent_tip = tip;
+    }
+
+    /// P6-X144: the wallet locked — the page's recent rows are emptied (the
+    /// same as the other pages: when locked, nothing is shown on screen).
+    pub fn on_lock(&mut self) {
+        self.recent.clear();
+        self.recent_tip = None;
     }
 
     /// P6-AS10: the assets this wallet owns (`Core::owned_assets`). A change
@@ -491,6 +532,118 @@ impl AssetsVm {
             .filter(|o| !self.balances.iter().any(|b| b.asset_id == o.asset.asset_id))
             .map(|o| self.owned_only_row(o));
         held.chain(empty).collect()
+    }
+
+    /// P6-X144: the page's "Recent activity" rows (newest first, capped at
+    /// [`RECENT_LIMIT`]) in the shared [`home::Row`] shape Home and the
+    /// Futures page bind — the same helpers (`format::status_badge`,
+    /// [`super::futures::row_badge`], the relative time; no second
+    /// formatter). The title is the asset's name (the held asset's metadata
+    /// when this wallet holds it, else its short id — the Activity rows'
+    /// rules; a create and a mint keep their own words); the amount at the
+    /// right is what this wallet gained or lost of that asset.
+    #[must_use]
+    pub fn recent_rows(&self, now: i64) -> Vec<ActivityRow> {
+        let times = format::time_settings();
+        let tip = self.recent_tip;
+        self.recent
+            .iter()
+            .map(|d| {
+                let s = &d.summary;
+                // The badge, date and status words, exactly as Home's and
+                // Activity's rows have them.
+                let sb = format::status_badge(s.status, s.height, tip, s.instant_locked);
+                // The asset rows are not futures (a type-7 transaction
+                // keeps the Future kind), so the badge has no lock to
+                // count from.
+                let rb = super::futures::row_badge(None, s.reward, tip, now);
+                // Create and a mint keep their own words (the issue
+                // kind's): the mint's name resolves against the held
+                // assets' metadata (the short-id fallback is not a name —
+                // the Activity rows' rule), at the held decimals.
+                let (name, amount) = match &s.issue {
+                    Some(IssueKind::Minted { asset_id, amount }) => (
+                        self.held_meta_name(asset_id),
+                        self.held_decimals(asset_id)
+                            .zip(*amount)
+                            .map(|(dec, n)| decimal_amount(n, dec)),
+                    ),
+                    _ => (
+                        first_asset(d).as_deref().map(|id| self.asset_name(id)),
+                        None,
+                    ),
+                };
+                let title = format::row_title(s, name.as_deref(), amount.as_deref());
+                // The amount at the right: what THIS wallet gained or lost
+                // of the row's asset (the first one a transaction with
+                // several carries — as the Activity rows do today), signed
+                // like the activity rows' RTM nets (`+12.3` gained, `-5`
+                // spent, `0` neutral) and at the asset's decimals when its
+                // metadata is known, else empty. Asset amounts sit on the
+                // 10^8 grid (ERRATA 2026-11-11, P5-A4-1b).
+                let trailing = match first_asset(d) {
+                    Some(id) => match asset_net(d, &id) {
+                        Some(net) => match self.held_decimals(&id) {
+                            Some(dec) => {
+                                if net > 0 {
+                                    format!("+{}", decimal_amount(net, dec))
+                                } else {
+                                    // zero → the neutral amount; negative →
+                                    // decimal_amount's own `-` (it works on
+                                    // unsigned_abs, so even i64::MIN is safe)
+                                    decimal_amount(net, dec)
+                                }
+                            }
+                            None => String::new(), // unknown decimals
+                        },
+                        None => String::new(), // checked arithmetic overflow
+                    },
+                    None => String::new(),
+                };
+                home::row_to_activity(home::Row {
+                    badge: sb.badge,
+                    badge_label: sb.label,
+                    instant_locked: sb.instant_locked,
+                    title,
+                    subtitle: times.row_time(s.timestamp, now),
+                    badge_kind: rb.kind.to_owned(),
+                    badge_word: rb.word,
+                    badge_unlocked: rb.unlocked,
+                    badge_tip: rb.tip,
+                    trailing,
+                    txid: s.txid.to_display_hex(),
+                })
+            })
+            .collect()
+    }
+
+    /// P6-X144: a recent row's asset display name: the held asset's metadata
+    /// name when this wallet holds it, else its short id (the Activity
+    /// rows' [`activity::AssetRef`] rules, `of` / `of_id`).
+    fn asset_name(&self, id: &str) -> String {
+        if let Some(b) = self.balances.iter().find(|b| b.asset_id == id) {
+            return activity::AssetRef::of(b).name;
+        }
+        activity::AssetRef::of_id(id).name
+    }
+
+    /// P6-X144: the held asset `asset_id`'s METADATA name — `None` when the
+    /// wallet does not hold it or its metadata is unresolved (a short id is
+    /// not a name, the Activity rows' rule).
+    fn held_meta_name(&self, asset_id: &str) -> Option<String> {
+        let b = self.balances.iter().find(|b| b.asset_id == asset_id)?;
+        let ref_ = activity::AssetRef::of(b);
+        ref_.meta_name().map(ToOwned::to_owned)
+    }
+
+    /// P6-X144: the held asset `asset_id`'s decimals, when its metadata is
+    /// known (`None` = unknown — the row shows no amount).
+    fn held_decimals(&self, asset_id: &str) -> Option<u8> {
+        self.balances
+            .iter()
+            .find(|b| b.asset_id == asset_id)
+            .and_then(|b| b.meta.as_ref())
+            .map(|m| m.decimals)
     }
 
     /// P6-AS10: the row of an owned asset the wallet holds none of. Its name
@@ -1098,6 +1251,45 @@ pub fn decimal_amount(base: i64, decimals: u8) -> String {
     format!("{sign}{mag}")
 }
 
+/// P6-X144: the first asset a transaction moved — its legs in order
+/// (outputs first, then inputs), the first one carrying asset transfer data:
+/// a transaction with several assets keeps the first, as the Activity rows
+/// do today.
+#[must_use]
+pub fn first_asset(tx: &TxDetail) -> Option<String> {
+    tx.outputs
+        .iter()
+        .chain(tx.inputs.iter())
+        .find_map(|leg| leg.asset.as_ref().map(|a| a.asset_id.clone()))
+}
+
+/// P6-X144: what THIS wallet gained or lost of `asset_id` in the
+/// transaction: the sum of its own outputs that carry it minus the sum of
+/// its own inputs that do (a foreign leg never counts — "own change only").
+/// Checked arithmetic all the way (rule 5: chain data — a wrong one overflows
+/// and the row shows no amount): `None` = overflow.
+#[must_use]
+pub fn asset_net(tx: &TxDetail, asset_id: &str) -> Option<i64> {
+    let mut net = 0_i64;
+    for leg in &tx.outputs {
+        let Some(a) = leg.asset.as_ref() else {
+            continue;
+        };
+        if a.asset_id == asset_id && leg.is_ours {
+            net = net.checked_add(a.amount)?;
+        }
+    }
+    for leg in &tx.inputs {
+        let Some(a) = leg.asset.as_ref() else {
+            continue;
+        };
+        if a.asset_id == asset_id && leg.is_ours {
+            net = net.checked_sub(a.amount)?;
+        }
+    }
+    Some(net)
+}
+
 /// A signed base-unit count, digit-grouped (raw units for an unverified row).
 #[must_use]
 pub fn grouped_i64(n: i64) -> String {
@@ -1294,17 +1486,22 @@ pub fn short_id(id: &str) -> String {
 
 /// Write the `Assets` global from the VM state (the rows model + the
 /// first-sight note). An identical view is not re-written.
-pub fn sync_to_global(app: &App, vm: &mut AssetsVm) {
+pub fn sync_to_global(app: &App, vm: &mut AssetsVm, now: i64) {
     let note = vm.note_text();
     let rows = vm.view();
-    if rows == vm.last_view && Some(note) == vm.last_note {
+    // P6-X144: the page's "Recent activity" section (no rows = no section —
+    // the global's array stays empty and the screen shows nothing for it).
+    let recent = vm.recent_rows(now);
+    if rows == vm.last_view && Some(note) == vm.last_note && recent == vm.last_recent {
         return;
     }
     let g = app.global::<AssetsGlobal>();
     g.set_rows(rows_model(&rows));
     g.set_note(crate::i18n::tr_dyn(note).into());
+    g.set_recent(ModelRc::new(VecModel::from(recent.clone())));
     vm.last_view = rows;
     vm.last_note = Some(note);
+    vm.last_recent = recent;
 }
 
 /// Write the `AssetDetail` global from the VM state (the selected asset's
@@ -1921,6 +2118,10 @@ pub fn wire_asset_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // P6-X144: the recent-section amount tests build `TxDetail` legs
+    // directly (the fake Core's pages do not).
+    use rl_core::api::{ScriptView, TxStatus, TxSummary};
+    use rl_core::{AssetTransfer, Txid};
     use std::str::FromStr;
 
     fn aid(prefix: &str) -> String {
@@ -2482,6 +2683,141 @@ mod tests {
         );
         vm.apply_preview(a, PreviewOutcome::NotACid);
         assert_eq!(vm.preview_view().state, "no-preview");
+    }
+
+    // ── P6-X144: the recent section's amount (this wallet's asset net) ────
+
+    fn leg(amount: i64, asset_id: &str) -> ScriptView {
+        ScriptView {
+            script: Vec::new(),
+            address: None,
+            value_sats: None,
+            is_ours: true,
+            asset: Some(AssetTransfer {
+                asset_id: asset_id.to_owned(),
+                is_unique: false,
+                unique_id: None,
+                amount,
+            }),
+        }
+    }
+
+    fn foreign_leg(amount: i64, asset_id: &str) -> ScriptView {
+        let mut l = leg(amount, asset_id);
+        l.is_ours = false;
+        l
+    }
+
+    fn detail(outputs: Vec<ScriptView>, inputs: Vec<ScriptView>) -> TxDetail {
+        TxDetail {
+            summary: TxSummary {
+                txid: Txid::of(&[7u8; 8]),
+                height: Some(200),
+                timestamp: 1_700_000_000,
+                status: TxStatus::Final,
+                net_sats: 0,
+                label: None,
+                instant_locked: false,
+                consolidation: false,
+                issue: None,
+                reward: None,
+                kind: Default::default(),
+            },
+            inputs,
+            outputs,
+            miner_fee_sats: None,
+            special_fee_sats: None,
+        }
+    }
+
+    #[test]
+    fn recent_amount_is_the_wallets_gain() {
+        // Own outputs minus own inputs of the same asset (the foreign legs
+        // never count).
+        let gold = aid("g");
+        let tx = detail(
+            vec![leg(500_000, &gold), foreign_leg(999_000, &gold)],
+            vec![leg(200_000, &gold)],
+        );
+        assert_eq!(asset_net(&tx, &gold), Some(300_000));
+    }
+
+    #[test]
+    fn recent_amount_is_the_wallets_loss() {
+        let gold = aid("g");
+        let tx = detail(vec![leg(100_000, &gold)], vec![leg(700_000, &gold)]);
+        assert_eq!(asset_net(&tx, &gold), Some(-600_000));
+    }
+
+    #[test]
+    fn recent_amount_counts_own_change_only() {
+        // A foreign output that carries the asset moves no coin of THIS
+        // wallet: the net stays zero.
+        let gold = aid("g");
+        let tx = detail(
+            vec![foreign_leg(1_000_000, &gold)],
+            vec![foreign_leg(1_000_000, &gold)],
+        );
+        assert_eq!(asset_net(&tx, &gold), Some(0));
+    }
+
+    #[test]
+    fn recent_amount_is_empty_on_an_i64_overflow() {
+        // Chain data: a wrong `amount` overflows the checked arithmetic —
+        // the row shows no amount (no panic).
+        let gold = aid("g");
+        let tx = detail(vec![leg(i64::MAX, &gold), leg(i64::MAX, &gold)], Vec::new());
+        assert_eq!(asset_net(&tx, &gold), None);
+    }
+
+    #[test]
+    fn recent_rows_first_asset_keeps_the_first() {
+        // Several assets in one transaction: the first one, in legs order
+        // (outputs before inputs), as the Activity rows do today.
+        let gold = aid("g");
+        let silver = aid("s");
+        let tx = detail(
+            vec![leg(100, &silver), leg(200, &gold)],
+            vec![leg(300, &aid("b"))],
+        );
+        assert_eq!(first_asset(&tx).as_deref(), Some(silver.as_str()));
+    }
+
+    #[test]
+    fn recent_rows_trailing_follows_the_held_decimals() {
+        let gold = aid("g");
+        let mut vm = AssetsVm::new();
+        // The wallet holds GOLD with verified metadata (two decimals) — the
+        // amount is signed and decimal; the other asset is not held — no
+        // metadata, so the amount stays empty.
+        vm.set_assets(
+            vec![bal(&gold, Some(meta("GOLD", 2, false)), 5_000_000, vec![])],
+            std::collections::HashMap::new(),
+        );
+        // Asset amounts sit on the 10^8 grid (ERRATA, P5-A4-1b): 123_000_000
+        // is 1.23 at the two decimals.
+        let gold_tx = detail(vec![leg(123_000_000, &gold)], Vec::new());
+        let other_tx = detail(vec![leg(999, &aid("x"))], Vec::new());
+        vm.set_recent(vec![gold_tx, other_tx], Some(200));
+        let rows = vm.recent_rows(1_700_000_000);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].trailing, "+1.23");
+        assert_eq!(rows[1].trailing, "");
+    }
+
+    #[test]
+    fn recent_rows_are_capped_and_cleared_on_lock() {
+        let mut vm = AssetsVm::new();
+        let tx = || detail(Vec::new(), Vec::new());
+        let mut rows = Vec::new();
+        for _ in 0..7 {
+            rows.push(tx());
+        }
+        vm.set_recent(rows, Some(100));
+        assert_eq!(vm.recent_rows(0).len(), RECENT_LIMIT);
+        vm.on_lock();
+        assert!(vm.recent.is_empty());
+        assert!(vm.recent_rows(0).is_empty());
     }
 
     /// Every state maps to its screen word (the Fable 042 rendering).

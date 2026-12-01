@@ -10,7 +10,9 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitBadge, KitScrollbar, BadgeStatus } from "../components/kit.slint";
-import { KitFocusRing, KitRowNav } from "../components/kit.slint"; // P6-V28
+import { KitFocusRing, KitHistoryRow, KitRowNav, KitRowTip, KitTextButton } from "../components/kit.slint"; // P6-V28 / P6-X144: the recent rows
+import { RowMenu } from "../components/kit.slint"; // P6-X144: the recent rows' menu
+import { ActivityRow } from "./home.slint"; // P6-X144: the recent rows (Home's shared row shape)
 import { KitButton } from "../components/kit.slint"; // P6-AS9a: the Create asset button
 
 // One held-asset row (the VM formats everything: src/vm/assets.rs) — the
@@ -35,11 +37,23 @@ export global Assets {
     in property<[AssetRow]> rows;
     in property<string> note: "";
 
+    // P6-X144: the page's "Recent activity" section — this wallet's five
+    // newest asset transactions, newest first. No rows = no section
+    // (no heading, no button): the screen shows nothing for it when the
+    // array is empty.
+    in property<[ActivityRow]> recent;
+
     // A row tap (the VM opens the asset detail for this id; the data is
     // already in the VM — no fetch).
     callback row-clicked(string);
     // P6-AS9a: the `Create asset` button (the VM pushes the form, route 25).
     callback create-requested;
+    // P6-X144: a "Recent activity" row click (and Return / Space on the
+    // focused row) opens the transaction page (Back returns to Assets).
+    callback history-row-clicked(string);
+    // P6-X144: the heading's "See all" text button: the Activity screen
+    // with only the Assets switch on.
+    callback see-all-requested;
 }
 
 // One row of the list, rendering an `AssetRow` (futures.slint's LockRow
@@ -335,6 +349,114 @@ export component AssetsScreen inherits Rectangle {
                 yours: row.yours;
                 screen-width: root.width;
             }
+
+            // ── Recent activity (P6-X144) ─────────────────────────────────
+            // This wallet's five newest asset transactions (whether they
+            // moved RTM or not — the VM owns the list, newest first), the
+            // rows exactly as Home's recent activity shows them (the shared
+            // KitHistoryRow: badge, date and status, the title, the signed
+            // amount at the right, the badge's tip). The page scrolls as one
+            // (the one Flickable); the full list is Activity's ("See all").
+            // No rows = no section (no heading, no button): the heading sits
+            // in an `if`, and the rows' column carries an explicit height
+            // (0 when empty — the futures.slint shape), so nothing of the
+            // section exists (or takes space) while the list is empty. The
+            // page's one Flickable still scrolls.
+            if Assets.recent.length > 0:
+            recent-header := HorizontalLayout {
+                spacing: Theme.s3;
+                cross-axis-alignment: end;
+
+                recent-t := Text {
+                    text: @tr("Recent activity");
+                    color: Theme.text;
+                    font-size: Theme.t-subtitle;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: @tr("Recent activity");
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s1;
+                }
+
+                // P6-X144: the kit's KitTextButton — a tab stop that
+                // Space/Return press (the home.slint pattern).
+                see-all := KitTextButton {
+                    text: @tr("See all");
+                    clicked => {
+                        Assets.see-all-requested();
+                    }
+                }
+            }
+
+            // P6-X144: the rows are ONE keyboard list (Up/Down move,
+            // Return/Space open the transaction), and a click opens it too —
+            // the same shape as Home's and the Futures page's recent rows
+            // (KitRowNav + the shared KitHistoryRow).
+            recent-nav := KitRowNav {
+                // The page column's `alignment: start` suppresses vertical
+                // stretch in 1.18.1 (P5-B1-2), so the nav takes an explicit
+                // height — the rows' own (rows × pitch).
+                height: recent-col.height;
+                count: Assets.recent.length;
+                activate(i) => {
+                    Assets.history-row-clicked(Assets.recent[i].txid);
+                }
+                moved(i) => {
+                    root.reveal-recent-row(i);
+                }
+
+            recent-col := VerticalLayout {
+                width: parent.width;
+                cross-axis-alignment: stretch;
+                spacing: Theme.s3;
+                height: Assets.recent.length > 0
+                    ? Assets.recent.length * Theme.s8 + (Assets.recent.length - 1) * Theme.s3
+                    : 0px;
+
+                for row[idx] in Assets.recent: KitHistoryRow {
+                    // The shared row (Home's recent rows bind the same
+                    // ActivityRow fields). A tap / Return / Space opens the
+                    // transaction; the right click opens the row menu (as on
+                    // Home).
+                    tappable: true;
+                    focused-row: recent-nav.ring-shown && recent-nav.current == idx;
+                    clicked => {
+                        recent-nav.pick(idx);
+                        Assets.history-row-clicked(row.txid);
+                    }
+                    // P6-X144: the right click opens the row menu at the
+                    // pointer (the home.slint pattern).
+                    menu-requested(x, y) => {
+                        recent-nav.pick(idx);
+                        RowMenu.open(row.txid, x, y, false);
+                    }
+                    badge-status: row.badge-status;
+                    badge-label: row.badge-label;
+                    instant-locked: row.instant-locked;
+                    title: row.title;
+                    subtitle: row.subtitle;
+                    badge-kind: row.badge-kind;
+                    badge-word: row.badge-word;
+                    badge-unlocked: row.badge-unlocked;
+                    badge-tip: row.badge-tip;
+                    badge-entered(x, y, w, h) => {
+                        row-tip.enter(idx, row.txid, x - root.absolute-position.x,
+                            y - root.absolute-position.y, w, h);
+                    }
+                    badge-left => {
+                        row-tip.leave(idx, row.txid);
+                    }
+                    trailing: row.trailing;
+                    // The row's width is the page column's inner width
+                    // (outside the rows' layout pass — reading root.width in
+                    // the row itself would loop, the home.slint note).
+                    narrow: root.width - 2 * Theme.s4 < 560px;
+                }
+            }
+            }
         }
     }
     }
@@ -347,5 +469,42 @@ export component AssetsScreen inherits Rectangle {
         viewport-height: flick.height;
         content-height: flick.content-height;
         viewport-y <=> flick.content-y;
+    }
+
+    // P6-X144: bring recent row i into view — the page scrolls as ONE
+    // Flickable (there is no rows Flickable), so the row's place is the
+    // recent column's own top plus the row pitch (the row height plus the
+    // column spacing) (the futures.slint pattern).
+    function reveal-recent-row(i: int) {
+        let top = recent-col.absolute-position.y + i * (Theme.s8 + Theme.s3);
+        let bottom = top + Theme.s8;
+        let view-top = flick.absolute-position.y;
+        let view-bottom = view-top + flick.height;
+        if (top < view-top) {
+            flick.content-y = Math.min(0px, flick.content-y + (view-top - top));
+        } else if (bottom > view-bottom) {
+            flick.content-y = Math.max(flick.height - flick.content-height,
+                flick.content-y - (bottom - view-bottom));
+        }
+    }
+    // A Tab into the rows: once the focus has settled (the runtime scrolls
+    // the focused list into view after its focus-gained), the current row
+    // is revealed too (the home.slint pattern).
+    property<bool> recent-ring-seen: recent-nav.ring-shown;
+    changed recent-ring-seen => {
+        if (self.recent-ring-seen) {
+            root.reveal-recent-row(recent-nav.current);
+        }
+    }
+
+    // P6-X144: a row badge's sentence while the pointer is on the badge
+    // (the shared KitRowTip — Home, Activity and the Futures page use the
+    // same); drawn last.
+    row-tip := KitRowTip {
+        text: self.at-row >= 0 ? Assets.recent[self.at-row].badge-tip : "";
+        row-txid: self.at-row >= 0 ? Assets.recent[self.at-row].txid : "";
+        rows-top: recent-col.absolute-position.y;
+        area-width: root.width;
+        area-height: root.height;
     }
 }

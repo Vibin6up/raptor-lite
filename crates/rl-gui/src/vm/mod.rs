@@ -601,6 +601,13 @@ pub enum VmResult {
         /// P6-AS10: the assets this wallet owns (`Core::owned_assets`);
         /// `None` = the query failed (a locked wallet), the last list stays.
         owned: Option<Vec<asset_mint::OwnedRow>>,
+        /// P6-X144: the page's "Recent activity" — this wallet's newest
+        /// asset transactions (`Core::recent_assets`, newest first, capped
+        /// at five).
+        recent: Vec<TxDetail>,
+        /// P6-X144: the tip height at the read (the rows' badge
+        /// confirmation-count reference).
+        tip: u32,
     },
     /// An assets `Core` call died on the command thread (one toast).
     AssetsError,
@@ -860,12 +867,15 @@ impl fmt::Debug for VmResult {
                 balances,
                 sources,
                 owned,
+                recent,
+                tip,
             } => write!(
                 f,
-                "Assets {{ balances: {}, sources: {}, owned: {:?} }}",
+                "Assets {{ balances: {}, sources: {}, owned: {:?}, recent: {}, tip: {tip} }}",
                 balances.len(),
                 sources.len(),
-                owned.as_ref().map(Vec::len)
+                owned.as_ref().map(Vec::len),
+                recent.len(),
             ),
             Self::MintDraft { asset_id, res } => match res.as_ref() {
                 Ok(_draft) => write!(f, "MintDraft({asset_id}, Ok(AssetMintDraft{{redacted}}))"),
@@ -2391,6 +2401,10 @@ impl AppVm {
         // would keep its last frame until the next visit otherwise).
         self.futures.on_lock();
         self.sync_futures();
+        // P6-X144: the lock empties the Assets page's "Recent activity" too
+        // (the same rule: when locked, nothing is shown on screen).
+        self.assets.on_lock();
+        self.sync_assets();
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -3858,12 +3872,15 @@ impl AppVm {
                     balances,
                     sources,
                     owned,
+                    recent,
+                    tip,
                 } => {
                     self.sections.assets.dirty = true;
                     if let Some(owned) = owned {
                         self.assets.set_owned(owned);
                     }
                     self.apply_assets(balances, sources);
+                    self.apply_recent_assets(recent, tip);
                     self.assets_fetch_landed();
                 }
                 VmResult::MintDraft { asset_id, res } => {
@@ -4414,6 +4431,13 @@ impl AppVm {
             self.sync_home();
             if self.route() == Screen::Activity {
                 self.sync_activity();
+            }
+            // P6-X144: the Assets page's "Recent activity" rows carry
+            // relative times too — re-form them on the tick (the page's
+            // held assets themselves are event-driven; this is the time
+            // formatting only).
+            if self.route() == Screen::Assets {
+                self.sync_assets();
             }
             // P6-X76b: a shown future's time left on the detail moves too
             // (its clock ticks; nothing else on the screen does).
@@ -7478,6 +7502,17 @@ impl AppVm {
         }
     }
 
+    /// P6-X144: the page's "Recent activity" landed (the
+    /// `VmResult::Assets` path; the node-less UI tests seed this directly):
+    /// this wallet's newest asset transactions (newest first) plus the tip
+    /// height at the read — the rows' confirmation-count reference.
+    pub fn apply_recent_assets(&mut self, recent: Vec<TxDetail>, tip: u32) {
+        self.assets.set_recent(recent, Some(tip));
+        if self.route() == Screen::Assets {
+            self.sync_assets();
+        }
+    }
+
     /// P6-AS10: the assets this wallet owns (the node-less UI tests' seed;
     /// the app's come with [`VmResult::Assets`]).
     pub fn apply_owned_assets(&mut self, owned: Vec<asset_mint::OwnedRow>) {
@@ -8032,14 +8067,32 @@ impl AppVm {
                         sources.insert(id.clone(), s);
                     }
                 }
-                (balances, sources, owned)
+                // P6-X144: the page's "Recent activity" — this wallet's
+                // five newest asset transactions (newest first), read on
+                // the same call as the held assets (no second round trip).
+                let recent = rt
+                    .block_on(core.recent_assets(assets::RECENT_LIMIT as u32))
+                    .unwrap_or_else(|e| {
+                        // The held list still renders; only this page's
+                        // section stays empty (the Home history degrades
+                        // the same way).
+                        tracing::warn!(%e, "recent assets read failed — section stays empty");
+                        Vec::new()
+                    });
+                // The tip height at the read (`snapshot` is the cheap cached
+                // read — sync, no runtime hop): the rows' badge
+                // confirmation-count reference.
+                let tip = core.snapshot().tip_height;
+                (balances, sources, owned, recent, tip)
             },
             move |res| match res {
-                Ok((balances, sources, owned)) => {
+                Ok((balances, sources, owned, recent, tip)) => {
                     let _ = tx.send(VmResult::Assets {
                         balances,
                         sources,
                         owned,
+                        recent,
+                        tip,
                     });
                 }
                 Err(_) => {
@@ -8119,8 +8172,10 @@ impl AppVm {
 
     /// Write the `Assets` global from the assets VM (P5-A4-1): the rows
     /// model and the first-sight note (only while its screen is shown).
+    /// P6-X144: plus the page's "Recent activity" rows (the badge and the
+    /// relative times need the now, like the other pages' rows).
     fn sync_assets(&mut self) {
-        assets::sync_to_global(&self.app, &mut self.assets);
+        assets::sync_to_global(&self.app, &mut self.assets, home::unix_now());
     }
 
     /// Write the `OnboardingRestore` global (P5-A2-2; split out of
@@ -9603,6 +9658,20 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AssetsGlobal>().on_create_requested(move || {
         with_vm(&v, |vm| vm.create_asset_requested());
+    });
+    // P6-X144: the page's "Recent activity" — a row click (and Return /
+    // Space on the focused row) opens the transaction page; Back returns
+    // to Assets (the screen's KeyBindings).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>()
+        .on_history_row_clicked(move |txid| {
+            with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
+        });
+    // P6-X144: the heading's "See all" opens the Activity screen with only
+    // the Assets switch on (Escape pops back).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>().on_see_all_requested(move || {
+        with_vm(&v, |vm| vm.show_activity_of(TxKind::Asset));
     });
 }
 

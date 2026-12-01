@@ -636,6 +636,9 @@ Settings.
 Raptoreum supports user-created assets (fungible tokens and unique items). The **Assets**
 screen lists your holdings per asset: name, amount, and any unique ranges.
 
+**Recent activity** below the list shows the five newest of your asset transactions (whether
+they moved RTM or not); **See all** opens Activity with only assets.
+
 ![Assets](../reports/p5-shots/assets-light-1024x700.png)
 
 Open an asset to see its detail (its decimals, and the unique IDs you hold), including an

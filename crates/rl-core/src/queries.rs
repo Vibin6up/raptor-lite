@@ -633,6 +633,37 @@ pub(crate) fn history_every_view(
     history_rows(rt, &q, true)
 }
 
+/// P6-X144: the wallet's `limit` newest transactions of kind `TxKind::Asset`
+/// (newest first, whether they moved RTM or not — `every_view`) with each
+/// one's full detail: the Assets page's "Recent activity" section
+/// ([`crate::api::Core::recent_assets`]). No wallet (or no asset transactions)
+/// = an empty list.
+pub(crate) fn recent_assets(rt: &CoreRuntime, limit: u32) -> Result<Vec<TxDetail>, CoreError> {
+    let q = HistoryQuery {
+        kinds: TxKinds {
+            rtm: false,
+            futures: false,
+            assets: true,
+        },
+        limit: Some(limit),
+        ..HistoryQuery::default()
+    };
+    let rows = history_rows(rt, &q, true)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        // The row was read from this ledger moments ago: a missing detail is
+        // torn data, so it is a typed error, not a panic (rule 5).
+        let Some(detail) = tx_detail(rt, row.txid)? else {
+            return Err(CoreError::Other(format!(
+                "recent asset row is missing from the ledger ({})",
+                row.txid.to_display_hex()
+            )));
+        };
+        out.push(detail);
+    }
+    Ok(out)
+}
+
 /// [`history`]'s rows; `every_view` keeps a row whatever its asset legs
 /// (the asset filter and the base view's RTM-neutral cut are skipped).
 fn history_rows(
@@ -2872,6 +2903,142 @@ mod tests {
             .expect("next page");
         }
         assert_eq!(walked, ids, "paging walks every row once, in order");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X144: the Assets page's "Recent activity" read — the newest asset
+    /// transactions (newest first, whether they moved RTM or not) with full
+    /// detail; a normal payment and a future stay out; `limit` caps.
+    #[test]
+    fn recent_assets_returns_the_newest_asset_txs_newest_first() {
+        let _g = crate::core::test_guard();
+        let dir = fresh_dir("hist-assetrec");
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db_path = dir.join("wallets").join("w.sqlite");
+        let mut ledger = Ledger::create(&db_path, Params::REGTEST).expect("ledger");
+        let params = ledger.params();
+        let mine = [0x21u8; 20]; // ours — tracked (chain 0)
+        {
+            let conn = ledger.db().conn();
+            conn.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 0, ?1)",
+                rusqlite::params![addr_str(mine, &params)],
+            )
+            .expect("address row");
+        }
+        // One distinct header time per height, so the order is by time
+        // (newest first = the highest height).
+        ledger
+            .note_header_times(&[
+                (400u64, 1_600_000i64),
+                (401, 1_600_010),
+                (402, 1_600_020),
+                (403, 1_600_030),
+            ])
+            .expect("note header times");
+        let mut mine_at = |tx: &RawTx, height: u64| {
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: tx.clone(),
+                    height,
+                    block_hash: Hash256::of(b"hist-assetrec"),
+                })
+                .expect("apply Mined")
+        };
+        // A normal payment to us (RTM only — must NOT come back).
+        let normal = plain_tx(
+            vec![zero_input(0)],
+            vec![TxOut {
+                value: 10_000,
+                script: p2pkh(mine),
+            }],
+        );
+        let normal_txid = normal.txid();
+        mine_at(&normal, 400);
+        // A received asset that moved no RTM (an asset leg only).
+        let asset_recv = plain_tx(
+            vec![zero_input(1)],
+            vec![TxOut {
+                value: 0,
+                script: asset_out(mine, 100),
+            }],
+        );
+        let asset_recv_txid = asset_recv.txid();
+        mine_at(&asset_recv, 401);
+        // A received future (a type 7 — must NOT come back).
+        let recv_future = future_tx_hist(
+            vec![TxOut {
+                value: 5_000,
+                script: p2pkh(mine),
+            }],
+            10_000,
+            -1,
+        );
+        let recv_future_txid = recv_future.txid();
+        mine_at(&recv_future, 402);
+        // An asset payment with a little RTM beside it (the newest).
+        let asset_pay = plain_tx(
+            vec![zero_input(7)],
+            vec![
+                TxOut {
+                    value: 0,
+                    script: asset_out(mine, 50),
+                },
+                TxOut {
+                    value: 300,
+                    script: p2pkh(mine),
+                },
+            ],
+        );
+        let asset_pay_txid = asset_pay.txid();
+        mine_at(&asset_pay, 403);
+        drop(ledger);
+
+        let db = WalletDb::create(&db_path).expect("wallet db");
+        let cfg = CoreConfig {
+            data_dir: dir.join("data"),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        let rt = CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.join("chain"),
+            dir.join("wallets"),
+            Some(db),
+            Some("w".into()),
+            Arc::new(EventBus::new(16)),
+        )
+        .expect("runtime");
+
+        let got = recent_assets(&rt, 5).expect("recent assets");
+        assert_eq!(
+            got.iter().map(|d| d.summary.txid).collect::<Vec<_>>(),
+            vec![asset_pay_txid, asset_recv_txid],
+            "the two asset transactions, newest first"
+        );
+        assert!(
+            !got.iter().any(|d| d.summary.txid == normal_txid),
+            "the normal payment is out"
+        );
+        assert!(
+            !got.iter().any(|d| d.summary.txid == recv_future_txid),
+            "the future is out"
+        );
+        // Each row carries its full detail.
+        assert!(
+            got[0].outputs.iter().any(|o| o.asset.is_some()),
+            "the newest row's detail shows its asset leg"
+        );
+        // `limit: 1` gives the newest one.
+        let one = recent_assets(&rt, 1).expect("recent assets (limit 1)");
+        assert_eq!(one.len(), 1, "limit 1 = one row");
+        assert_eq!(one[0].summary.txid, asset_pay_txid, "the newest");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
