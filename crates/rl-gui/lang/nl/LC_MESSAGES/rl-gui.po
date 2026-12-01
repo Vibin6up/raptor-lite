@@ -2822,6 +2822,9 @@ msgstr "De wallet is vergrendeld — ontgrendel de wallet eerst"
 msgid "The wallet is still locked"
 msgstr "De wallet is nog steeds vergrendeld"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. Al uw activiteit verschijnt zodra deze is gesynchroniseerd."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "De wallet is nog bezig met synchroniseren. Zodra de synchronisatie klaar is, kan de consolidatie beginnen"
 
@@ -2830,6 +2833,9 @@ msgstr "De wallet is nog bezig met synchroniseren. Zodra de synchronisatie klaar
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "De wallet is nog bezig met synchroniseren. Wacht tot de synchronisatie klaar is en mint daarna."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. U kunt een asset maken zodra deze is gesynchroniseerd."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "De wallet is nog bezig met synchroniseren. U kunt minten zodra deze is gesynchroniseerd."

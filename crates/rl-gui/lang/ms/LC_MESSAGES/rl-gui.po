@@ -2858,6 +2858,9 @@ msgstr "Dompet dikunci — buka kuncinya dahulu"
 msgid "The wallet is still locked"
 msgstr "Dompet masih dikunci"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Dompet masih disegerakkan. Semua aktiviti anda muncul selepas penyegerakan selesai."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Dompet masih disegerakkan. Penyatuan boleh bermula selepas penyegerakan selesai"
 
@@ -2866,6 +2869,9 @@ msgstr "Dompet masih disegerakkan. Penyatuan boleh bermula selepas penyegerakan 
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Dompet masih disegerakkan. Tunggu sehingga penyegerakan selesai, kemudian tempa aset."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Dompet masih disegerakkan. Anda boleh mencipta aset selepas penyegerakan selesai."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Dompet masih disegerakkan. Anda boleh menempa aset selepas penyegerakan selesai."

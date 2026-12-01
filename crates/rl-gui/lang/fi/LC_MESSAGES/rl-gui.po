@@ -2900,6 +2900,9 @@ msgstr "Lompakko on lukittu — avaa ensin sen lukitus"
 msgid "The wallet is still locked"
 msgstr "Lompakko on edelleen lukittu"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Kaikki toimintasi näkyy, kun synkronointi on valmis."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Lompakon synkronointi on vielä kesken. Syötteiden yhdistämisen voi aloittaa, kun synkronointi on valmis"
 
@@ -2908,6 +2911,9 @@ msgstr "Lompakon synkronointi on vielä kesken. Syötteiden yhdistämisen voi al
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Lompakon synkronointi on vielä kesken. Odota, että synkronointi valmistuu, ja laske sitten liikkeeseen."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Voit luoda omaisuuserän, kun synkronointi on valmis."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Lompakon synkronointi on vielä kesken. Voit laskea liikkeeseen, kun synkronointi on valmis."

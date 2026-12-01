@@ -341,6 +341,9 @@ pub struct Row {
 pub struct ActivityVm {
     /// Every loaded row, sorted (timestamp desc, txid).
     rows: Vec<LoadedRow>,
+    /// P6-X153: the wallet's first scan runs: the list is not whole yet, and
+    /// the screen says so ([`Self::set_first_scan`]).
+    first_scan: bool,
     /// The active chip filter.
     filter: Filter,
     /// The kinds the switches keep (P6-X142; all on at first).
@@ -459,6 +462,11 @@ impl ActivityVm {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// P6-X153: whether the wallet's first scan runs.
+    pub fn set_first_scan(&mut self, on: bool) {
+        self.first_scan = on;
     }
 
     /// The active chip filter.
@@ -1501,6 +1509,10 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     g.set_label_active(!vm.label_shown().is_empty());
     g.set_loading_more(vm.outstanding() > 0);
     g.set_load_failed(vm.load_failed());
+    g.set_syncing_note(super::messages::while_first_scan(
+        vm.first_scan,
+        super::messages::FIRST_SCAN_ACTIVITY,
+    ));
     // The status legend sits behind the info button (item 2): three
     // constant lines, set on the screen's `[string]` property (a
     // `ModelRc<SharedString>` in slint 1.18).

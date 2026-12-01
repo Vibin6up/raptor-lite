@@ -244,6 +244,25 @@ pub const COLLATERAL_LOCKED: &str = "Not enough funds: this send needs the locke
 /// GUI can never drift from the words Core prints).
 pub const FIRST_SCAN_PENDING: &str = "The wallet is still syncing. You can send once it is synced.";
 
+/// P6-X153: the same on Create asset's greyed Review.
+pub const FIRST_SCAN_CREATE: &str =
+    "The wallet is still syncing. You can create an asset once it is synced.";
+
+/// P6-X153: Activity while the wallet's first scan runs (the list is not
+/// whole yet).
+pub const FIRST_SCAN_ACTIVITY: &str =
+    "The wallet is still syncing. All your activity appears once it is synced.";
+
+/// `text` in the user's language while `on`, else "".
+#[must_use]
+pub fn while_first_scan(on: bool, text: &'static str) -> slint::SharedString {
+    if on {
+        crate::i18n::tr(text).as_ref().into()
+    } else {
+        slint::SharedString::default()
+    }
+}
+
 /// Core's refusal of a lock change for a coin that is no longer a
 /// collateral (`Core::set_collateral_locked`), shown as it is.
 pub const COLLATERAL_GONE: &str = "That coin is no longer a smartnode collateral in this wallet.";

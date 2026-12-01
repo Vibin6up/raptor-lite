@@ -2284,6 +2284,59 @@ fn a_failed_first_page_says_the_load_failed_until_the_next_visit() {
     assert!(!shows(&app, LOAD_FAILED));
 }
 
+/// P6-X153 (the owner, 12-01): while the wallet's first scan runs the screen
+/// says that the list is not whole yet, where "Loading activity" and the
+/// empty line stand, with and without rows; a failed page still says so.
+#[test]
+fn activity_says_that_the_first_scan_still_runs() {
+    let note = "The wallet is still syncing. All your activity appears once it is synced.";
+    let (app, vm) = app_on_activity();
+    let scan = |on: bool| {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_first_scan_seam(Some(on));
+        v.on_auto_lock_tick();
+        drop(v);
+        settle();
+    };
+    vm.lock().expect("vm lock").note_activity_page_in_flight();
+    settle();
+    assert!(shows(&app, "Loading activity…"));
+    assert!(!shows(&app, note));
+
+    scan(true);
+    assert!(shows(&app, note), "a page in flight");
+    assert!(!shows(&app, "Loading activity…"));
+
+    fail_page(&vm, None, None);
+    assert!(shows(&app, LOAD_FAILED), "a failure says so");
+    assert!(!shows(&app, note));
+
+    vm.lock().expect("vm lock").navigate(Screen::Home);
+    settle();
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    settle();
+    let wallet = wallet_rows(3);
+    let first = core_page(&wallet, |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &first);
+    settle();
+    assert_eq!(activity(&app).get_rows().row_count(), 3);
+    assert!(shows(&app, note), "rows found so far, and the note");
+    let empty = core_page(&[], |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &empty);
+    settle();
+
+    // The next wallet's scan state reaches a hidden Activity too.
+    vm.lock().expect("vm lock").navigate(Screen::Home);
+    scan(false);
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    settle();
+    assert!(!shows(&app, note), "the scan is through");
+}
+
 /// P6-X48 review (missing case 1): on the Assets chip both assets' first
 /// pages are in flight and Coin B's fails. The in-flight count goes 2 -> 1,
 /// so "Loading activity…" stays on for Coin A, the screen does not say the

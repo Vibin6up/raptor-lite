@@ -2858,6 +2858,9 @@ msgstr "Tegnebogen er låst — lås den op først"
 msgid "The wallet is still locked"
 msgstr "Tegnebogen er stadig låst"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Tegnebogen synkroniserer stadig. Al din aktivitet vises, når den er synkroniseret."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Tegnebogen synkroniserer stadig. Du kan samle input, når tegnebogen er synkroniseret"
 
@@ -2866,6 +2869,9 @@ msgstr "Tegnebogen synkroniserer stadig. Du kan samle input, når tegnebogen er 
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Tegnebogen synkroniserer stadig. Vent til synkroniseringen er færdig, og udsted derefter."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Tegnebogen synkroniserer stadig. Du kan oprette et aktiv, når den er synkroniseret."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Tegnebogen synkroniserer stadig. Du kan udstede, når den er synkroniseret."

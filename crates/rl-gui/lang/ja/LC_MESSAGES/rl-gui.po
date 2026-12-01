@@ -2897,6 +2897,9 @@ msgstr "ウォレットがロックされています — まず解除してく�
 msgid "The wallet is still locked"
 msgstr "ウォレットはまだロックされています"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "ウォレットは同期中です。同期が完了するとすべてのアクティビティが表示されます。"
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "ウォレットは同期中です。同期が完了すると統合を開始できます"
 
@@ -2905,6 +2908,9 @@ msgstr "ウォレットはまだ同期中です。同期が完了すると統合
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "ウォレットは同期中です。同期完了後、発行してください。"
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "ウォレットは同期中です。同期が完了するとアセットを作成できます。"
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "ウォレットはまだ同期中です。同期が完了すると発行できます。"

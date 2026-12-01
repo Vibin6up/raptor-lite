@@ -2897,6 +2897,9 @@ msgstr "Кошелёк заблокирован — сначала разбло�
 msgid "The wallet is still locked"
 msgstr "Кошелёк всё ещё заблокирован"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Кошелёк всё ещё синхронизируется. Вся история появится после завершения синхронизации."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Кошелёк всё ещё синхронизируется. Объединение можно начать после синхронизации"
 
@@ -2905,6 +2908,9 @@ msgstr "Кошелёк всё ещё синхронизируется. Объе�
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Кошелёк всё ещё синхронизируется. Дождитесь завершения синхронизации, затем выпустите актив."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Кошелёк всё ещё синхронизируется. Создание актива станет доступно после завершения синхронизации."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Кошелёк всё ещё синхронизируется. Выпустить актив можно после синхронизации."

@@ -41,6 +41,11 @@ zeroize = { workspace = true }
 # list. Allowlisted; replaces chrono + chrono-tz + iana-time-zone.
 jiff = { workspace = true }
 
+# P6-X154: the font list for Chinese characters on Windows (src/i18n.rs): Slint's own
+# collection, no new crate.
+[target.'cfg(windows)'.dependencies]
+slint = { workspace = true, features = ["unstable-fontique-011"] }
+
 [build-dependencies]
 slint-build = { workspace = true }
 

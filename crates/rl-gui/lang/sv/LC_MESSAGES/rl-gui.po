@@ -2876,6 +2876,9 @@ msgstr "Plånboken är låst — lås upp den först"
 msgid "The wallet is still locked"
 msgstr "Plånboken är fortfarande låst"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Plånboken synkroniseras fortfarande. All din aktivitet visas när synkroniseringen är klar."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Plånboken synkroniseras fortfarande. Konsolideringen kan starta när synkroniseringen är klar"
 
@@ -2884,6 +2887,9 @@ msgstr "Plånboken synkroniseras fortfarande. Konsolideringen kan starta när sy
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Plånboken synkroniseras fortfarande. Vänta tills synkroniseringen är klar innan du myntar."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Plånboken synkroniseras fortfarande. Du kan skapa en tillgång när synkroniseringen är klar."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Plånboken synkroniseras fortfarande. Du kan mynta när synkroniseringen är klar."

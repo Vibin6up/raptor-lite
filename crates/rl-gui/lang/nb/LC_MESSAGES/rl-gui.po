@@ -2879,6 +2879,9 @@ msgstr "Lommeboken er låst — lås den opp først"
 msgid "The wallet is still locked"
 msgstr "Lommeboken er fortsatt låst"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Lommeboken synkroniserer fortsatt. All aktiviteten din vises når den er synkronisert."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Lommeboken synkroniseres fortsatt. Sammenslåing kan starte når den er synkronisert"
 
@@ -2887,6 +2890,9 @@ msgstr "Lommeboken synkroniseres fortsatt. Sammenslåingen kan starte når synkr
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Lommeboken synkroniseres fortsatt. Vent til synkroniseringen er ferdig, og utsted deretter."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Lommeboken synkroniserer fortsatt. Du kan opprette et aktivum når den er synkronisert."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Lommeboken synkroniseres fortsatt. Du kan utstede når synkroniseringen er ferdig."

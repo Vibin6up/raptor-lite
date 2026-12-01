@@ -177,6 +177,8 @@ pub struct SendVm {
     spendable: Option<u64>,
     /// A `draft_send` is in flight (the Next button's double-send guard).
     in_flight: bool,
+    /// P6-X153: the wallet's first scan runs ([`Self::set_first_scan`]).
+    first_scan: bool,
     /// P6-X31-R (C2): a send whose sheet was left while its Confirm ran is
     /// still out (the app VM's `left_while_sending`, mirrored here for the
     /// draft paths in this file). Only that send's own result frees the
@@ -313,6 +315,7 @@ impl SendVm {
             label: String::new(),
             spendable: None,
             in_flight: false,
+            first_scan: false,
             left_send_out: false,
             send_epoch: 0,
             uri_filled: false,
@@ -1360,6 +1363,12 @@ impl SendVm {
         &self.label
     }
 
+    /// P6-X153: the wallet's first scan runs, so Core refuses every send
+    /// (`CoreError::FirstScanPending`): Next is off and says why.
+    pub fn set_first_scan(&mut self, on: bool) {
+        self.first_scan = on;
+    }
+
     /// Next is enabled only with a valid address AND a valid amount (max
     /// counts as a valid amount) — and, while the custom preset is
     /// selected, a valid custom rate (P5-FX-009: an invalid rate — 0, not a
@@ -1367,7 +1376,7 @@ impl SendVm {
     /// line) — while nothing is in flight.
     #[must_use]
     pub fn can_next(&self) -> bool {
-        if self.in_flight {
+        if self.in_flight || self.first_scan {
             return false;
         }
         if self.address.is_empty() || !self.address_error.is_empty() {
@@ -1671,6 +1680,10 @@ pub fn sync(app: &App, vm: &mut SendVm) {
         g.set_amount_value(vm.shown_amount().into());
     }
     g.set_next_enabled(vm.can_next());
+    g.set_off_reason(messages::while_first_scan(
+        vm.first_scan,
+        messages::FIRST_SCAN_PENDING,
+    ));
 }
 
 /// Hook the `SendForm` global's callbacks to the VM: every user edit reaches

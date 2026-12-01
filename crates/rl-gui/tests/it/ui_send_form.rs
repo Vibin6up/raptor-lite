@@ -23,7 +23,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::support::input::{click, click_disabled, paste_into, type_into};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount,
     SendRequest,
@@ -642,6 +644,82 @@ fn next_fires_only_when_enabled() {
         vm.lock().unwrap().draft_in_flight(),
         "the second click adds no second draft"
     );
+}
+
+/// P6-X153 (the owner, 12-01: "so they don't get confused"): while the
+/// wallet's first scan runs Next is greyed and its hover says why, at the
+/// minimum window too; a click or Return drafts nothing. With the scan
+/// through, the same form sends.
+#[test]
+fn next_says_why_it_is_off_while_the_first_scan_runs() {
+    let say = "The wallet is still syncing. You can send once it is synced.";
+    let (app, vm) = setup(Chain::Regtest);
+    let with_role = |role: AccessibleRole| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), say)
+            .find(|e| e.accessible_role() == Some(role))
+    };
+    let point = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        app.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        for _ in 0..4 {
+            mock_elapsed_time(Duration::from_millis(200));
+        }
+    };
+    fill_valid(&app);
+    assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
+    assert!(with_role(AccessibleRole::ContentInfo).is_none());
+
+    vm.lock().unwrap().set_first_scan(true);
+    push(&app, &vm);
+    flush();
+    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(true));
+    assert!(
+        with_role(AccessibleRole::ContentInfo).is_some(),
+        "the Tab stop carries the sentence"
+    );
+    for (w, h) in [(1024.0f32, 900.0f32), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for _ in 0..10 {
+            flush();
+        }
+        let next = if h < 400.0 {
+            scroll_form_to(&app, "Next", h)
+        } else {
+            find(&app, "Next")
+        };
+        point(2.0, 2.0);
+        assert!(
+            with_role(AccessibleRole::Text).is_none(),
+            "no hover: no box"
+        );
+        let (at, size) = (next.absolute_position(), next.size());
+        point(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let tip = with_role(AccessibleRole::Text).expect("the hover says why");
+        let (tp, ts) = (tip.absolute_position(), tip.size());
+        assert!(
+            tp.x >= 0.0 && tp.x + ts.width <= w + 0.5 && tp.y >= 0.0 && tp.y + ts.height <= h + 0.5,
+            "{w}x{h}: the box stays in the window: {tp:?} {ts:?}"
+        );
+        click_disabled(app.as_ref(), &next);
+        assert!(!vm.lock().unwrap().draft_in_flight(), "no draft");
+    }
+    assert!(
+        vm.lock().unwrap().build_request().is_none(),
+        "nor by Return"
+    );
+
+    vm.lock().unwrap().set_first_scan(false);
+    push(&app, &vm);
+    flush();
+    assert!(with_role(AccessibleRole::ContentInfo).is_none());
+    assert!(with_role(AccessibleRole::Text).is_none(), "the box is gone");
+    assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
+    assert!(vm.lock().unwrap().build_request().is_some());
 }
 
 /// Fake `Core` door for the production-wiring test: records the draft

@@ -2900,6 +2900,9 @@ msgstr "A tárca zárolva van – előbb oldja fel"
 msgid "The wallet is still locked"
 msgstr "A tárca még zárolva van"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "A tárca még szinkronizál. A szinkronizálás befejezése után minden tevékenysége megjelenik."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "A tárca még szinkronizál. Az egyesítés csak a szinkronizálás befejezése után kezdődhet el"
 
@@ -2908,6 +2911,9 @@ msgstr "A tárca még szinkronizál. Az egyesítés a szinkronizálás befejezé
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "A tárca még szinkronizál. A kibocsátáshoz várja meg a szinkronizálás végét."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "A tárca még szinkronizál. A szinkronizálás befejezése után hozhat létre eszközt."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "A tárca még szinkronizál. A szinkronizálás befejezése után bocsáthat ki új egységeket."

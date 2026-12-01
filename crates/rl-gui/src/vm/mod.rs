@@ -1135,6 +1135,10 @@ pub struct AppVm {
     /// P6-AS9b (tests, shots): the scan state [`Self::mint_synced`] reads
     /// (`None` = Core's).
     scan_state_seam: Option<Option<rl_core::spv::ScanState>>,
+    /// P6-X153: the wallet's first scan runs (Core refuses sends and
+    /// creates), as the screens were last told; and a test's own answer.
+    first_scan: bool,
+    first_scan_seam: Option<bool>,
     /// P6-X31-d1 (C2): the asset form's own draft was still out when a
     /// sheet was left while sending. That draft's result frees the asset
     /// form, not the left send's ([`Self::confirm_landed`]): freed early, a
@@ -1607,6 +1611,8 @@ impl AppVm {
             sent_while_locked: None,
             left_while_sending: false,
             scan_state_seam: None,
+            first_scan: false,
+            first_scan_seam: None,
             asset_draft_out: false,
             refusal_while_locked: None,
             stale_words_results: 0,
@@ -4566,6 +4572,7 @@ impl AppVm {
         self.last_tick = now;
         self.last_tick_wall = now_wall;
         let _ = self.pump_results();
+        self.sync_first_scan();
         // Home's relative times re-format when the minute changes (P5-FX-012
         // item 4): the 200 ms tick would otherwise rewrite the subtitles
         // five times a second — `tick_times` fires once per minute. Before
@@ -7869,6 +7876,9 @@ impl AppVm {
     /// creating the form so the enter hook ([`Self::enter_send`]) can apply
     /// a picked contact to it (the draft otherwise stays — P5-B2-F3).
     pub fn set_send_vm(&mut self, vm: Arc<Mutex<send::SendVm>>) {
+        vm.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_first_scan(self.first_scan);
         self.send_vm = Some(vm);
     }
 
@@ -8945,6 +8955,44 @@ impl AppVm {
             None => rl_core::spv::spv_scan_state(),
         };
         steady && scan == Some(rl_core::spv::ScanState::Settled)
+    }
+
+    /// P6-X153: while the wallet's first scan runs, Core refuses every send
+    /// and asset create (`CoreError::FirstScanPending`): Next, Review and the
+    /// asset page's Send are greyed and say why, and Activity says that its
+    /// list is not whole yet. Read on the 200 ms tick, from the flag Core's
+    /// own refusal reads; the screens are written when it changes.
+    fn sync_first_scan(&mut self) {
+        let on = self
+            .first_scan_seam
+            .unwrap_or_else(rl_core::spv::spv_first_scan_pending);
+        if on == self.first_scan {
+            return;
+        }
+        self.first_scan = on;
+        self.assets.set_first_scan(on);
+        self.asset_create.set_first_scan(on);
+        self.activity.set_first_scan(on);
+        if let Some(send_vm) = &self.send_vm {
+            send_vm
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_first_scan(on);
+        }
+        self.sync_send_form();
+        self.sections.activity.dirty = true;
+        match self.route() {
+            Screen::Activity => self.sync_activity(),
+            Screen::AssetCreate => self.sync_asset_create(),
+            Screen::AssetDetail => self.sync_asset_detail(),
+            _ => {}
+        }
+    }
+
+    /// Tests and shots without a node: whether the first scan runs, instead
+    /// of the process-wide answer (read on the next tick).
+    pub fn set_first_scan_seam(&mut self, on: Option<bool>) {
+        self.first_scan_seam = on;
     }
 
     /// Tests and shots without a node: the scan state Mint reads instead of

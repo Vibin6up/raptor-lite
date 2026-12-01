@@ -2900,6 +2900,9 @@ msgstr "지갑이 잠겨 있습니다 — 먼저 잠금을 해제하세요"
 msgid "The wallet is still locked"
 msgstr "지갑이 여전히 잠겨 있습니다"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "지갑이 동기화 중입니다. 동기화가 완료되면 모든 활동이 표시됩니다."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "지갑이 아직 동기화 중입니다. 동기화 완료 후 통합을 시작할 수 있습니다"
 
@@ -2908,6 +2911,9 @@ msgstr "지갑이 여전히 동기화 중입니다. 동기화가 완료되면 �
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "지갑이 아직 동기화 중입니다. 동기화가 끝나면 발행하세요."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "지갑이 동기화 중입니다. 동기화가 완료되면 자산을 생성할 수 있습니다."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "지갑이 여전히 동기화 중입니다. 동기화가 완료되면 발행할 수 있습니다."

@@ -2876,6 +2876,9 @@ msgstr "Portofelul este blocat — deblocați-l mai întâi"
 msgid "The wallet is still locked"
 msgstr "Portofelul este încă blocat"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Portofelul încă se sincronizează. Toată activitatea dvs. apare după finalizarea sincronizării."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Portofelul încă se sincronizează. Consolidarea poate începe după finalizarea sincronizării"
 
@@ -2884,6 +2887,9 @@ msgstr "Portofelul încă se sincronizează. Consolidarea poate începe după fi
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Portofelul încă se sincronizează. Așteptați finalizarea sincronizării, apoi emiteți unitățile."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Portofelul încă se sincronizează. Puteți crea un activ după finalizarea sincronizării."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Portofelul încă se sincronizează. Puteți emite unități după finalizarea sincronizării."

@@ -2681,6 +2681,9 @@ msgstr "Naka-lock ang wallet — i-unlock muna ito"
 msgid "The wallet is still locked"
 msgstr "Naka-lock pa rin ang wallet"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Nagsi-sync pa ang wallet. Lalabas ang lahat ng iyong aktibidad kapag naka-sync na ito."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Nagsi-sync pa ang wallet. Maaaring simulan ang consolidation kapag naka-sync na ito"
 
@@ -2689,6 +2692,9 @@ msgstr "Nagsi-sync pa ang wallet. Maaaring simulan ang consolidation kapag naka-
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Nagsi-sync pa ang wallet. Hintaying matapos ang pag-sync bago mag-mint."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Nagsi-sync pa ang wallet. Maaari kang gumawa ng asset kapag naka-sync na ito."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Nagsi-sync pa ang wallet. Maaari kang mag-mint kapag naka-sync na ito."

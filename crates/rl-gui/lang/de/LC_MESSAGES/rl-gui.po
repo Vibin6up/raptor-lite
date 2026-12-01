@@ -2825,6 +2825,9 @@ msgstr "Wallet ist gesperrt – zuerst entsperren"
 msgid "The wallet is still locked"
 msgstr "Das Wallet ist weiterhin gesperrt"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Das Wallet wird noch synchronisiert. Alle Ihre Aktivitäten erscheinen, sobald die Synchronisierung abgeschlossen ist."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Das Wallet wird noch synchronisiert. Sobald die Synchronisierung abgeschlossen ist, können Sie mit dem Zusammenfassen beginnen"
 
@@ -2833,6 +2836,9 @@ msgstr "Das Wallet wird noch synchronisiert. Sobald die Synchronisierung abgesch
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Das Wallet wird noch synchronisiert. Warten Sie, bis die Synchronisierung abgeschlossen ist. Danach können Sie prägen."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Das Wallet wird noch synchronisiert. Sie können ein Asset erstellen, sobald die Synchronisierung abgeschlossen ist."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Das Wallet wird noch synchronisiert. Sobald die Synchronisierung abgeschlossen ist, können Sie prägen."

@@ -158,6 +158,8 @@ pub struct AssetFormView {
     pub send_ready: bool,
     /// A `draft_asset_send` is in flight (the double-send guard).
     pub send_busy: bool,
+    /// P6-X153: the wallet's first scan runs (Send is off and says why).
+    pub first_scan: bool,
 }
 
 /// The detail screen's IPFS preview state (P5-A4-2, Fable 042): one per
@@ -310,6 +312,8 @@ pub struct AssetsVm {
     owned: Vec<OwnedRow>,
     /// The wallet is synced to the tip (the app VM feeds it; Mint waits).
     synced: bool,
+    /// P6-X153: the wallet's first scan runs ([`Self::set_first_scan`]).
+    first_scan: bool,
     /// The last refused Mint press: the asset and the words under its button
     /// (gone with the next press, a new page, or fresh data).
     mint_refusal: Option<(String, String)>,
@@ -364,6 +368,7 @@ impl AssetsVm {
             send_in_flight: false,
             owned: Vec::new(),
             synced: false,
+            first_scan: false,
             mint_refusal: None,
             last_owner: OwnerView::default(),
             preview: PreviewState::default(),
@@ -414,6 +419,12 @@ impl AssetsVm {
             self.owned = owned;
             self.mint_refusal = None;
         }
+    }
+
+    /// P6-X153: the wallet's first scan runs, so Core refuses the send
+    /// (`CoreError::FirstScanPending`): Send is off and says why.
+    pub fn set_first_scan(&mut self, on: bool) {
+        self.first_scan = on;
     }
 
     /// P6-AS10: whether the wallet is synced to the tip (Mint waits for it).
@@ -1060,7 +1071,7 @@ impl AssetsVm {
     /// selection parses against the held ranges.
     #[must_use]
     pub fn can_send(&self) -> bool {
-        if self.send_in_flight {
+        if self.send_in_flight || self.first_scan {
             return false;
         }
         let Some((_, m)) = self.selected_verified() else {
@@ -1157,6 +1168,7 @@ impl AssetsVm {
             is_unique: self.selected_verified().is_some_and(|(_, m)| m.unique),
             send_ready: self.can_send(),
             send_busy: self.send_in_flight,
+            first_scan: self.first_scan,
         }
     }
 }
@@ -1553,6 +1565,10 @@ pub fn sync_detail_to_global(app: &App, vm: &mut AssetsVm) {
     g.set_is_unique(f.is_unique);
     g.set_send_ready(f.send_ready);
     g.set_send_busy(f.send_busy);
+    g.set_off_reason(super::messages::while_first_scan(
+        f.first_scan,
+        super::messages::FIRST_SCAN_PENDING,
+    ));
     // The IPFS preview (P5-A4-2): the state word, the consent gateway, the
     // failed text and the decoded image (RGBA8, off-thread — pattern 18).
     g.set_preview_state(p.state.clone().into());

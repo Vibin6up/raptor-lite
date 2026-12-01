@@ -18,6 +18,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { Nav } from "../components/nav-rail.slint"; // P6-AS9a: Cancel goes back
 import { KitButton, KitField, KitToggle, KitListRow } from "../components/kit.slint";
+import { KitOffButton } from "../components/kit.slint"; // P6-X153
 import { KitPageHeader, KitHoverTip, KitHoverZone, KitFocusRing, KitScrollbar } from "../components/kit.slint";
 
 /// The form's view state (src/vm/asset_create.rs writes; the boxes read
@@ -62,6 +63,8 @@ export global AssetCreate {
     in property<bool> popup-open: false;
     // Review off while any field is bad; the draft running.
     in property<bool> review-enabled: false;
+    // P6-X153: why Review is greyed while the first scan runs ("" = it does not).
+    in property<string> off-reason: "";
     in property<bool> in-flight: false;
     // The inline refusal ("" = none) and the fee info line ("" = the
     // draft has not landed yet — it shows from the first successful one).
@@ -535,9 +538,10 @@ export component AssetCreateScreen inherits Rectangle {
                         }
                     }
 
-                    review := KitButton {
+                    review := KitOffButton {
                         text: @tr("Review");
                         disabled: !AssetCreate.review-enabled || AssetCreate.in-flight;
+                        reason: AssetCreate.off-reason;
                         clicked => {
                             AssetCreate.review-requested();
                         }
@@ -652,30 +656,34 @@ export component AssetCreateScreen inherits Rectangle {
         }
     }
 
-    // The field tooltips (spec 4, the info icons): one box for the four
-    // zones, drawn last so it sits over the form (the home screen's tip
+    // The field tooltips (spec 4, the info icons) and the greyed Review: one box for the
+    // five zones, drawn last so it sits over the form (the home screen's tip
     // pattern).
     property<int> tip-item: amount-info.hovered || amount-info.keyboard-focused ? 0
         : mints-info.hovered || mints-info.keyboard-focused ? 1
         : owner-info.hovered || owner-info.keyboard-focused ? 2
         : target-info.hovered || target-info.keyboard-focused ? 3
+        : review.explaining ? 4
         : -1;
     tip := KitHoverTip {
         text: root.tip-item == 0 ? amount-info.tip
             : root.tip-item == 1 ? mints-info.tip
             : root.tip-item == 2 ? owner-info.tip
-            : target-info.tip;
+            : root.tip-item == 3 ? target-info.tip
+            : AssetCreate.off-reason;
         shown: root.tip-item >= 0;
         anchor-x: (root.tip-item == 0 ? amount-info.absolute-position.x
             : root.tip-item == 1 ? mints-info.absolute-position.x
             : root.tip-item == 2 ? owner-info.absolute-position.x
-            : target-info.absolute-position.x) - root.absolute-position.x;
+            : root.tip-item == 3 ? target-info.absolute-position.x
+            : review.absolute-position.x) - root.absolute-position.x;
         anchor-y: (root.tip-item == 0 ? amount-info.absolute-position.y
             : root.tip-item == 1 ? mints-info.absolute-position.y
             : root.tip-item == 2 ? owner-info.absolute-position.y
-            : target-info.absolute-position.y) - root.absolute-position.y;
-        anchor-width: 16px;
-        anchor-height: 16px;
+            : root.tip-item == 3 ? target-info.absolute-position.y
+            : review.absolute-position.y) - root.absolute-position.y;
+        anchor-width: root.tip-item == 4 ? review.width : 16px;
+        anchor-height: root.tip-item == 4 ? review.height : 16px;
         area-width: root.width;
         area-height: root.height;
     }

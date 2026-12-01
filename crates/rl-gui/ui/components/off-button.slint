@@ -1,0 +1,51 @@
+// Kit button with a reason (P6-X153, the owner, 12-01: greyed "so they don't get
+// confused"): a KitButton that, while `reason` is set, is greyed and explains itself.
+// Under the button lies a hover zone (hover-tip.slint): a disabled button takes no
+// pointer, so the hover falls through to it, and it is the Tab stop the greyed button
+// is not. The sentence is its name for assistive tech. The screen draws the box
+// (KitHoverTip, its last child) with `reason` while `explaining` is true, beside this
+// element's place. With no reason it is the plain button and nothing else.
+//
+// Base elements and kit parts only.
+
+import { KitButton } from "button.slint";
+import { KitHoverZone } from "hover-tip.slint";
+
+export component KitOffButton inherits Rectangle {
+    in property<string> text;
+    in property<bool> disabled: false;
+    // Why the button is off ("" = the form decides alone).
+    in property<string> reason: "";
+    callback clicked;
+
+    // The pointer or the keyboard is on the greyed button.
+    out property<bool> explaining: root.on-zone && root.reason != "";
+    property<bool> on-zone: false;
+
+    width: b.width;
+    height: b.height;
+    forward-focus: b;
+
+    if root.reason != "": KitHoverZone {
+        width: parent.width;
+        height: parent.height;
+        accessible-label: root.reason;
+        init => {
+            root.on-zone = false;
+        }
+        changed hovered => {
+            root.on-zone = self.hovered || self.keyboard-focused;
+        }
+        changed keyboard-focused => {
+            root.on-zone = self.hovered || self.keyboard-focused;
+        }
+    }
+
+    b := KitButton {
+        text: root.text;
+        disabled: root.disabled || root.reason != "";
+        clicked => {
+            root.clicked();
+        }
+    }
+}

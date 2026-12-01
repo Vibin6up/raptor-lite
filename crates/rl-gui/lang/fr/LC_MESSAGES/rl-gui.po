@@ -2873,6 +2873,9 @@ msgstr "Le portefeuille est verrouillé — déverrouillez-le d'abord"
 msgid "The wallet is still locked"
 msgstr "Le portefeuille est toujours verrouillé"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Le portefeuille est toujours en cours de synchronisation. Toute votre activité apparaît une fois qu'il est synchronisé."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pourrez lancer le regroupement une fois la synchronisation terminée"
 
@@ -2881,6 +2884,9 @@ msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pourrez l
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Le portefeuille est toujours en cours de synchronisation. Attendez la fin de la synchronisation, puis lancez l'émission."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pouvez créer un actif une fois qu'il est synchronisé."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pourrez émettre des unités une fois la synchronisation terminée."

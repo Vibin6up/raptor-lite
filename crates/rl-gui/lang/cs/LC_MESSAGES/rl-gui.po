@@ -2879,6 +2879,9 @@ msgstr "Peněženka je zamčená — nejdříve ji odemkněte"
 msgid "The wallet is still locked"
 msgstr "Peněženka je stále zamčená"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Peněženka se stále synchronizuje. Veškerá aktivita se zobrazí po dokončení synchronizace."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Peněženka se stále synchronizuje. Sloučení lze zahájit po dokončení synchronizace"
 
@@ -2887,6 +2890,9 @@ msgstr "Peněženka se stále synchronizuje. Sloučení může začít, jakmile 
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Peněženka se stále synchronizuje. Počkejte na dokončení synchronizace a pak jednotky vydejte."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Peněženka se stále synchronizuje. Aktivum můžete vytvořit po dokončení synchronizace."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Peněženka se stále synchronizuje. Vydávání bude možné po dokončení synchronizace."

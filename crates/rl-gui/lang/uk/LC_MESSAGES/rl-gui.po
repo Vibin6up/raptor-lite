@@ -2903,6 +2903,9 @@ msgstr "Гаманець заблоковано — спочатку розбл�
 msgid "The wallet is still locked"
 msgstr "Гаманець все ще заблокований"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Гаманець досі синхронізується. Уся ваша активність з'явиться, коли синхронізація завершиться."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Гаманець ще синхронізується. Об'єднання можна почати після завершення синхронізації"
 
@@ -2911,6 +2914,9 @@ msgstr "Гаманець ще синхронізується. Об'єднанн�
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Гаманець ще синхронізується. Дочекайтеся завершення синхронізації, а тоді карбуйте."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Гаманець досі синхронізується. Ви зможете створити актив, коли синхронізація завершиться."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Гаманець ще синхронізується. Карбувати можна після завершення синхронізації."

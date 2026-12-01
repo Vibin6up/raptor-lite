@@ -2855,6 +2855,9 @@ msgstr "Il portafoglio è bloccato — sbloccalo prima"
 msgid "The wallet is still locked"
 msgstr "Il portafoglio è ancora bloccato"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Il portafoglio si sta ancora sincronizzando. Tutta la tua attività apparirà al termine della sincronizzazione."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Il portafoglio si sta ancora sincronizzando. Il consolidamento può iniziare al termine della sincronizzazione"
 
@@ -2863,6 +2866,9 @@ msgstr "Il portafoglio si sta ancora sincronizzando. Il consolidamento può iniz
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Il portafoglio si sta ancora sincronizzando. Attendi la fine della sincronizzazione, poi conia."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Il portafoglio si sta ancora sincronizzando. Potrai creare un asset al termine della sincronizzazione."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Il portafoglio si sta ancora sincronizzando. Potrai coniare al termine della sincronizzazione."

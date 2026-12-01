@@ -2897,6 +2897,9 @@ msgstr "Το πορτοφόλι είναι κλειδωμένο — ξεκλει
 msgid "The wallet is still locked"
 msgstr "Το πορτοφόλι είναι ακόμα κλειδωμένο"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Όλη η δραστηριότητά σας θα εμφανιστεί μόλις συγχρονιστεί."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Η συγχώνευση μπορεί να ξεκινήσει μόλις συγχρονιστεί"
 
@@ -2905,6 +2908,9 @@ msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Η συγ
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Περιμένετε να ολοκληρωθεί ο συγχρονισμός και μετά προχωρήστε στην έκδοση."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Μπορείτε να δημιουργήσετε περιουσιακό στοιχείο μόλις συγχρονιστεί."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Μπορείτε να προχωρήσετε στην έκδοση μόλις ολοκληρωθεί ο συγχρονισμός."

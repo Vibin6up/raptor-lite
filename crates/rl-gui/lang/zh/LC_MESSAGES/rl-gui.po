@@ -2909,6 +2909,9 @@ msgstr "钱包已锁定——请先解锁"
 msgid "The wallet is still locked"
 msgstr "钱包仍处于锁定状态"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "钱包仍在同步。同步完成后将显示所有活动。"
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "钱包仍在同步。同步完成后即可开始合并"
 
@@ -2917,6 +2920,9 @@ msgstr "钱包仍在同步。同步完成后即可开始合并。"
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "钱包仍在同步。请等待同步完成后再铸造。"
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "钱包仍在同步。同步完成后即可创建资产。"
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "钱包仍在同步。同步完成后即可铸造。"

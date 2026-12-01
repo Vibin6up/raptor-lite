@@ -2894,6 +2894,9 @@ msgstr "Ví đang bị khóa — hãy mở khóa trước"
 msgid "The wallet is still locked"
 msgstr "Ví vẫn đang bị khóa"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Ví vẫn đang đồng bộ. Toàn bộ hoạt động của bạn sẽ hiện ra sau khi đồng bộ xong."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Ví vẫn đang đồng bộ. Có thể gộp đầu vào sau khi đồng bộ xong"
 
@@ -2902,6 +2905,9 @@ msgstr "Ví vẫn đang đồng bộ. Có thể gộp đầu vào sau khi đồn
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Ví vẫn đang đồng bộ. Chờ đồng bộ xong, sau đó phát hành."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Ví vẫn đang đồng bộ. Bạn có thể tạo tài sản sau khi đồng bộ xong."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Ví vẫn đang đồng bộ. Bạn có thể phát hành sau khi đồng bộ xong."

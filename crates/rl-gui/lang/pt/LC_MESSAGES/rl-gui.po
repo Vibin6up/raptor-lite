@@ -2867,6 +2867,9 @@ msgstr "A carteira está bloqueada — desbloqueie primeiro"
 msgid "The wallet is still locked"
 msgstr "A carteira ainda está bloqueada"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "A carteira ainda está sincronizando. Toda a sua atividade aparece assim que ela estiver sincronizada."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "A carteira ainda está sincronizando. A consolidação pode começar quando estiver sincronizada"
 
@@ -2875,6 +2878,9 @@ msgstr "A carteira ainda está sincronizando. A consolidação pode começar ass
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "A carteira ainda está sincronizando. Aguarde a sincronização terminar e depois cunhe."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "A carteira ainda está sincronizando. Você pode criar um ativo assim que ela estiver sincronizada."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "A carteira ainda está sincronizando. Você pode cunhar assim que estiver sincronizada."

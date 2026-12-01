@@ -2882,6 +2882,9 @@ msgstr "La billetera está bloqueada — desbloquéela primero"
 msgid "The wallet is still locked"
 msgstr "La billetera sigue bloqueada"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "La billetera aún se está sincronizando. Toda su actividad aparecerá cuando termine la sincronización."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "La billetera aún se está sincronizando. La consolidación puede comenzar cuando esté sincronizada"
 
@@ -2890,6 +2893,9 @@ msgstr "La billetera aún se está sincronizando. La consolidación puede comenz
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "La billetera aún se está sincronizando. Espere a que termine la sincronización y luego acuñe."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "La billetera aún se está sincronizando. Podrá crear un activo cuando termine la sincronización."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "La billetera aún se está sincronizando. Podrá acuñar cuando termine la sincronización."

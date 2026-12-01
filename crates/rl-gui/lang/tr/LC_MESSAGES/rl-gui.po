@@ -2894,6 +2894,9 @@ msgstr "Cüzdan kilitli — önce kilidini açın"
 msgid "The wallet is still locked"
 msgstr "Cüzdan hâlâ kilitli"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronize olduğunda tüm etkinliğiniz görünür."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Cüzdan hâlâ senkronize ediliyor. Birleştirme, senkronize olduğunda başlayabilir"
 
@@ -2902,6 +2905,9 @@ msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronize olduğunda birleştirme b
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronizasyon tamamlanınca basım yapın."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronize olduğunda varlık oluşturabilirsiniz."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronizasyon tamamlanınca basım yapabilirsiniz."

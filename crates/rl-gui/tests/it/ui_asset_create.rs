@@ -1200,6 +1200,54 @@ fn new_owner_and_wallet_target_reach_the_request() {
     assert_eq!(d[0].target, TargetChoice::Address(BACKUP.to_owned()));
 }
 
+/// P6-X153 (the owner, 12-01): while the wallet's first scan runs Review is
+/// greyed, its hover and its Tab stop say why, and nothing is drafted; it is
+/// on again by itself when the scan is through.
+#[test]
+fn review_says_why_it_is_off_while_the_first_scan_runs() {
+    let say = "The wallet is still syncing. You can create an asset once it is synced.";
+    let rig = Rig::filled();
+    let scan = |on: bool| {
+        rig.vm.lock().unwrap().set_first_scan_seam(Some(on));
+        rig.tick(1);
+    };
+    let point = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        rig.app
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        rig.tick(3);
+    };
+    let box_shown = || rig.shown(say, AccessibleRole::Text);
+    let zone = || rig.shown(say, AccessibleRole::ContentInfo);
+    assert!(zone().is_none(), "nothing to explain");
+
+    scan(true);
+    assert!(!rig.review_on(), "greyed");
+    assert!(zone().is_some(), "the Tab stop carries the sentence");
+    assert!(box_shown().is_none(), "no box before a hover");
+    let review = rig.button("Review");
+    let (at, size) = (review.absolute_position(), review.size());
+    point(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    let tip = box_shown().expect("the hover says why");
+    let (tp, ts) = (tip.absolute_position(), tip.size());
+    assert!(
+        tp.x >= 0.0 && tp.x + ts.width <= 1024.5 && tp.y >= 0.0 && tp.y + ts.height <= 1600.5,
+        "the box stays in the window: {tp:?} {ts:?}"
+    );
+    click_disabled(rig.app.as_ref(), &rig.button("Review"));
+    rig.tick(3);
+    assert!(rig.fake.drafts().is_empty(), "no draft");
+    point(2.0, 2.0);
+    assert!(box_shown().is_none(), "off the button: gone");
+
+    scan(false);
+    assert!(rig.review_on(), "on again by itself");
+    assert!(zone().is_none());
+    rig.review();
+    assert_eq!(rig.fake.drafts().len(), 1);
+}
+
 /// Item 6: while a draft is out Review is off (one press, one draft), and a
 /// second press or Return asks nothing.
 #[test]

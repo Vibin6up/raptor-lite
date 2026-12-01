@@ -2879,6 +2879,9 @@ msgstr "Portfel jest zablokowany — najpierw go odblokuj"
 msgid "The wallet is still locked"
 msgstr "Portfel jest nadal zablokowany"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Portfel jest nadal synchronizowany. Cała aktywność pojawi się, gdy będzie zsynchronizowany."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Trwa synchronizacja portfela. Konsolidację można rozpocząć po jej zakończeniu"
 
@@ -2887,6 +2890,9 @@ msgstr "Trwa synchronizacja portfela. Konsolidację można rozpocząć po jej za
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Trwa synchronizacja portfela. Poczekaj na jej zakończenie, a następnie wyemituj jednostki."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Portfel jest nadal synchronizowany. Możesz utworzyć aktywo, gdy będzie zsynchronizowany."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Trwa synchronizacja portfela. Jednostki można wyemitować po jej zakończeniu."
