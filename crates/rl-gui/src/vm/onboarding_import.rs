@@ -1070,6 +1070,10 @@ impl OnboardingImportVm {
                             );
                             self.error.clear();
                             self.source_error = s.into_owned();
+                            // A file-row refusal clears the password field's
+                            // line (and vice versa above): only the field the
+                            // new refusal names stays red (P7-W3 review).
+                            self.dat_password_error.clear();
                             self.source_focus_seq += 1;
                         }
                         None => {
@@ -1371,6 +1375,52 @@ mod tests {
             "",
             "the password field stays clean"
         );
+    }
+
+    /// P7-W3 review: a wallet-file refusal clears the OTHER field's line —
+    /// a file-row sentence clears the password field's line and vice versa,
+    /// so only the field the new refusal names stays red.
+    #[test]
+    fn apply_import_walletdat_row_and_password_errors_clear_each_other() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.begin_import(
+            "imp",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/wallet.dat",
+            "",
+            "",
+            "bad",
+        )
+        .expect("ready");
+
+        // A file-row refusal lands red at the file row; the password field
+        // is clean.
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: the file could not be read (it is not a wallet file)".to_string(),
+        )));
+        assert!(!vm.source_error().is_empty(), "the file row is red");
+        assert_eq!(vm.dat_password_error(), "", "the password field is clean");
+
+        // A password refusal lands red at the password field and CLEARS the
+        // file row's line.
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: wrong password for the master key".to_string(),
+        )));
+        assert!(
+            !vm.dat_password_error().is_empty(),
+            "the password field is red"
+        );
+        assert_eq!(vm.source_error(), "", "the file row's line is cleared");
+
+        // The other way round: a file-row refusal clears the password
+        // field's line.
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: the file could not be read (it is not a wallet file)".to_string(),
+        )));
+        assert!(!vm.source_error().is_empty(), "the file row is red again");
+        assert_eq!(vm.dat_password_error(), "", "the password field is cleared");
     }
 
     /// P7-W3: a wallet-file refusal that names neither field keeps the

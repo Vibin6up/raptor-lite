@@ -507,10 +507,16 @@ impl CoreRuntime {
                 })?;
                 // A file that GROWS past the limit after the check above
                 // is refused too: the read is capped, and a cap-exceeding
-                // result comes back as the same too-large sentence.
+                // result comes back as the same too-large sentence. The
+                // buffer is sized up front to the file's own length + 1 (at
+                // most the limit + 1) so the read fills it without regrowing
+                // it, and it lives in a `Zeroizing` from the first byte —
+                // including the too-large refusal below — so no copy of the
+                // file's bytes outlives this scope un-wiped (P7-W3 review).
+                let cap = ((meta.len() + 1) as usize).min((MAX_WALLET_DAT_BYTES + 1) as usize);
                 let mut limited = std::io::Read::take(&mut f, MAX_WALLET_DAT_BYTES + 1);
-                let mut read = Vec::new();
-                std::io::Read::read_to_end(&mut limited, &mut read).map_err(|e| {
+                let mut read = Zeroizing::new(Vec::with_capacity(cap));
+                std::io::Read::read_to_end(&mut limited, &mut *read).map_err(|e| {
                     if e.kind() == std::io::ErrorKind::PermissionDenied {
                         CoreError::Other(
                             "wallet.dat: the file could not be read (no permission)".to_string(),
@@ -525,7 +531,7 @@ impl CoreRuntime {
                             .to_string(),
                     ));
                 }
-                let bytes = Zeroizing::new(read);
+                let bytes = read;
                 // The file's OWN passphrase (Core's lock on it) — NOT the
                 // new wallet's vault password, which arrives in
                 // `req.password`. An encrypted file with none is refused
