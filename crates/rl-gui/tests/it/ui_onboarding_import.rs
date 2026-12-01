@@ -1265,6 +1265,95 @@ fn x118_a_fast_import_that_fell_back_goes_on_to_home() {
     );
 }
 
+/// P6-X151 (the owner's test, 12-01: a wallet with 125,753 payments): servers
+/// that refuse, are too slow or break off are told on the screen until it ends
+/// (a toast was gone after four seconds), then as one note and in Home's scan
+/// notice. Servers that disagree stay an error; a Private import says nothing.
+#[test]
+fn x151_why_a_fast_import_goes_on_without_the_servers_stays_on_screen() {
+    use rl_core::api::CoreWarning;
+    use rl_core::spv::{
+        ELECTRUM_EXCHANGE_FAILED, ELECTRUM_TOO_SLOW, ELECTRUM_UNREACHABLE, HISTORY_TOO_LARGE,
+    };
+    use rl_gui::vm::fallback_line;
+    fn warn(start: &str) -> CoreWarning {
+        CoreWarning::ElectrumDisagreement(format!("{start}: it did"))
+    }
+    fn one(start: &'static str, mode: i32) -> String {
+        const TIP: u32 = 1_475_836;
+        let want = if mode == 1 {
+            fallback_line(&warn(start)).expect(start)
+        } else {
+            ""
+        };
+        let (app, vm) = importing(mode);
+        let start_line = line(SyncPhase::Scanning, 1, TIP);
+        let status = if start == ELECTRUM_UNREACHABLE {
+            FastRestoreStatus::Unreachable
+        } else {
+            FastRestoreStatus::Failed
+        };
+        feed(&vm, start_line.clone(), fast(FastRestoreStatus::Asking));
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            warnings: vec![warn(start)],
+            ..Default::default()
+        });
+        flush();
+        let mut extending = fast(status);
+        extending.extension = Some((50_000, 200_000));
+        feed(&vm, start_line, extending);
+        assert_eq!(
+            value_of(&app, "Fallback note").unwrap_or_default(),
+            want,
+            "{start}"
+        );
+        assert!(!app.get_toast_visible(), "it stands on the screen");
+        let mut scans = fast(status);
+        scans.pass = Some(0);
+        feed(&vm, line(SyncPhase::Scanning, 400, TIP), scans.clone());
+        {
+            let mut v = vm.lock().expect("vm lock");
+            assert_eq!(v.route(), Screen::OnboardingServices, "{start}");
+            assert_eq!(v.home().scan_notice_lead(), want);
+            v.finish_services();
+            assert_eq!(v.route(), Screen::Home);
+        }
+        if mode == 1 {
+            assert_eq!(app.get_toast_message(), want, "the line goes on");
+        }
+        feed(&vm, line(SyncPhase::Scanning, 800, TIP), scans);
+        assert!(vm.lock().expect("vm lock").home().scan_notice_shown());
+        assert_eq!(app.global::<rl_gui::Home>().get_scan_notice_lead(), want);
+        assert_eq!(
+            !want.is_empty(),
+            ElementHandle::find_by_accessible_label(app.as_ref(), want)
+                .any(|e| e.accessible_role() == Some(AccessibleRole::Text) && !want.is_empty()),
+            "the notice reads it: {want}"
+        );
+        want.to_owned()
+    }
+    // One window per thread (the test backend's rule).
+    let on_a_thread = |start: &'static str, mode: i32| {
+        std::thread::spawn(move || one(start, mode))
+            .join()
+            .expect("the case holds")
+    };
+    let mut lines: Vec<String> = [
+        HISTORY_TOO_LARGE,
+        ELECTRUM_TOO_SLOW,
+        ELECTRUM_EXCHANGE_FAILED,
+        ELECTRUM_UNREACHABLE,
+    ]
+    .into_iter()
+    .map(|start| on_a_thread(start, 1))
+    .collect();
+    lines.sort();
+    lines.dedup();
+    assert_eq!(lines.len(), 4, "each has its own line: {lines:?}");
+    assert_eq!(on_a_thread(HISTORY_TOO_LARGE, 0), "", "Private asks nobody");
+    assert_eq!(fallback_line(&warn("the servers disagree")), None);
+}
+
 /// Fast with servers: the Electrum step is this screen's, the scan above what
 /// they proved is Home's; a short rest needs no notice there.
 #[test]

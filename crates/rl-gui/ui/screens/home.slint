@@ -105,6 +105,8 @@ export global Home {
     in property<string> scan-progress-text: "";
     // P6-X118: the notice of a long first scan (app.slint draws it over Home).
     in property<bool> scan-notice-shown: false;
+    // P6-X151: why a Fast import scans blocks after all ("" = nothing to say).
+    in property<string> scan-notice-lead: "";
     callback scan-notice-closed();
     // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityRow]> rows;

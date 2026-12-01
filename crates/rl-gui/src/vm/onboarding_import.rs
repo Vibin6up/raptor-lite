@@ -498,6 +498,20 @@ impl OnboardingImportVm {
         self.first.unreachable()
     }
 
+    /// P6-X151: why this import's Fast pick runs on the peer-to-peer network
+    /// after all ("" = it does not; it outlives the screen).
+    #[must_use]
+    pub const fn fallback_line(&self) -> &'static str {
+        self.first.note_line()
+    }
+
+    /// P6-X151: Core's warning said why, while the screen is up.
+    pub fn note_fallback(&mut self, line: &'static str) {
+        if self.step == Step::Importing {
+            self.first.note_reason(line);
+        }
+    }
+
     /// P6-X63b: the Private / Fast picker (0 = Private, 1 = Fast).
     pub fn mode_selected(&mut self, m: i32) {
         self.mode = match m {
@@ -587,13 +601,15 @@ impl OnboardingImportVm {
         ALL_FILES,
     ];
 
-    /// P7-W3: the Core wallet file's Open dialog filters: `*.dat` first
-    /// (Core writes `wallet.dat`), then every file (the dump's all-files
-    /// filter — a renamed file stays choosable).
+    /// P7-W3: the Core wallet file's Open dialog filters: `wallet.dat` and
+    /// the backups Core makes of it first (P6-X151: Core names an automatic
+    /// backup `wallet.dat.2026-12-01-21-22`, so its last part is the date),
+    /// then every file (the dump's all-files filter — a renamed file stays
+    /// choosable).
     pub const IMPORT_WALLET_DAT_FILTERS: [FileFilter; 2] = [
         FileFilter {
             name: "Raptoreum Core wallet files",
-            extensions: &["dat"],
+            extensions: &["dat", "dat.*", "20??-??-??-??-??", "bak"],
         },
         ALL_FILES,
     ];
@@ -2425,5 +2441,43 @@ mod tests {
         p.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
         assert_eq!(p.note_line(), "");
         assert_eq!(x63b_rows(&p).len(), 2);
+    }
+
+    /// P6-X151 (the owner's test, 12-01): the first filter shows what Core
+    /// writes — `wallet.dat`, its dated backups, a named wallet's — and not
+    /// everything (the dialogs match `*.` and each entry, with `*` and `?`).
+    #[test]
+    fn x151_the_wallet_file_filter_shows_cores_own_names() {
+        fn like(pattern: &[u8], name: &[u8]) -> bool {
+            match (pattern.first(), name.first()) {
+                (None, None) => true,
+                (Some(b'*'), _) => {
+                    like(&pattern[1..], name) || (!name.is_empty() && like(pattern, &name[1..]))
+                }
+                (Some(b'?'), Some(_)) => like(&pattern[1..], &name[1..]),
+                (Some(p), Some(n)) => p.eq_ignore_ascii_case(n) && like(&pattern[1..], &name[1..]),
+                _ => false,
+            }
+        }
+        let shown = |name: &str| {
+            OnboardingImportVm::IMPORT_WALLET_DAT_FILTERS[0]
+                .extensions
+                .iter()
+                .any(|e| like(format!("*.{e}").as_bytes(), name.as_bytes()))
+        };
+        for name in [
+            "wallet.dat",
+            "Wallet.DAT",
+            "wallet.dat.2026-12-01-21-22",
+            "nodes.dat.2026-03-05-01-11",
+            "rewards.2026-03-05-01-11",
+            "wallet.bak",
+            "wallet.dat.old",
+        ] {
+            assert!(shown(name), "{name}");
+        }
+        for name in ["notes.txt", "wallet", "photo.2026.jpg", "wallet.dat2"] {
+            assert!(!shown(name), "{name}");
+        }
     }
 }

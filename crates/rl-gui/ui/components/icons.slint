@@ -43,6 +43,13 @@ export component KitIcon {
         if (k == "←") {
             return "M 19 12 L 5 12 M 11 6 L 5 12 L 11 18";
         }
+        // "▾" / "▴" a drop-down's arrow, closed / open (P6-X151): one angle.
+        if (k == "▾") {
+            return "M 5 9 L 12 16 L 19 9";
+        }
+        if (k == "▴") {
+            return "M 5 15 L 12 8 L 19 15";
+        }
         // "✕" delete / close: two diagonals.
         if (k == "✕") {
             return "M 6 6 L 18 18 M 18 6 L 6 18";

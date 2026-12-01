@@ -1562,8 +1562,9 @@ fn label_present(app: &App, label: &str) -> bool {
 
 /// Drag the visible steps scrollbar's thumb down to the bottom of its track.
 /// `mock_drag` presses once and moves straight to the target; depending on
-/// where the press lands the thumb may fall short, so repeat the drag until it
-/// rests at the bottom of its travel (the clamped position is stable).
+/// where the press lands the thumb may fall short, so the target is below the
+/// track, and the drag repeats until it rests at the bottom of its travel (the
+/// clamped position is stable).
 fn drag_track_to_bottom(app: &App) {
     let track = by_label(app, "scroll position");
     assert_eq!(track.accessible_role(), Some(AccessibleRole::Slider));
@@ -1571,7 +1572,7 @@ fn drag_track_to_bottom(app: &App) {
         let pos = track.absolute_position();
         let size = track.size();
         track.mock_drag(
-            LogicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height - 4.0),
+            LogicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height + 24.0),
             PointerEventButton::Left,
         );
         for _ in 0..10 {
@@ -1647,20 +1648,24 @@ fn create_steps_fit_the_design_window_without_the_bar() {
     );
 }
 
-/// M1 (services) at the minimum window: Done starts below the window; a
-/// pointer drag on the thumb scrolls it into view, and the thumb geometry
+/// M1 (services) at the minimum window: the last card starts below the window;
+/// a pointer drag on the thumb scrolls it into view, and the thumb geometry
 /// follows the scroll (top → bottom of its travel) and the visible fraction.
+/// P6-X151: Done stays on screen all the while.
 #[test]
-fn services_done_scrolls_into_view_and_the_thumb_follows_at_the_minimum_window() {
+fn services_cards_scroll_into_view_and_the_thumb_follows_at_the_minimum_window() {
+    const LAST: &str =
+        "Downloads a preview image from the IPFS gateway only when you open an asset.";
     let app = scroll_app(Screen::OnboardingServices, 480.0, 360.0);
     assert!(
         app.get_services_scroll_bar_shown(),
         "the bar shows at 480×360 (the cards are taller than the viewport)"
     );
     assert!(
-        !label_present(&app, "Done"),
-        "Done sits below the window before scrolling"
+        !label_present(&app, LAST),
+        "the last card sits below the window before scrolling"
     );
+    assert!(label_present(&app, "Done"), "Done is on screen");
 
     // Thumb geometry at the top: position 0, length the visible fraction
     // (viewport²/content, clamped to the 40 px minimum).
@@ -1685,10 +1690,14 @@ fn services_done_scrolls_into_view_and_the_thumb_follows_at_the_minimum_window()
     // Drag the thumb to the bottom of its travel.
     drag_track_to_bottom(&app);
     assert!(
-        label_present(&app, "Done"),
-        "the pointer drag scrolled Done into the window"
+        label_present(&app, LAST),
+        "the pointer drag scrolled the last card into the window"
     );
+    assert!(label_present(&app, "Done"), "Done is still on screen");
     let pos = app.get_services_scroll_thumb_pos();
+    // (The settings have not loaded meanwhile: the error line took some height.)
+    let viewport = app.get_services_scroll_viewport_height();
+    let len = app.get_services_scroll_thumb_length();
     // The thumb's travel is the track minus its own length (the FLICKABLE's
     // `maximum` is the scroll distance, a different quantity).
     let bottom = viewport - len;
@@ -1741,7 +1750,10 @@ fn services_cards_have_equal_insets_and_rows_stay_inside_their_cards() {
         "Fetches the live RTM price from CoinGecko — that request exposes your IP address to \
          them.",
     );
-    let ask_row = by_label(&app, "Ask first");
+    let ipfs_note = by_label(
+        &app,
+        "Downloads a preview image from the IPFS gateway only when you open an asset.",
+    );
     for (name, el, card_x) in [
         (
             "the prices title",
@@ -1749,7 +1761,7 @@ fn services_cards_have_equal_insets_and_rows_stay_inside_their_cards() {
             prices.absolute_position().x,
         ),
         ("the prices note", price_note, prices.absolute_position().x),
-        ("an ipfs row", ask_row.clone(), ipfs.absolute_position().x),
+        ("the ipfs note", ipfs_note, ipfs.absolute_position().x),
     ] {
         assert!(
             (el.absolute_position().x - (card_x + s3)).abs() <= 1.0,
@@ -1765,11 +1777,13 @@ fn services_cards_have_equal_insets_and_rows_stay_inside_their_cards() {
         ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::price-toggle")
             .next()
             .expect("the prices toggle");
-    let ipfs_right = ipfs.absolute_position().x + ipfs.size().width;
-    let row_right = ask_row.absolute_position().x + ask_row.size().width;
+    let ipfs_toggle =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::ipfs-toggle")
+            .next()
+            .expect("the ipfs toggle");
     assert!(
-        (row_right - (ipfs_right - s3)).abs() <= 1.0,
-        "an ipfs row stops s3 short of the card's right border"
+        (ipfs_toggle.absolute_position().x - price_toggle.absolute_position().x).abs() <= 1.0,
+        "the switches stand in one column"
     );
     assert!(
         (price_toggle.absolute_position().x + price_toggle.size().width)
@@ -1779,23 +1793,24 @@ fn services_cards_have_equal_insets_and_rows_stay_inside_their_cards() {
         "the toggle row stops s3 short of the card's right border"
     );
 
-    // The selected option's highlight stays INSIDE its card: every ipfs row's
-    // bounds are strictly within the card's (the highlight is the row's own
-    // background).
-    for row in ["Ask first", "Always on", "Off"].map(|l| by_label(&app, l)) {
-        let r = row.absolute_position();
-        let rs = row.size();
-        let c = ipfs.absolute_position();
-        let cs = ipfs.size();
-        assert!(
-            r.x > c.x
-                && r.y > c.y
-                && r.x + rs.width < c.x + cs.width
-                && r.y + rs.height < c.y + cs.height,
-            "the {:?} row is strictly inside its card",
-            row.accessible_label()
-        );
-    }
+    // P6-X151: the IPFS card is as tall as the others (its three rows took the
+    // Done button off the window), "Ask first" is strictly inside it.
+    let height = prices.size().height;
+    assert!(
+        (ipfs.size().height - height).abs() <= 1.0,
+        "the ipfs card is one more card of that size ({} and {height})",
+        ipfs.size().height
+    );
+    let ask = by_label(&app, "Ask first");
+    let (r, rs) = (ask.absolute_position(), ask.size());
+    let (c, cs) = (ipfs.absolute_position(), ipfs.size());
+    assert!(
+        r.x > c.x
+            && r.y > c.y
+            && r.x + rs.width < ipfs_toggle.absolute_position().x
+            && r.y + rs.height < c.y + cs.height,
+        "\"Ask first\" is strictly inside its card, left of the switch"
+    );
 }
 
 /// M2-3 a11y (P6-MT1a scope grant): the two label-less service toggles still
@@ -1809,6 +1824,8 @@ fn services_labelless_toggles_announce_their_card_titles() {
         "Check for updates",
         // P6-X105: the fourth card's toggle announces its (long, wrapped) title.
         "Check asset names with the Raptoreum explorer",
+        // P6-X151: the IPFS card has the same switch.
+        "IPFS asset previews",
     ] {
         let roles = ElementHandle::find_by_accessible_label(app.as_ref(), name)
             .map(|el| el.accessible_role())
@@ -1818,6 +1835,130 @@ fn services_labelless_toggles_announce_their_card_titles() {
             "{name:?} is exposed by a switch element (roles found: {roles:?})"
         );
     }
+}
+
+/// P6-X151: the IPFS switch and "Ask first" set the three choices Settings has:
+/// off; on and ask first (what the switch turns on); on without asking.
+#[test]
+fn services_the_ipfs_switch_and_ask_first_set_the_three_choices() {
+    use rl_gui::OnboardingServices;
+    let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
+    let g = || app.global::<OnboardingServices>();
+    let toggle = || {
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::ipfs-toggle")
+            .next()
+            .expect("the switch")
+    };
+    let ask = || by_label(&app, "Ask first");
+    let press = |el: ElementHandle| {
+        let p = el.absolute_position();
+        let s = el.size();
+        let at = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+        use slint::platform::{PointerEventButton, WindowEvent};
+        for e in [
+            WindowEvent::PointerPressed {
+                position: at,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position: at,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            app.window().dispatch_event(e);
+        }
+        flush();
+    };
+    assert_eq!(g().get_ipfs_sel(), 0, "ask first is the default");
+    assert!(g().get_ipfs_on());
+    assert_eq!(ask().accessible_checked(), Some(true));
+    press(ask());
+    assert_eq!(g().get_ipfs_sel(), 1, "on, without asking");
+    assert_eq!(ask().accessible_checked(), Some(false));
+    press(ask());
+    assert_eq!(g().get_ipfs_sel(), 0, "ask again");
+    press(ask());
+    press(toggle());
+    assert_eq!(g().get_ipfs_sel(), 2, "off");
+    assert_eq!(toggle().accessible_checked(), Some(false));
+    assert_eq!(ask().accessible_enabled(), Some(false), "nothing to ask");
+    press(ask());
+    assert_eq!(g().get_ipfs_sel(), 2, "a press on it does nothing");
+    press(toggle());
+    assert_eq!(g().get_ipfs_sel(), 0, "on again asks first");
+    assert_eq!(toggle().accessible_checked(), Some(true));
+}
+
+/// P6-X151: no text of the window uses a character the bundled font lacks (on
+/// Windows nothing stands in for it: the drop-downs' "▾" was an empty box).
+/// Such a character is an icon's key and nothing else, so it may only stand in
+/// icons.slint or on a line that sets an `icon:` or a `key:`. The languages
+/// Inter has the letters of are held to the same (Chinese, Japanese and Korean
+/// use the system's own font).
+#[test]
+fn no_text_uses_a_character_the_bundled_font_lacks() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let font = std::fs::read(root.join("ui/fonts/Inter-Regular.ttf")).expect("the font");
+    let u16_at = |o: usize| usize::from(u16::from_be_bytes([font[o], font[o + 1]]));
+    let u32_at = |o: usize| u32::from_be_bytes(font[o..o + 4].try_into().expect("4 bytes"));
+    let cmap = (0..u16_at(4))
+        .map(|i| 12 + 16 * i)
+        .find(|&o| &font[o..o + 4] == b"cmap")
+        .map(|o| u32_at(o + 8) as usize)
+        .expect("a cmap");
+    let table = (0..u16_at(cmap + 2))
+        .map(|i| cmap + u32_at(cmap + 8 + 8 * i) as usize)
+        .find(|&o| u16_at(o) == 12)
+        .expect("a format 12 table");
+    let groups: Vec<(u32, u32)> = (0..u32_at(table + 12) as usize)
+        .map(|g| table + 16 + 12 * g)
+        .map(|o| (u32_at(o), u32_at(o + 4)))
+        .collect();
+    let has =
+        |c: char| c.is_ascii() || groups.iter().any(|&(a, b)| (a..=b).contains(&u32::from(c)));
+    assert!(has('ế') && has('Ж') && !has('▾'), "the table reads");
+
+    let mut wrong = Vec::new();
+    let mut files = vec![root.join("ui"), root.join("lang")];
+    while let Some(p) = files.pop() {
+        if p.is_dir() {
+            files.extend(
+                std::fs::read_dir(&p)
+                    .expect("a folder")
+                    .map(|e| e.expect("an entry").path()),
+            );
+            continue;
+        }
+        let name = p.strip_prefix(root).expect("below").display().to_string();
+        let po = name.ends_with(".po");
+        let slint = name.ends_with(".slint") && !name.ends_with("icons.slint");
+        if !po && !slint || po && ["/zh/", "/ja/", "/ko/"].iter().any(|l| name.contains(l)) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&p).expect("text");
+        let mut icon = false; // inside an `icon:` / `key:` binding
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with(if po { "#" } else { "//" }) {
+                continue;
+            }
+            icon |= !po && (code.contains("icon:") || code.contains("key:"));
+            // A comment behind the code shows nothing either.
+            let shown = match code.split_once(" // ") {
+                Some((before, _)) if !po => before,
+                _ => code,
+            };
+            if let Some(c) = shown.chars().find(|&c| !icon && !has(c)) {
+                wrong.push(format!("{name}:{}: {c:?}", n + 1));
+            }
+            icon &= !shown.contains(';');
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "not in the bundled font:\n{}",
+        wrong.join("\n")
+    );
 }
 
 // ── P6-M13: icons are vector shapes, not font characters ──
@@ -1839,7 +1980,8 @@ const ICON_KEYS: &[&str] = &[
     // P6-V10 (findings 016 / 011): the top strip's Home and the lock/unlock padlocks.
     "⌂", "🔒", "🔓",
     // P6-X111: the row badges' pickaxe (mining reward) and server (node reward).
-    "⛏", "🖧",
+    "⛏", "🖧", // P6-X151: a drop-down's arrow.
+    "▾", "▴",
 ];
 
 /// Fewest differing pixels an icon must draw in its box (the smallest shape, "i", draws

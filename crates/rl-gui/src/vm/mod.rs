@@ -1407,6 +1407,24 @@ pub fn is_exchange_failed(w: &CoreWarning) -> bool {
             .is_some_and(|d| !d.starts_with(ELECTRUM_CROSS_CHECK_DISAGREED)))
 }
 
+/// P6-X151: the plain line of a Fast restore or import that goes on with the
+/// P2P scan (`None` = another warning, or servers that disagreed: that one
+/// stays an error).
+#[must_use]
+pub fn fallback_line(w: &CoreWarning) -> Option<&'static str> {
+    if is_unreachable_fallback(w) {
+        Some(scan_steps::FALLBACK_LINE)
+    } else if is_slow_fallback(w) {
+        Some(scan_steps::SLOW_LINE)
+    } else if is_history_too_large(w) {
+        Some(HISTORY_TOO_LARGE_LINE)
+    } else if is_exchange_failed(w) {
+        Some(EXCHANGE_FAILED_LINE)
+    } else {
+        None
+    }
+}
+
 /// P6-X121: the toast's line for [`is_exchange_failed`]. A restore from words
 /// raises it as well as an import, so it names neither.
 pub const EXCHANGE_FAILED_LINE: &str = "The Electrum servers couldn't finish the request. \
@@ -2181,10 +2199,22 @@ impl AppVm {
             // screen (no error toast, no question); a failure mid-exchange
             // keeps today's warning.
             // P6-X118: a screen that ended first has told it in a toast.
-            if is_unreachable_fallback(w)
-                && (self.first_scan_on_screen() || std::mem::take(&mut self.fallback_told))
-            {
-                continue;
+            // P6-X151: so does one the servers refused, were too slow for or
+            // broke off: its line stays on the screen and goes on to Home's
+            // scan notice (a toast of four seconds was gone before it was read).
+            if let Some(line) = fallback_line(w) {
+                if self.first_scan_on_screen() {
+                    self.onboarding_restore.note_fallback(line);
+                    self.onboarding_import.note_fallback(line);
+                    self.sections.onboarding_restore.dirty = true;
+                    self.sections.onboarding_import.dirty = true;
+                    continue;
+                }
+                if std::mem::take(&mut self.fallback_told) {
+                    continue;
+                }
+                self.home.scan_notice_reason(line);
+                self.sections.home.dirty = true;
             }
             self.push_toast(warning_toast(w));
         }
@@ -2212,12 +2242,12 @@ impl AppVm {
             let mut ended = false;
             if self.onboarding_restore.sync_progress_in(sync, &ctx) {
                 self.finish_restore();
-                self.tell_fallback(self.onboarding_restore.fell_back_unreachable());
+                self.tell_fallback(self.onboarding_restore.fallback_line());
                 ended = true;
             }
             if self.onboarding_import.sync_progress_in(sync, &ctx) {
                 self.finish_import();
-                self.tell_fallback(self.onboarding_import.fell_back_unreachable());
+                self.tell_fallback(self.onboarding_import.fallback_line());
                 ended = true;
             }
             if ended {
@@ -3152,7 +3182,8 @@ impl AppVm {
     /// and the field disable; the window is the dialog's parent). The file
     /// is never read here — its path goes to Core as today; nothing is
     /// logged. P7-W3: the same row serves the wallet file too — its filters
-    /// are `*.dat` (then every file) and its button says "Choose wallet
+    /// are `wallet.dat` and Core's dated backups of it (then every file) and
+    /// its button says "Choose wallet
     /// file…"; the filter follows the picked source.
     pub fn import_choose_requested(&mut self) {
         self.note_activity();
@@ -3265,7 +3296,8 @@ impl AppVm {
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         // P6-X118: and says so when a long scan goes on there.
-        self.home.arm_scan_notice();
+        self.home
+            .arm_scan_notice(self.onboarding_import.fallback_line());
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -3372,7 +3404,8 @@ impl AppVm {
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         // P6-X118: and says so when a long scan goes on there.
-        self.home.arm_scan_notice();
+        self.home
+            .arm_scan_notice(self.onboarding_restore.fallback_line());
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -4752,12 +4785,12 @@ impl AppVm {
     /// scan: its one plain line goes on as a note (the screen often ends
     /// right after the line appears), and Core's own warning, which may
     /// still be on its way, is not shown on top of it.
-    fn tell_fallback(&mut self, unreachable: bool) {
-        self.fallback_told = unreachable;
-        if unreachable {
+    fn tell_fallback(&mut self, line: &'static str) {
+        self.fallback_told = !line.is_empty();
+        if !line.is_empty() {
             self.push_toast(Toast {
                 kind: ToastKind::Warning,
-                message: crate::i18n::tr(scan_steps::FALLBACK_LINE).into_owned(),
+                message: crate::i18n::tr_dyn(line),
                 sticky: false,
             });
         }
@@ -8731,6 +8764,7 @@ impl AppVm {
             o.set_fiat_price(os.fiat_price());
             o.set_update_check(os.update_check());
             o.set_ipfs_sel(os.ipfs_sel().discriminant());
+            o.set_ipfs_on(os.ipfs_sel() != onboarding_services::IpfsSel::Off);
             o.set_error(os.error().into());
             o.set_save_in_flight(os.save_in_flight());
             o.set_saved(os.saved());

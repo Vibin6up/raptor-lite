@@ -265,6 +265,8 @@ pub struct HomeVm {
     scan_notice_due: bool,
     /// P6-X118: the scan notice is up (until OK, Escape, or the scan's end).
     scan_notice: bool,
+    /// P6-X151: why a Fast restore or import scans blocks after all ("" = none).
+    scan_notice_lead: &'static str,
     /// P6-M15 (the owner, 11-21): the wallet has reached a settled steady
     /// state this session — `SteadyState` at the target with nothing
     /// running (no step, pause, retry, error or uncovered range). From then
@@ -333,6 +335,7 @@ impl HomeVm {
             paused_scan: false,
             scan_notice_due: false,
             scan_notice: false,
+            scan_notice_lead: "",
             steady_seen: Cell::new(false),
             peers: None,
             show_peers: true,
@@ -584,10 +587,26 @@ impl HomeVm {
         )
     }
 
-    /// P6-X118: a restore or an import is over on its own screen.
-    pub fn arm_scan_notice(&mut self) {
+    /// P6-X118: a restore or an import is over on its own screen. `lead`:
+    /// why a Fast one scans blocks after all (P6-X151; "" = nothing to say).
+    pub fn arm_scan_notice(&mut self, lead: &'static str) {
         self.scan_notice_due = true;
         self.scan_notice = false;
+        self.scan_notice_lead = lead;
+    }
+
+    /// P6-X151: Core's warning came after the screen ended: a notice that is
+    /// still to come (or up) says why, too.
+    pub fn scan_notice_reason(&mut self, line: &'static str) {
+        if self.scan_notice_due || self.scan_notice {
+            self.scan_notice_lead = line;
+        }
+    }
+
+    /// P6-X151: the notice's first lines ("" = none).
+    #[must_use]
+    pub const fn scan_notice_lead(&self) -> &'static str {
+        self.scan_notice_lead
     }
 
     /// P6-X118: the scan notice is up.
@@ -750,6 +769,9 @@ pub fn write_sync_lines(app: &App, vm: &HomeVm) {
     let (note, words) = scan_note_lines(vm.scan_state(), vm.sync.as_ref());
     let words = if bar.space() { String::new() } else { words };
     g.set_scan_notice_shown(vm.scan_notice_shown());
+    g.set_scan_notice_lead(SharedString::from(crate::i18n::tr_dyn(
+        vm.scan_notice_lead(),
+    )));
     g.set_scan_note_text(SharedString::from(note));
     g.set_scan_progress_text(SharedString::from(words));
 }

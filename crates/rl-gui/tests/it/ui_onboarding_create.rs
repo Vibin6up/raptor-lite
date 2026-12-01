@@ -772,25 +772,40 @@ fn create_verify_step_opens_with_the_first_word_focused() {
     handle.stop();
 }
 
-/// At the default 1024x700 the Outbound services screen's `Done` button sits
-/// completely inside the scroll viewport — no scrolling needed (the IPFS rows
-/// kept far more slack than the rows above). Smaller windows scroll as before.
+/// P6-X151: the Outbound services screen's `Done` button is on screen at every
+/// size, below the cards' scroll viewport, with and without an import's lines
+/// (the owner's test: below the default window's edge, behind a scroll).
 #[test]
-fn outbound_services_done_button_is_inside_at_default_size() {
+fn outbound_services_done_button_is_on_screen_at_every_size() {
     let (app, _vm) = ui_focus::app_at(Screen::OnboardingServices, 1024.0, 700.0);
-    ui_focus::pump();
-    let view =
-        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::steps-scroll")
-            .next()
-            .expect("the scroll viewport");
-    let done =
-        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::done-btn")
-            .next()
-            .expect("the Done button");
-    assert!(
-        ui_focus::Bx::of(&view).holds(&ui_focus::Bx::of(&done)),
-        "Done is fully inside the scroll viewport at 1024x700 (view {:?}, done {:?})",
-        ui_focus::Bx::of(&view),
-        ui_focus::Bx::of(&done)
-    );
+    for (w, h) in [(1024.0, 700.0), (809.0, 700.0), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for lines in [0, 6] {
+            let g = app.global::<rl_gui::OnboardingServices>();
+            let text = "Use only one of the two wallets from now on.";
+            let rows: Vec<slint::SharedString> = (0..lines).map(|_| text.into()).collect();
+            g.set_has_import_warnings(lines > 0);
+            g.set_import_warnings(slint::ModelRc::new(slint::VecModel::from(rows)));
+            for _ in 0..8 {
+                ui_focus::pump();
+            }
+            let find = |id: &str| {
+                let id = format!("OnboardingServicesScreen::{id}");
+                let el = ElementHandle::find_by_element_id(app.as_ref(), &id)
+                    .next()
+                    .unwrap_or_else(|| panic!("{id}"));
+                ui_focus::Bx::of(&el)
+            };
+            let (view, done) = (find("steps-scroll"), find("done-btn"));
+            assert!(
+                done.y >= view.y + view.h && done.y + done.h <= h && done.x + done.w <= w,
+                "{w}x{h}, {lines} lines: Done below the cards (view {view:?}, done {done:?})"
+            );
+            assert!(view.h >= 100.0, "{w}x{h}: room for the cards ({view:?})");
+        }
+    }
 }

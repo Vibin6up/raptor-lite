@@ -20,6 +20,7 @@ import { KitToggle } from "../components/kit.slint"; // P6-X142: the kind switch
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 import { KitFocusRing } from "../components/kit.slint"; // P6-X143: the dates drop-down
+import { KitIcon } from "../components/icons.slint"; // P6-X151: its arrow
 import { KitDatePicker } from "../components/kit.slint"; // P6-X143: the custom day wheels
 import { ExportSideRow } from "../components/day-row.slint"; // P6-X143: the From / To rows
 
@@ -252,13 +253,13 @@ component DatesSelect inherits FocusScope {
         color: Theme.text;
         font-size: Theme.t-body;
     }
-    Text {
-        accessible-role: none;
+    // P6-X151: a vector shape, never a font character (cookbook pattern 31).
+    KitIcon {
         x: root.width - Theme.s3 - self.width;
         y: (root.height - self.height) / 2;
-        text: Activity.dates-open ? "▴" : "▾";
+        key: Activity.dates-open ? "▴" : "▾";
         color: Theme.muted;
-        font-size: Theme.t-body;
+        size: Theme.s4;
     }
     TouchArea {
         mouse-cursor: pointer;
