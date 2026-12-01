@@ -1147,8 +1147,7 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
 /// ingest the keys the restored mnemonic does not cover, and assemble the
 /// [`ImportResult`] from a parsed [`DumpFile`] (either source). `times` is
 /// the creation-time set driving the birthday — the dump passes its lines'
-/// times; the wallet.dat reader passes its keymeta times (`1` = unknown
-/// excluded).
+/// times; the wallet.dat reader passes its keymeta times (`1` = unknown).
 pub(crate) fn import_file(
     file: &DumpFile,
     params: &Params,

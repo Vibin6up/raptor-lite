@@ -68,8 +68,12 @@
 //!
 //! Records the importer discards are never refused for breakage (Core
 //! warns and continues for them): a broken `keymeta` simply means the key
-//! has no metadata (time 1 = unknown), a broken `hdpubkey` is excluded from
-//! the HD check, a broken `watchmeta` means the script has no time.
+//! has no metadata (time 1 = unknown), a broken `hdpubkey` is left out (the
+//! words still regenerate its key), a broken `watchmeta` means the script
+//! has no time. A readable `hdpubkey` whose key the stored seed does not
+//! give, or one without any `hdchain`, is refused
+//! ([`ImportError::HdCorrupt`]): Core throws for it too (CWallet::GetKey,
+//! wallet.cpp:459-480), and its private key is nowhere in the file.
 //!
 //! ## Keys
 //!
@@ -133,14 +137,24 @@
 //! a warning line. An empty words field is allowed (the fallback then
 //! says the keys were imported singly).
 //!
+//! An HD key has no `key` record: Core keeps its public key (`hdpubkey`)
+//! and derives the private one when it needs it (CWallet::GetKey). The
+//! importer derives every one of them as well and treats it like a dump
+//! line (Core's dumpwallet writes them all): its label, its time and its
+//! `hdkeypath` count, and `import_file` then leaves out the ones the words
+//! regenerate and keeps the others. Without usable words every HD key is
+//! therefore still imported, as a key of its own.
+//!
 //! ## Birthday
 //!
-//! The earliest `keymeta` time above 1 (1 = unknown, as Core) drives the
-//! birthday through the shared `birthday_from_times`; a key WITHOUT
-//! `keymeta` makes the birthday unknown (full history) even when other
-//! keys carry times (walletdb.cpp:712-715) — and with no such time the
-//! result has none anyway. A `bestblock` record is a hint only (its tip
-//! hash lands in the header; a block locator carries no height).
+//! The earliest `keymeta` time of every key (HD keys included) drives the
+//! birthday through the shared `birthday_from_times`, as the dump path does.
+//! A key whose time is unknown (no `keymeta`, or a time of 1 or less, which
+//! is what Core writes for an imported private key) counts as 1: the whole
+//! history is scanned, exactly as Core does (UpdateTimeFirstKey,
+//! wallet.cpp:649-658; walletdb.cpp:712-715). A `bestblock` record is a hint
+//! only (its tip hash lands in the header; a block locator carries no
+//! height).
 //!
 //! ## Secrets
 //!
@@ -151,8 +165,9 @@
 //! feature of aes 0.9.3). No `Debug`, `Display` or error text prints one,
 //! and nothing here logs (rule 8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use bitcoin::bip32::{ChildNumber, Xpriv};
 use zeroize::Zeroizing;
 
 use crate::keys::{Keychain, Mnemonic};
@@ -320,7 +335,7 @@ pub fn wallet_dat_is_encrypted(bytes: &[u8]) -> Result<bool, ImportError> {
 
 /// The full `wallet.dat` import (plain AND encrypted wallets): parse, then
 /// run the shared ingest half of every importer. The birthday's time set
-/// is every keymeta time above 1 (1 = unknown, as Core); a `bestblock`
+/// is every key's time (1 = unknown = full history, as Core); a `bestblock`
 /// record is a hint only. `password` and `on_progress` are forwarded to
 /// [`parse_wallet_dat`] (see it).
 pub fn import_wallet_dat(
@@ -330,22 +345,10 @@ pub fn import_wallet_dat(
     on_progress: impl FnMut(u32) -> bool,
 ) -> Result<ImportResult, ImportError> {
     let file = read_main(bytes)?;
-    let (dump, fallback, keymeta_complete) =
-        parse_records(&file.records, params, password, on_progress)?;
-    let mut times: Vec<i64> = dump
-        .keys
-        .iter()
-        .map(|k| k.time)
-        .filter(|&t| t > 1)
-        .collect();
-    // Finding F3 (walletdb.cpp:712-715): a key WITHOUT keymeta makes the
-    // birthday unknown (full history) even when OTHER keys carry times —
-    // missing metadata reads as "created before metadata existed". The
-    // dump path has no such state (every dump key line carries its time),
-    // so it keeps its earliest-time rule unchanged.
-    if !keymeta_complete {
-        times.clear();
-    }
+    let (dump, fallback) = parse_records(&file.records, params, password, on_progress)?;
+    // One unknown time (1) means the whole history, whatever the others
+    // say: an imported private key carries exactly that in Core.
+    let times: Vec<i64> = dump.keys.iter().map(|k| k.time).collect();
     let mut result = super::dumpwallet::import_file(&dump, params, &times)?;
     if let Some(reason) = fallback {
         let line = match reason {
@@ -365,9 +368,7 @@ pub fn import_wallet_dat(
 }
 
 /// Classify every record and build the [`DumpFile`] (plus the HD fallback
-/// reason when an `hdchain` was present but could not be trusted). The
-/// third element is `keymeta_complete`: false once any key record has
-/// no `keymeta` (finding F3 — see `import_wallet_dat`).
+/// reason when an `hdchain` was present but could not be trusted).
 ///
 /// `password` and `on_progress` serve the encrypted path (P7-W1c); a
 /// plain file never touches them (module docs).
@@ -379,7 +380,7 @@ pub(crate) fn parse_records(
     params: &Params,
     password: &str,
     mut on_progress: impl FnMut(u32) -> bool,
-) -> Result<(DumpFile, Option<HdFallback>, bool), ImportError> {
+) -> Result<(DumpFile, Option<HdFallback>), ImportError> {
     // ---- Pass 1: classify ------------------------------------------------
     let mut recs: Vec<Rec> = Vec::with_capacity(records.len());
     let mut unknown: u32 = 0;
@@ -623,15 +624,11 @@ pub(crate) fn parse_records(
     // (scalar, compressed) — for the HD check (B). The scalar rides in
     // Zeroizing (finding F6: this vec was plain `[u8; 32]` before).
     let mut key_scalars: Vec<(Zeroizing<[u8; 32]>, bool)> = Vec::new();
-    // Finding F3: Core keeps a birthday only while every key still has
-    // keymeta (walletdb.cpp:712-715); a key without metadata makes it
-    // unknown (full history).
-    let mut keymeta_complete = true;
+    // The public keys that came with a private key of their own: an
+    // `hdpubkey` for one of them adds nothing.
+    let mut stored: BTreeSet<Vec<u8>> = BTreeSet::new();
     for (parsed, extra) in parsed_keys.into_iter().zip(&key_extras) {
         let m = meta.get(&extra[..]);
-        if m.is_none() {
-            keymeta_complete = false;
-        }
         let time = m.map(|m| m.time).unwrap_or(1);
         let address = Address::p2pkh(Hash160::from_stored(hash160(&parsed.pubkey)))
             .display(params)
@@ -651,6 +648,7 @@ pub(crate) fn parse_records(
             hd_keypath,
             line: 0,
         });
+        stored.insert(parsed.pubkey);
         key_scalars.push((parsed.scalar, parsed.compressed));
     }
 
@@ -742,6 +740,38 @@ pub(crate) fn parse_records(
         }
     }
 
+    hdpubs.retain(|p| !stored.contains(&p.pubkey));
+    let scalars = match &hdchain {
+        Some(chain) => hd_scalars(chain, &hdpubs, params)?,
+        None if hdpubs.is_empty() => Vec::new(),
+        None => return Err(ImportError::HdCorrupt),
+    };
+    for (p, scalar) in hdpubs.iter().zip(&scalars) {
+        let m = meta.get(&pubkey_key(&p.pubkey));
+        let address = Address::p2pkh(Hash160::from_stored(hash160(&p.pubkey)))
+            .display(params)
+            .to_string();
+        let (marker, label) = match names.get(&address) {
+            Some(n) => (KeyMarker::Label, Some(n.value.clone())),
+            None => (KeyMarker::Change, None),
+        };
+        keys.push(DumpKey {
+            wif: Zeroizing::new(wif_encode(&scalar[..], true, params)),
+            time: m.map(|m| m.time).unwrap_or(1),
+            marker,
+            label,
+            address,
+            hd_keypath: Some(format!(
+                "m/44'/{}'/{}'/{}/{}",
+                params.bip44_coin_type,
+                p.account,
+                u32::from(p.change != 0),
+                p.index
+            )),
+            line: 0,
+        });
+    }
+
     let (hd, fallback) = match hdchain {
         None => (None, None),
         Some(chain) => match hd_decision(&chain, &hdpubs, &key_scalars, &meta, params) {
@@ -805,7 +835,6 @@ pub(crate) fn parse_records(
             line_counts: LineCounts::default(),
         },
         fallback,
-        keymeta_complete,
     ))
 }
 
@@ -1382,8 +1411,8 @@ fn parse_hdpubkey(extra: &[u8], value: &[u8]) -> Option<HdPubKey> {
     }
     // CHDPubKey (hdchain.h:137-157): nVersion + CExtPubKey — which is
     // itself serialized as compact(74) + 74 bytes (depth u8 +
-    // fingerprint [4] + child u32le + chainCode [32] + pubkey at offset
-    // 41, pubkey.h:219-231) — + hdchainID + account + change.
+    // fingerprint [4] + child u32 BIG-endian + chainCode [32] + pubkey at
+    // offset 41, pubkey.cpp:250-257) — + hdchainID + account + change.
     if value.len() < 4 + 1 + 74 + 32 + 8 {
         return None;
     }
@@ -1393,7 +1422,7 @@ fn parse_hdpubkey(extra: &[u8], value: &[u8]) -> Option<HdPubKey> {
         return None;
     }
     let ext = &value[4 + c..4 + c + n];
-    let index = u32le(&ext[5..9])?;
+    let index = u32::from_be_bytes(ext[5..9].try_into().ok()?);
     let inner_pub = &ext[41..41 + 33];
     if !valid_pubkey_shape(inner_pub) || inner_pub != pubk {
         return None;
@@ -1406,6 +1435,64 @@ fn parse_hdpubkey(extra: &[u8], value: &[u8]) -> Option<HdPubKey> {
         change,
         index,
     })
+}
+
+/// A public key as the record keys carry it (`CPubKey` on disk: a compact
+/// size, then the bytes; pubkey.h:128-134). Both serialized lengths (33
+/// and 65) fit the one-byte form.
+fn pubkey_key(pubkey: &[u8]) -> Vec<u8> {
+    let mut k = Vec::with_capacity(1 + pubkey.len());
+    k.push(pubkey.len() as u8);
+    k.extend_from_slice(pubkey);
+    k
+}
+
+/// The private key of every `hdpubkey`, in order: derived from the stored
+/// seed at `m/44'/coin'/account'/{0,1}/<index>` (any non-zero
+/// `nChangeIndex` is the internal chain) exactly as Core does on the fly
+/// (CWallet::GetKey, wallet.cpp:453-484; CHDChain::DeriveChildExtKey,
+/// hdchain.cpp:156-197). The derived public key must equal the stored one
+/// for EVERY record — one that does not is a damaged file, never a partial
+/// import. The two unhardened parents are derived once per account and
+/// chain and wiped at the end.
+fn hd_scalars(
+    chain: &HdChain,
+    hdpubs: &[HdPubKey],
+    params: &Params,
+) -> Result<Vec<Zeroizing<[u8; 32]>>, ImportError> {
+    if hdpubs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kc = Keychain::from_seed(&chain.seed, params).map_err(|_| ImportError::HdCorrupt)?;
+    let secp = Secp256k1::new();
+    let mut parents: BTreeMap<(u32, u32), Xpriv> = BTreeMap::new();
+    let mut derive = || -> Option<Vec<Zeroizing<[u8; 32]>>> {
+        let mut out = Vec::with_capacity(hdpubs.len());
+        for p in hdpubs {
+            let at = (p.account, u32::from(p.change != 0));
+            if let std::collections::btree_map::Entry::Vacant(slot) = parents.entry(at) {
+                let mut account = kc.derive_account(p.account).ok()?;
+                let parent = account.derive_priv(&secp, &[ChildNumber::Normal { index: at.1 }]);
+                account.private_key.non_secure_erase();
+                slot.insert(parent.ok()?);
+            }
+            let child = ChildNumber::from_normal_idx(p.index).ok()?;
+            let mut leaf = parents.get(&at)?.derive_priv(&secp, &[child]).ok()?;
+            let pk = secp256k1::PublicKey::from_secret_key(&secp, &leaf.private_key);
+            let scalar = Zeroizing::new(leaf.private_key.secret_bytes());
+            leaf.private_key.non_secure_erase();
+            if pk.serialize()[..] != p.pubkey[..] {
+                return None;
+            }
+            out.push(scalar);
+        }
+        Some(out)
+    };
+    let out = derive();
+    for parent in parents.values_mut() {
+        parent.private_key.non_secure_erase();
+    }
+    out.ok_or(ImportError::HdCorrupt)
 }
 
 /// The card's HD decision (point 4): the stored `hdchain` becomes an
@@ -1466,7 +1553,7 @@ fn hd_decision(
         };
         let pk = secp256k1::PublicKey::from_secret_key(&secp, &secret);
         let steps = match meta
-            .get(&pk.serialize().to_vec())
+            .get(&pubkey_key(&pk.serialize()))
             .and_then(|m| m.origin.as_deref())
         {
             Some(steps) if steps.len() == 5 => steps,
@@ -1629,8 +1716,7 @@ mod tests {
         let mut recs = vec![key_rec(&s, true, true)];
         recs.push(rec("futuretype", b"xyz", b"zz"));
         recs.push((vec![0x00], Zeroizing::new(vec![0u8]))); // empty type
-        let (file, fb, _) =
-            parse_records(&recs, &P, "", |_| true).expect("unknown types are skipped");
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("unknown types are skipped");
         assert_eq!(file.keys.len(), 1);
         assert!(fb.is_none());
     }
@@ -2059,7 +2145,7 @@ mod tests {
         let mut ext = Vec::new();
         ext.push(1); // depth
         ext.extend_from_slice(&[0u8; 4]); // fingerprint
-        ext.extend_from_slice(&0u32.to_le_bytes()); // child
+        ext.extend_from_slice(&0u32.to_be_bytes()); // child
         ext.extend_from_slice(&[7u8; 32]); // chainCode
         ext.extend_from_slice(&leaf); // pubkey
         let mut hv = Vec::new();
@@ -2077,7 +2163,7 @@ mod tests {
             ),
             rec("hdpubkey", &pk_field(&leaf), &hv),
         ];
-        let (file, fb, _) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("ok");
         assert!(fb.is_none());
         let hd = file.hd.as_ref().expect("HD section");
         assert_eq!(
@@ -2108,7 +2194,7 @@ mod tests {
             b"",
             &hdchain_value(WORDS, "", &other, &[(0, 1, 1)]),
         )];
-        let (file, fb, _) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("ok");
         assert_eq!(fb, Some(HdFallback::SeedMismatch));
         assert!(file.hd.is_none());
     }
@@ -2145,17 +2231,241 @@ mod tests {
             ),
             rec("hdpubkey", &pk_field(&leaf1), &hv),
         ];
-        let (file, fb, _) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("ok");
         assert_eq!(fb, Some(HdFallback::NoMatchingKey));
         assert!(file.hd.is_none());
+        assert_eq!(file.keys.len(), 1, "the key itself is kept");
+    }
+
+    /// An `hdpubkey` record for `pubkey` at account / change / index.
+    fn hdpub_rec(
+        pubkey: &[u8],
+        account: u32,
+        change: u32,
+        index: u32,
+    ) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+        let mut v = Vec::new();
+        v.extend_from_slice(&1i32.to_le_bytes());
+        v.push(74); // compact(74) + CExtPubKey
+        v.push(5); // depth
+        v.extend_from_slice(&[0u8; 4]); // fingerprint
+        v.extend_from_slice(&index.to_be_bytes());
+        v.extend_from_slice(&[7u8; 32]); // chainCode
+        v.extend_from_slice(pubkey);
+        v.extend_from_slice(&[3u8; 32]); // hdchainID
+        v.extend_from_slice(&account.to_le_bytes());
+        v.extend_from_slice(&change.to_le_bytes());
+        rec("hdpubkey", &pk_field(pubkey), &v)
+    }
+
+    fn leaf(kc: &Keychain, account: u32, internal: bool, index: u32) -> Vec<u8> {
+        kc.pubkey_at(account, internal, index)
+            .expect("leaf")
+            .serialize()
+            .to_vec()
+    }
+
+    /// The 12-byte `keymeta` value of a key without an origin.
+    fn meta_rec(pubkey: &[u8], time: i64) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+        let mut v = 1i32.to_le_bytes().to_vec();
+        v.extend_from_slice(&time.to_le_bytes());
+        rec("keymeta", &pk_field(pubkey), &v)
+    }
+
+    fn name_rec(address: &str, label: &str) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+        rec(
+            "name",
+            &pk_field(address.as_bytes()),
+            &pk_field(label.as_bytes()),
+        )
+    }
+
+    /// HD keys have no `key` record; their labels, times and paths count
+    /// all the same, and the ones the words regenerate are not stored twice.
+    #[test]
+    fn hd_keys_keep_their_labels_and_the_birthday() {
+        let seed = seed_of(WORDS, "");
+        let kc = Keychain::from_seed(&seed, &P).expect("kc");
+        let (a, b, c) = (
+            leaf(&kc, 0, false, 0),
+            leaf(&kc, 0, false, 1),
+            leaf(&kc, 0, true, 0),
+        );
+        let addr_b = kc.address(0, false, 1, &P).expect("address");
+        let t0 = 1_700_000_000i64;
+        let mut recs = vec![
+            rec(
+                "hdchain",
+                b"",
+                &hdchain_value(WORDS, "", &seed, &[(0, 2, 1)]),
+            ),
+            hdpub_rec(&a, 0, 0, 0),
+            hdpub_rec(&b, 0, 0, 1),
+            hdpub_rec(&c, 0, 1, 0),
+            meta_rec(&a, t0 + 500),
+            meta_rec(&b, t0),
+            meta_rec(&c, t0 + 900),
+            name_rec(&addr_b, "Rent"),
+        ];
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        assert_eq!(fb, None);
+        assert_eq!(file.keys.len(), 3);
+        assert_eq!(
+            file.keys[2].hd_keypath.as_deref(),
+            Some(format!("m/44'/{}'/0'/1/0", P.bip44_coin_type).as_str())
+        );
+        let times: Vec<i64> = file.keys.iter().map(|k| k.time).collect();
+        assert_eq!(times, vec![t0 + 500, t0, t0 + 900]);
+        let res = super::super::dumpwallet::import_file(&file, &P, &times).expect("import");
+        assert!(res.hd.is_some());
+        assert!(res.imported.is_empty(), "the words give these keys");
+        assert_eq!(res.labels.len(), 1);
+        assert_eq!(res.labels[0].address, addr_b);
+        assert_eq!(res.labels[0].label, "Rent");
+        assert_eq!(
+            res.birthday,
+            super::super::birthday::birthday_from_times(&[t0])
+        );
+        assert!(res.birthday.is_some());
+
+        // One HD key without keymeta: the whole history, as in Core.
+        recs.remove(4);
+        let (file, _) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        assert_eq!(file.keys[0].time, 1);
+    }
+
+    /// No usable words (a wallet made with `-hdseed`): the HD keys have no
+    /// other place than the seed, so every one is imported as its own key.
+    #[test]
+    fn hd_keys_without_words_are_all_imported() {
+        let seed = seed_of(WORDS, "");
+        let kc = Keychain::from_seed(&seed, &P).expect("kc");
+        let recs = vec![
+            rec("hdchain", b"", &hdchain_value("", "", &seed, &[(0, 2, 1)])),
+            hdpub_rec(&leaf(&kc, 0, false, 0), 0, 0, 0),
+            hdpub_rec(&leaf(&kc, 0, false, 1), 0, 0, 1),
+            hdpub_rec(&leaf(&kc, 0, true, 0), 0, 1, 0),
+        ];
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        assert_eq!(fb, Some(HdFallback::NoMnemonic));
+        assert!(file.hd.is_none());
+        let res = super::super::dumpwallet::import_file(&file, &P, &[]).expect("import");
+        let got: BTreeSet<String> = res
+            .imported
+            .addresses(&P)
+            .expect("addresses")
+            .into_iter()
+            .collect();
+        let want: BTreeSet<String> = [(false, 0), (false, 1), (true, 0)]
+            .into_iter()
+            .map(|(i, n)| kc.address(0, i, n, &P).expect("address"))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// Keys of another account are not on the paths the words restore
+    /// here: they are kept as keys of their own. A key that also has a
+    /// `key` record counts once.
+    #[test]
+    fn hd_keys_outside_the_first_account_are_imported() {
+        let seed = seed_of(WORDS, "");
+        let kc = Keychain::from_seed(&seed, &P).expect("kc");
+        let other = kc.derive_key(1, false, 4).expect("leaf");
+        let scalar = other.private_key.secret_bytes();
+        let recs = vec![
+            rec(
+                "hdchain",
+                b"",
+                &hdchain_value(WORDS, "", &seed, &[(0, 1, 0), (1, 5, 0)]),
+            ),
+            hdpub_rec(&leaf(&kc, 0, false, 0), 0, 0, 0),
+            hdpub_rec(&leaf(&kc, 1, false, 3), 1, 0, 3),
+            hdpub_rec(&leaf(&kc, 1, false, 4), 1, 0, 4),
+            rec(
+                "key",
+                &pk_field(&leaf(&kc, 1, false, 4)),
+                &key_value(&scalar, true, true),
+            ),
+        ];
+        let (file, fb) = parse_records(&recs, &P, "", |_| true).expect("ok");
+        assert_eq!(fb, None);
+        assert_eq!(file.keys.len(), 3);
+        let res = super::super::dumpwallet::import_file(&file, &P, &[]).expect("import");
+        let got: BTreeSet<String> = res
+            .imported
+            .addresses(&P)
+            .expect("addresses")
+            .into_iter()
+            .collect();
+        let want: BTreeSet<String> = [3, 4]
+            .into_iter()
+            .map(|n| kc.address(1, false, n, &P).expect("address"))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// An HD key the seed does not give, a hardened index, or HD keys with
+    /// no chain at all: refused, never a partial import.
+    #[test]
+    fn hd_keys_the_seed_does_not_give_are_refused() {
+        let seed = seed_of(WORDS, "");
+        let kc = Keychain::from_seed(&seed, &P).expect("kc");
+        let chain = || {
+            rec(
+                "hdchain",
+                b"",
+                &hdchain_value(WORDS, "", &seed, &[(0, 2, 0)]),
+            )
+        };
+        let first = || hdpub_rec(&leaf(&kc, 0, false, 0), 0, 0, 0);
+        for (what, recs) in [
+            (
+                "another key",
+                vec![
+                    chain(),
+                    first(),
+                    hdpub_rec(&pubkey_of(&[9u8; 32], true), 0, 0, 1),
+                ],
+            ),
+            (
+                "another account",
+                vec![
+                    chain(),
+                    first(),
+                    hdpub_rec(&leaf(&kc, 0, false, 1), 2, 0, 1),
+                ],
+            ),
+            (
+                "hardened index",
+                vec![
+                    chain(),
+                    first(),
+                    hdpub_rec(&leaf(&kc, 0, false, 1), 0, 0, 0x8000_0001),
+                ],
+            ),
+            (
+                "hardened account",
+                vec![
+                    chain(),
+                    first(),
+                    hdpub_rec(&leaf(&kc, 0, false, 1), 0x8000_0000, 0, 1),
+                ],
+            ),
+            ("no chain", vec![first()]),
+        ] {
+            assert_eq!(
+                parse_records(&recs, &P, "", |_| true).unwrap_err(),
+                ImportError::HdCorrupt,
+                "{what}"
+            );
+        }
     }
 
     #[test]
     fn hd_no_words_falls_back_singly() {
         let seed = seed_of(WORDS, "");
         let v = hdchain_value("", "", &seed, &[(0, 1, 1)]);
-        let (file, fb, _) =
-            parse_records(&[rec("hdchain", b"", &v)], &P, "", |_| true).expect("ok");
+        let (file, fb) = parse_records(&[rec("hdchain", b"", &v)], &P, "", |_| true).expect("ok");
         assert_eq!(fb, Some(HdFallback::NoMnemonic));
         assert!(file.hd.is_none());
     }
@@ -2213,118 +2523,44 @@ mod tests {
 
     // ---- birthday -------------------------------------------------------------
 
-    #[test]
-    fn birthday_is_earliest_time_above_one() {
-        let s1 = scalar(0x40);
-        let s2 = scalar(0x41);
-        let tm = |t: i64| {
-            let mut v = Vec::new();
-            v.extend_from_slice(&1i32.to_le_bytes());
-            v.extend_from_slice(&t.to_le_bytes());
-            v
-        };
-        let mk = |s: &[u8; 32], t: i64| {
-            let pk = pk_field(&pubkey_of(s, true));
-            vec![
-                rec("key", &pk, &key_value(s, true, true)),
-                rec("keymeta", &pk, &tm(t)),
-            ]
-        };
-        let recs: Vec<_> = mk(&s1, 1_600_000_000)
-            .into_iter()
-            .chain(mk(&s2, 1_650_000_000))
-            .chain(mk(&scalar(0x42), 1)) // unknown time — excluded
-            .collect();
-        let (file, _, _) = parse_records(&recs, &P, "", |_| true).expect("ok");
-        let times: Vec<i64> = file
-            .keys
-            .iter()
-            .map(|k| k.time)
-            .filter(|&t| t > 1)
-            .collect();
-        let b = super::super::birthday::birthday_from_times(&times).expect("birthday");
-        assert_eq!(b, 1_600_000_000 - 86_400);
-        // All-unknown → none.
-        let recs: Vec<_> = mk(&s1, 1).into_iter().chain(mk(&s2, 0)).collect();
-        let (file, _, _) = parse_records(&recs, &P, "", |_| true).expect("ok");
-        let times: Vec<i64> = file
-            .keys
-            .iter()
-            .map(|k| k.time)
-            .filter(|&t| t > 1)
-            .collect();
-        assert!(super::super::birthday::birthday_from_times(&times).is_none());
+    fn birthday_of(recs: &[(Vec<u8>, Zeroizing<Vec<u8>>)]) -> Option<i64> {
+        let (file, _) = parse_records(recs, &P, "", |_| true).expect("ok");
+        let times: Vec<i64> = file.keys.iter().map(|k| k.time).collect();
+        super::super::birthday::birthday_from_times(&times)
     }
 
-    /// Finding F3: a key WITHOUT `keymeta` makes the birthday unknown
-    /// (full history), as Core does (walletdb.cpp:712-715) — even when
-    /// the other keys carry times. With metadata on all keys the
-    /// earliest time stands.
+    /// Core's rule (UpdateTimeFirstKey, wallet.cpp:649-658): the earliest
+    /// time, and the whole history as soon as ONE key's time is unknown: 1
+    /// (an imported private key), 0, or no `keymeta` at all.
     #[test]
-    fn a_key_without_keymeta_voids_the_birthday() {
-        let s1 = scalar(0x43);
-        let s2 = scalar(0x44);
-        let tm = |t: i64| {
-            let mut v = Vec::new();
-            v.extend_from_slice(&1i32.to_le_bytes());
-            v.extend_from_slice(&t.to_le_bytes());
-            v
+    fn one_unknown_time_means_the_whole_history() {
+        let (s1, s2, s3) = (scalar(0x40), scalar(0x41), scalar(0x42));
+        let key = |s: &[u8; 32]| {
+            rec(
+                "key",
+                &pk_field(&pubkey_of(s, true)),
+                &key_value(s, true, true),
+            )
         };
-        // Two keys, one without keymeta → the completeness flag is false.
-        let recs: Vec<_> = vec![
-            rec(
-                "key",
-                &pk_field(&pubkey_of(&s1, true)),
-                &key_value(&s1, true, true),
-            ),
-            rec(
-                "keymeta",
-                &pk_field(&pubkey_of(&s1, true)),
-                &tm(1_600_000_000),
-            ),
-            rec(
-                "key",
-                &pk_field(&pubkey_of(&s2, true)),
-                &key_value(&s2, true, true),
-            ),
+        let meta = |s: &[u8; 32], t: i64| meta_rec(&pubkey_of(s, true), t);
+        let mut recs = vec![
+            key(&s1),
+            meta(&s1, 1_650_000_000),
+            key(&s2),
+            meta(&s2, 1_600_000_000),
         ];
-        let (file, _fb, complete) = parse_records(&recs, &P, "", |_| true).expect("ok");
-        assert!(!complete, "a key without keymeta voids the birthday");
-        assert_eq!(file.keys[0].time, 1_600_000_000);
-        assert_eq!(file.keys[1].time, 1); // unknown time for the meta-less key
-        // Both keys with keymeta → complete, and the earliest time stands.
-        let recs: Vec<_> = vec![
-            rec(
-                "key",
-                &pk_field(&pubkey_of(&s1, true)),
-                &key_value(&s1, true, true),
-            ),
-            rec(
-                "keymeta",
-                &pk_field(&pubkey_of(&s1, true)),
-                &tm(1_600_000_000),
-            ),
-            rec(
-                "key",
-                &pk_field(&pubkey_of(&s2, true)),
-                &key_value(&s2, true, true),
-            ),
-            rec(
-                "keymeta",
-                &pk_field(&pubkey_of(&s2, true)),
-                &tm(1_650_000_000),
-            ),
-        ];
-        let (file, _fb, complete) = parse_records(&recs, &P, "", |_| true).expect("ok");
-        assert!(complete, "all keys have keymeta");
-        let times: Vec<i64> = file
-            .keys
-            .iter()
-            .map(|k| k.time)
-            .filter(|&t| t > 1)
-            .collect();
-        let b = super::super::birthday::birthday_from_times(&times).expect("birthday");
-        assert_eq!(b, 1_600_000_000 - 86_400);
+        assert_eq!(birthday_of(&recs), Some(1_600_000_000 - 86_400));
+        recs.push(key(&s3));
+        assert_eq!(birthday_of(&recs), Some(0), "no keymeta");
+        for unknown in [1, 0, -5] {
+            recs.push(meta(&s3, unknown));
+            assert_eq!(birthday_of(&recs), Some(0), "time {unknown}");
+            recs.pop();
+        }
+        recs.push(meta(&s3, 1_500_000_000));
+        assert_eq!(birthday_of(&recs), Some(1_500_000_000 - 86_400));
+        // No key at all: no birthday of its own.
+        assert_eq!(birthday_of(&[]), None);
     }
 
     // ---- the real fixture ------------------------------------------------------
@@ -2822,7 +3058,7 @@ mod tests {
             mkey_rec(1, salt, 0, 2, &encrypt_cbc(&k, &iv, &key)),
             chdchain_crypted_rec(&seed, "", "", &[(0, 1, 0)], &key),
         ];
-        let (_file, fb, _complete) = parse_records(&recs, &P, "pw", |_| true).expect("parses");
+        let (_file, fb) = parse_records(&recs, &P, "pw", |_| true).expect("parses");
         assert_eq!(fb, Some(HdFallback::NoMnemonic));
     }
 
@@ -2838,7 +3074,7 @@ mod tests {
             mkey_rec(1, salt, 0, 2, &encrypt_cbc(&k, &iv, &k[..])),
             ckey_rec(&pk, &s, &k),
         ];
-        let (file, _, _) = parse_records(&recs, &P, "secretpw", |_| true).expect("ok");
+        let (file, _) = parse_records(&recs, &P, "secretpw", |_| true).expect("ok");
         let dbg = format!("{file:?}");
         assert!(!dbg.contains(&wif), "wif in DumpKey Debug");
         assert!(!dbg.contains(&hex), "hex in DumpFile Debug");
@@ -2891,7 +3127,7 @@ mod tests {
         let wif = wif_encode(&s, true, &P);
         let hex = hex_of(&s);
         // Filled Debug output.
-        let (file, _, _) = parse_records(&[key_rec(&s, true, true)], &P, "", |_| true).expect("ok");
+        let (file, _) = parse_records(&[key_rec(&s, true, true)], &P, "", |_| true).expect("ok");
         let dbg = format!("{file:?}");
         assert!(!dbg.contains(&wif), "wif in DumpKey Debug");
         assert!(!dbg.contains(&hex), "hex in DumpFile Debug");
