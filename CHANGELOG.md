@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A fast import's time limit follows the work, and it says when a server is slow.
 - The proof-of-work check uses the processor's AES instructions: more than twice as fast (measured 2.3 times).
 - A new wallet starts at a checkpoint of November 2026 (block 1,480,000), so the check in the background is much shorter.
+- A peer that does not answer no longer holds up the end of a first sync (up to 40 seconds before).
 - Send all says once per kind what stays in the wallet. A large amount shrinks to fit a narrow window. Home keeps the
   last price for 30 minutes.
 - The first-run forms keep the reason for a refusal in view, and say in plain words what was wrong.

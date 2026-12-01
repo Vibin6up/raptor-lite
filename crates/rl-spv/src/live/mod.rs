@@ -6275,14 +6275,14 @@ impl LiveNet {
     /// warning on stderr.
     ///
     /// With nothing stored yet (`tip_height` `None`, or a tip still
-    /// below `cold_base` — a fresh cold start with only pre-headers)
+    /// below `fork_floor` — a fresh cold start with only pre-headers)
     /// there is no block to have gone, so this is a no-op.
     async fn resolve_fork(
         &self,
         fetcher: &TcpSegmentFetcher,
         results: &[(Endpoint, Option<u64>, u64)],
         store: &mut Store,
-        cold_base: u64,
+        fork_floor: u64,
         remaining: Duration,
     ) -> Result<Option<u64>, LiveError> {
         // P4F-10 (Fable F019): the probe opens a fresh `getheaders`
@@ -6304,7 +6304,7 @@ impl LiveNet {
         let Some(tip) = store.dat.tip_height() else {
             return Ok(None);
         };
-        if tip < cold_base {
+        if tip < fork_floor {
             return Ok(None);
         }
         let base = store.dat.base_height();
