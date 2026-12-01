@@ -9,9 +9,10 @@
 //!   persists (labels / scan ranges / birthday + HD material).
 //! - [`wallet_dat`] — a Core `wallet.dat` file (Berkeley DB, read by the
 //!   private `bdb` reader): every record classified, a plain wallet's
-//!   keys / HD chain / scripts parsed into the same `DumpFile`, then the
-//!   shared ingest half (`dumpwallet::import_file`) runs unchanged
-//!   (P7-W1b; encrypted files are refused).
+//!   keys / HD chain / scripts parsed into the same `DumpFile`, and an
+//!   encrypted wallet's `ckey`/`chdchain` records decrypted with the
+//!   password (P7-W1b; P7-W1c) — then the shared ingest half
+//!   (`dumpwallet::import_file`) runs unchanged.
 //! - [`wif`] — standalone WIF import: decode → B2's imported pseudo-account;
 //!   the birthday is user-given or full history — never "now".
 //! - [`birthday`] — earliest key-creation time − 1 day, plus Core's
@@ -27,6 +28,7 @@ mod bdb;
 pub mod birthday;
 pub mod dumpwallet;
 pub mod errors;
+mod wallet_crypt;
 pub mod wallet_dat;
 pub mod wif;
 

@@ -77,10 +77,35 @@ pub enum ImportError {
     #[error("wallet.dat record of type `{rtype}` is malformed")]
     MalformedRecord { rtype: &'static str },
 
-    /// The wallet is encrypted — an `mkey`, `ckey` or `chdchain` record is
-    /// present (P7-W1b: the next card opens those).
-    #[error("wallet.dat is encrypted")]
-    Encrypted,
+    /// The encrypted wallet's password does not open it (P7-W1c): no
+    /// `mkey` record's derived key opened the first `ckey` (or the
+    /// CheckKey round trip), including bad padding and a key that does not
+    /// match its public key. One error for all of them — no key material
+    /// is named, so this is the only thing the caller may say.
+    #[error("wallet.dat: wrong password")]
+    WrongPassword,
+
+    /// Two `mkey` records carry the same `nID` (P7-W1c) — Core calls this
+    /// a damaged wallet ("duplicate CMasterKey id", walletdb.cpp:406-409).
+    #[error("wallet.dat carries two master-key records with id {id}")]
+    DuplicateMkey { id: u32 },
+
+    /// An `mkey` record's `nDerivationMethod` is not 0 (P7-W1c): method 0
+    /// is the only one this build implements (Core's SetKey refuses the
+    /// others, crypter.cpp:60-101).
+    #[error("wallet.dat master-key record uses unsupported derivation method {method}")]
+    UnsupportedMethod { method: u32 },
+
+    /// An `mkey` record's `nDeriveIterations` is unusable (P7-W1c): 0, or
+    /// above the 100,000,000 cap a crafted file must not cross (it would
+    /// hang the app). Refused before any SHA runs.
+    #[error("wallet.dat master-key record has an unusable iteration count")]
+    BadKdfIterations { iterations: u32 },
+
+    /// The caller cancelled the (slow) key derivation (P7-W1c) through its
+    /// progress callback.
+    #[error("wallet.dat import cancelled")]
+    Cancelled,
 
     /// Both plain `key` and `ckey` records are present — Core never leaves
     /// both on disk, so the file is a torn encrypt (P7-W1b, W0 P8).
@@ -99,15 +124,17 @@ pub enum ImportError {
     )]
     TooNew { minversion: i32, latest: i32 },
 
-    /// A `key` record whose private key will not parse (P7-W1b): not the
-    /// 214/279-byte DER form, a broken DER prefix, or a scalar that fails
-    /// secp256k1 verification. No bytes are echoed.
+    /// A `key` or `ckey` record whose private key will not parse (P7-W1b,
+    /// P7-W1c): for a `key`, not the 214/279-byte DER form, a broken DER
+    /// prefix, or a scalar that fails secp256k1 verification; for a
+    /// `ckey`, a broken crypted scalar (bad padding, wrong length, invalid
+    /// scalar). No bytes are echoed.
     #[error("wallet.dat key record carries a corrupt private key")]
     KeyCorrupt,
 
-    /// A `key` record's public key does not match its private key — the
-    /// point is always derived and compared, even when the stored hash
-    /// matches (P7-W1b).
+    /// A `key` or `ckey` record's public key does not match its private
+    /// key — the point is always derived and compared, even when the
+    /// stored hash matches (P7-W1b; P7-W1c for every crypted key).
     #[error("wallet.dat key record: derived public key does not match")]
     KeyPubkeyMismatch,
 
@@ -116,8 +143,10 @@ pub enum ImportError {
     #[error("wallet.dat key record: stored hash does not match")]
     KeyHashMismatch,
 
-    /// An `hdchain` record is damaged (P7-W1b): wrong version, seed does
-    /// not match its stored id, or the value is truncated.
+    /// An `hdchain` or `chdchain` record is damaged (P7-W1b; P7-W1c):
+    /// wrong version, seed that does not match its stored id, truncated
+    /// value, or — for a `chdchain` — a crypted field that will not
+    /// decrypt with the selected master key.
     #[error("wallet.dat hdchain record is damaged")]
     HdCorrupt,
 }
