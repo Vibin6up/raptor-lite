@@ -220,11 +220,8 @@ impl Rng {
     }
 }
 
-/// Restores the AES path switch to auto on drop: the switch is global and
-/// the tests in this binary run on parallel threads, so no test leaves a
-/// forced mode behind. (Both paths produce identical bytes, so a
-/// mid-test flip cannot change any result — this is hygiene, not
-/// correctness.)
+/// Restores the AES path switch to auto on drop. The switch is per thread,
+/// so the tests of this binary don't change each other's path.
 struct ModeGuard;
 
 impl ModeGuard {
@@ -236,6 +233,18 @@ impl ModeGuard {
 impl Drop for ModeGuard {
     fn drop(&mut self) {
         gr_hw_mode_set(HW_AUTO);
+    }
+}
+
+/// The CPU has the AES instructions (asked apart from the code under test).
+fn cpu_has_aes() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("aes")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
     }
 }
 
@@ -347,8 +356,10 @@ fn hw_sw_differential_300_headers() {
     let headers = random_headers_reaching_all_flavors(300, 0x5E5E_5752_3030);
     for header in &headers {
         assert_eq!(gr_hw_mode_set(HW_FORCE_SW), HW_FORCE_SW);
+        assert_eq!(gr_hw_active(), 0);
         let sw = pow_hash(header);
         assert_eq!(gr_hw_mode_set(HW_FORCE_HW), HW_FORCE_HW);
+        assert_eq!(gr_hw_active(), i32::from(cpu_has_aes()));
         let hw = pow_hash(header);
         assert_eq!(sw, hw, "hardware/software AES disagree on a header");
     }
@@ -457,18 +468,15 @@ fn eight_threads_agree_with_single_thread() {
     }
 }
 
-/// The mode switch itself: stored-mode round-trips and the active flag is
-/// binary. (Asserts only values returned by the switch calls themselves,
-/// so it cannot race the other tests' concurrent mode changes.)
+/// The mode switch itself: stored-mode round-trips, and the hardware path
+/// is on exactly when the CPU has AES (a detection that quietly says no
+/// would only cost speed, so nothing else would notice it).
 #[test]
 fn hw_mode_switch_round_trips() {
     let _guard = ModeGuard::take();
     assert_eq!(gr_hw_mode_set(HW_FORCE_SW), HW_FORCE_SW);
     assert_eq!(gr_hw_mode_set(HW_FORCE_HW), HW_FORCE_HW);
-    let active = gr_hw_active();
-    assert!(
-        active == 0 || active == 1,
-        "active flag is binary: {active}"
-    );
+    assert_eq!(gr_hw_active(), i32::from(cpu_has_aes()));
     assert_eq!(gr_hw_mode_set(HW_AUTO), HW_AUTO);
+    assert_eq!(gr_hw_active(), i32::from(cpu_has_aes()));
 }

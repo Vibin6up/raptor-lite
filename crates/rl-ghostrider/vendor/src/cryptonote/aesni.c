@@ -137,7 +137,11 @@ static int gr_detect_aes(void) {
 /* One detection at first use; the result lives in a single atomic so every
  * thread (and the concurrent-tests guarantee) reads the same value. */
 static _Atomic int gr_aes_hw_cache = -1;
-static _Atomic int gr_aes_test_mode = GR_AES_AUTO;
+#if defined(__GNUC__) || defined(__clang__)
+static __thread int gr_aes_test_mode = GR_AES_AUTO;
+#else
+static int gr_aes_test_mode = GR_AES_AUTO;
+#endif
 
 int gr_aes_hw_available(void)
 {
@@ -159,7 +163,8 @@ int gr_aes_hw_available(void)
 }
 
 /* Test-only: 0 = auto (default, production), 1 = force the hardware
- * version, 2 = force the software version. A forced hardware mode still
+ * version, 2 = force the software version, for the calling thread only
+ * (tests run side by side). A forced hardware mode still
  * falls back to software on a CPU without AES (there is nothing to run).
  * Production code never calls this; the vector tests use it to prove both
  * implementations agree. */
@@ -168,12 +173,12 @@ void gr_aes_set_test_mode(int mode)
     if (mode != GR_AES_HW && mode != GR_AES_SW) {
         mode = GR_AES_AUTO;
     }
-    atomic_store_explicit(&gr_aes_test_mode, mode, memory_order_release);
+    gr_aes_test_mode = mode;
 }
 
 int gr_aes_get_test_mode(void)
 {
-    return atomic_load_explicit(&gr_aes_test_mode, memory_order_acquire);
+    return gr_aes_test_mode;
 }
 
 /* 1 if a hash call right now would take the hardware path (forced HW on a
