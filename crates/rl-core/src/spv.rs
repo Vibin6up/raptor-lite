@@ -4550,7 +4550,7 @@ impl SpvRuntime {
         if self.batch_tx_open {
             return;
         }
-        let Some(l) = self.ledger.as_ref() else {
+        let Some(l) = self.ledger.as_mut() else {
             return;
         };
         let conn = l.db().conn();
@@ -4558,7 +4558,11 @@ impl SpvRuntime {
             return;
         }
         match cached(conn, "BEGIN IMMEDIATE").and_then(|mut s| s.execute([])) {
-            Ok(_) => self.batch_tx_open = true,
+            Ok(_) => {
+                self.batch_tx_open = true;
+                // P6-X150: until the transaction ends.
+                l.hold_header_times();
+            }
             Err(e) => {
                 eprintln!(
                     "spv: opening the scan batch transaction failed ({e}); applying per event"
@@ -4577,9 +4581,10 @@ impl SpvRuntime {
         if !std::mem::take(&mut self.batch_tx_open) {
             return Ok(());
         }
-        let Some(l) = self.ledger.as_ref() else {
+        let Some(l) = self.ledger.as_mut() else {
             return Ok(());
         };
+        l.release_header_times();
         let conn = l.db().conn();
         // A statement inside the batch rolled the whole transaction back
         // (`RAISE(ROLLBACK)`, a full disk, an I/O error): it is gone.
@@ -4624,9 +4629,10 @@ impl SpvRuntime {
     fn abandon_scan_batch(&mut self) {
         self.scan_batch = None;
         self.batch_tx_open = false;
-        let Some(l) = self.ledger.as_ref() else {
+        let Some(l) = self.ledger.as_mut() else {
             return;
         };
+        l.release_header_times();
         let conn = l.db().conn();
         if conn.is_autocommit() {
             return;
@@ -8696,32 +8702,15 @@ impl SpvRuntime {
         height: u64,
         expected: Hash256,
     ) -> Result<(), CoreError> {
-        let Some(dir) = self.chain_dir.clone() else {
+        let Some(time) = self.verified_header_time(height, expected) else {
             return Ok(());
         };
-        // P4F-15 (finding 031): the round's shared store — one read
-        // against the warm handle (no open per verified header); the
-        // decode happens inside the handle (a `raw_at` slice cannot
-        // outlive the call).
-        let Some(header) = rl_spv::live::shared_store::SharedStore::for_dir(&dir)
-            .with_store(|store| {
-                let raw = store.dat.raw_at(height)?;
-                BlockHeader::decode(&mut Decoder::new(&raw)).ok()
-            })
-            .ok()
-            .flatten()
-        else {
-            return Ok(());
-        };
-        if header.hash() != expected {
-            return Ok(());
-        }
         let in_tx = self.batch_tx_open;
         let Some(ledger) = self.ledger.as_mut() else {
             return Ok(());
         };
         ledger
-            .note_header_times(std::slice::from_ref(&(height, header.time as i64)))
+            .note_header_times(&[(height, time)])
             .map_err(map_ledger)?;
         // P6-V41a: autocommit outside a batch (its save and its counter
         // bump), part of the batch transaction inside one.
@@ -8729,6 +8718,62 @@ impl SpvRuntime {
             bump(|c| c.txs_committed += 2);
         }
         Ok(())
+    }
+
+    /// The time of the stored header at `height`, when its hash is `expected`
+    /// (the half of [`Self::note_verified_header_time`] that reads).
+    fn verified_header_time(&self, height: u64, expected: Hash256) -> Option<i64> {
+        let dir = self.chain_dir.as_ref()?;
+        // P4F-15 (finding 031): the round's shared store — one read
+        // against the warm handle (no open per verified header); the
+        // decode happens inside the handle (a `raw_at` slice cannot
+        // outlive the call).
+        let header = rl_spv::live::shared_store::SharedStore::for_dir(dir)
+            .with_store(|store| {
+                let raw = store.dat.raw_at(height)?;
+                BlockHeader::decode(&mut Decoder::new(&raw)).ok()
+            })
+            .ok()
+            .flatten()?;
+        (header.hash() == expected).then_some(header.time as i64)
+    }
+
+    /// P6-X150: the block times of a batch's wallet txs, stored in ONE write
+    /// at the start of the batch's transaction. Each event's own
+    /// [`Self::note_verified_header_time`] then finds its time stored and
+    /// writes nothing; it still writes for a tx that only an earlier event of
+    /// the batch makes the wallet's. Outside a batch transaction this does
+    /// nothing.
+    fn note_batch_header_times(&mut self, events: &[SpvEvent]) -> Result<(), CoreError> {
+        if !self.batch_tx_open {
+            return Ok(());
+        }
+        let mut rows: Vec<(u64, i64)> = Vec::new();
+        for ev in events {
+            let SpvEvent::ScanTx {
+                tx,
+                height,
+                block_hash,
+            } = ev
+            else {
+                continue;
+            };
+            let Some(ledger) = self.ledger.as_ref() else {
+                return Ok(());
+            };
+            if rows.last().is_some_and(|(h, _)| h == height)
+                || !ledger.would_book(tx).map_err(map_ledger)?
+            {
+                continue;
+            }
+            if let Some(time) = self.verified_header_time(*height, *block_hash) {
+                rows.push((*height, time));
+            }
+        }
+        match self.ledger.as_mut() {
+            Some(ledger) => ledger.note_header_times(&rows).map_err(map_ledger),
+            None => Ok(()),
+        }
     }
 
     /// Apply one ledger event and emit its events (P3-B4-3):
@@ -8928,6 +8973,10 @@ impl SpvRuntime {
         }
         self.begin_batch_tx();
         self.scan_batch = Some(Vec::new());
+        if let Err(e) = self.note_batch_header_times(events) {
+            let _ = self.flush_scan_batch();
+            return Err(e);
+        }
         for ev in events {
             if let Err(e) = self.on_event(ev.clone()) {
                 // Best-effort: commit and emit whatever the partial batch
@@ -13348,6 +13397,156 @@ pub(crate) mod tests {
         assert_eq!(stored, "11", "the batch's marker stored with its rows");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X150: a batch stores its block times in one write and leaves the
+    /// rows, the times and the balance exactly as the events one by one do:
+    /// two payments in one block, a false positive, and a spend that only the
+    /// batch itself makes the wallet's.
+    #[test]
+    fn x150_a_batch_stores_its_block_times_once() {
+        use rl_primitives::address::Address;
+        use rl_primitives::block::BlockHash;
+        use rl_primitives::tx::{TxIn, TxOut, Txid};
+
+        fn p2pkh(h: [u8; 20]) -> Vec<u8> {
+            let mut s = vec![0x76, 0xa9, 0x14];
+            s.extend_from_slice(&h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            s
+        }
+        let build = |ins: &[(Txid, u32)], to: [u8; 20], value: u64| RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: ins
+                .iter()
+                .map(|(t, v)| TxIn {
+                    prev_out: OutPoint { txid: *t, vout: *v },
+                    script_sig: Vec::new(),
+                    sequence: 0xFFFF_FFFF,
+                })
+                .collect(),
+            outputs: vec![TxOut {
+                script: p2pkh(to),
+                value,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+        let net = Params::for_chain(Chain::Regtest);
+        let (ours, other) = ([17u8; 20], [18u8; 20]);
+        let run = |tag: &str, batch: bool| {
+            let dir = std::env::temp_dir().join(format!(
+                "rl-core-spv-x150-{tag}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("clock is post-epoch")
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).expect("test dir");
+            let mut store = Store::open_cold(&dir, 0).expect("store opens cold");
+            let mut hashes = Vec::new();
+            let mut prev = BlockHash::ZERO;
+            for i in 0..=10u32 {
+                let h = BlockHeader {
+                    version: 4,
+                    prev_block: prev,
+                    merkle_root: Hash256::of(&i.to_le_bytes()),
+                    time: 1_700_000_000 + 120 * i,
+                    bits: 0x2000_1fff,
+                    nonce: i,
+                };
+                store.append(&h).expect("append links");
+                prev = h.hash();
+                hashes.push(prev);
+            }
+            store.close().expect("chain flushes");
+            let path = dir.join("wallet.sqlite");
+            let ledger = Ledger::create(&path, net).expect("ledger creates");
+            ledger
+                .db()
+                .conn()
+                .execute(
+                    "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                    rusqlite::params![Address::p2pkh(Hash160::from_stored(ours)).display(&net)],
+                )
+                .expect("address row inserts");
+            let (sender, _rx) = broadcast::channel(64);
+            let mut rt = SpvRuntime::new(
+                Chain::Regtest,
+                Arc::new(NullSide),
+                None,
+                sender,
+                Box::new(|| 1_800_000_000),
+                Some(ledger),
+            )
+            .with_wallet_db(Some(path))
+            .with_chain_dir(dir.clone());
+            let p3 = build(&[], ours, 3_000);
+            let p5a = build(&[], ours, 5_000);
+            let p5b = build(&[], ours, 5_500);
+            let spend = build(&[(p3.txid(), 0)], other, 2_900);
+            let events: Vec<SpvEvent> = [
+                (p3, 3usize),
+                (build(&[], other, 100), 4),
+                (p5a, 5),
+                (p5b, 5),
+                (spend, 9),
+            ]
+            .into_iter()
+            .map(|(tx, h)| SpvEvent::ScanTx {
+                tx,
+                height: h as u64,
+                block_hash: hashes[h],
+            })
+            .collect();
+            if batch {
+                rt.apply_scan_batch_with_marker(&events, Some(9))
+                    .expect("the batch stores");
+            } else {
+                for ev in events {
+                    rt.on_event(ev).expect("the event applies");
+                }
+            }
+            let ledger = rt.ledger.as_ref().expect("ledger open");
+            let conn = ledger.db().conn();
+            let setting = |key: &str| -> String {
+                conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                    r.get(0)
+                })
+                .expect("setting")
+            };
+            let rows: Vec<(Option<i64>, i64, String)> = {
+                let mut q = conn
+                    .prepare("SELECT height, time, status FROM transactions ORDER BY height, txid")
+                    .expect("prepare");
+                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .expect("query")
+                    .collect::<Result<_, _>>()
+                    .expect("rows")
+            };
+            let out = (
+                setting("ledger.header_times"),
+                rows,
+                ledger.balances().expect("balances"),
+            );
+            let counter: u64 = setting("ledger.change_counter").parse().expect("number");
+            let _ = std::fs::remove_dir_all(&dir);
+            (out, counter)
+        };
+        let (one, single_writes) = run("single", false);
+        let (all, batch_writes) = run("batch", true);
+        assert_eq!(one, all);
+        assert_eq!(
+            all.0, "3:1700000360,5:1700000600,9:1700001080",
+            "the false positive's height is not stored"
+        );
+        assert_eq!(all.1.len(), 4);
+        assert_eq!(all.1[0].1, 1_700_000_360, "the block's time");
+        // Four applies, and a write of the times per height (3, 5, 9) one by
+        // one; in the batch one write for 3 and 5 together and one for 9.
+        assert_eq!((single_writes, batch_writes), (7, 6));
     }
 
     /// P3-B4-9 / P3-B4-F1: `Locked` only advances live rows. The regtest

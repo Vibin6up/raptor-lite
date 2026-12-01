@@ -379,6 +379,12 @@ pub struct Ledger {
     db: WalletDb,
     params: Params,
     chain: ChainContext,
+    /// P6-X150: the caller's batch transaction is open on our connection
+    /// ([`Self::hold_header_times`]).
+    times_held: bool,
+    /// The stored header times, once read inside that transaction. `None`
+    /// means: read the stored row.
+    times: Option<BTreeMap<u64, i64>>,
 }
 
 fn now_secs() -> i64 {
@@ -666,6 +672,8 @@ impl Ledger {
             db,
             params,
             chain: ChainContext::empty(),
+            times_held: false,
+            times: None,
         })
     }
 
@@ -675,7 +683,13 @@ impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>, params: Params) -> Result<Self, LedgerError> {
         let db = WalletDb::open(path)?;
         let chain = load_chain(&db)?;
-        let ledger = Self { db, params, chain };
+        let ledger = Self {
+            db,
+            params,
+            chain,
+            times_held: false,
+            times: None,
+        };
         backfill_asset_rows(ledger.db.conn())?;
         Ok(ledger)
     }
@@ -690,7 +704,13 @@ impl Ledger {
     ) -> Result<Self, LedgerError> {
         let db = WalletDb::open_read_only(path)?;
         let chain = load_chain(&db)?;
-        Ok(Self { db, params, chain })
+        Ok(Self {
+            db,
+            params,
+            chain,
+            times_held: false,
+            times: None,
+        })
     }
 
     /// The underlying store (for other wallet modules that own their tables).
@@ -720,6 +740,10 @@ impl Ledger {
     /// failed event rolls back only its own changes. The statements are
     /// cached on the connection.
     pub fn apply(&mut self, ev: &LedgerEvent) -> Result<(), LedgerError> {
+        if matches!(ev, LedgerEvent::Reorg { .. }) {
+            // It rewrites the stored times (P6-X150).
+            self.times = None;
+        }
         let conn = self.db.conn();
         conn.prepare_cached("SAVEPOINT ledger_apply")?.execute([])?;
         // Every arm must return its Result into `outcome` — never `?` out of
@@ -1493,12 +1517,21 @@ impl Ledger {
             return Ok(());
         }
         let conn = self.db.conn();
-        let mut map = load_header_times(conn)?;
+        let held = self.times_held && !conn.is_autocommit();
+        // The held map is put back only after its row is stored: an error
+        // leaves `None`, and the next read takes the stored row.
+        let mut map = match self.times.take() {
+            Some(map) if held => map,
+            _ => load_header_times(conn)?,
+        };
         if !rows
             .iter()
             .any(|(height, time)| map.get(height) != Some(time))
         {
             // Nothing new to store: no rewrite, no counter bump.
+            if held {
+                self.times = Some(map);
+            }
             return Ok(());
         }
         for (height, time) in rows {
@@ -1511,8 +1544,31 @@ impl Ledger {
         // before any scan-delivered lower height — pruning the row in
         // this save would starve the following `Mined` of its block time
         // (and a restore's old blocks would fall back to the wall clock).
-        save_header_times(conn, &map, rows.iter().map(|(h, _)| *h))?;
-        bump_change_counter(conn)
+        save_header_times(conn, &mut map, rows.iter().map(|(h, _)| *h))?;
+        bump_change_counter(conn)?;
+        if held {
+            self.times = Some(map);
+        }
+        Ok(())
+    }
+
+    /// P6-X150: from here to [`Self::release_header_times`] the header times
+    /// stay in memory once read. Called by the owner of a transaction it just
+    /// opened on this ledger's connection (the sync driver's scan batch):
+    /// nothing else can write the row until that transaction ends. Every
+    /// payment of a batch used to read, parse and rewrite the whole row, so
+    /// the cost of a first scan grew with the square of the wallet's
+    /// payments.
+    pub fn hold_header_times(&mut self) {
+        self.times_held = true;
+        self.times = None;
+    }
+
+    /// The end of [`Self::hold_header_times`]: the transaction was committed
+    /// or rolled back, so the next read takes the stored row again.
+    pub fn release_header_times(&mut self) {
+        self.times_held = false;
+        self.times = None;
     }
 
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
@@ -1837,8 +1893,10 @@ impl Ledger {
         // The confirming block's header time, when the SPV layer has
         // recorded it — `transactions.time`'s documented value (spec 05
         // §3.5 time trigger), else the ingest wall clock.
-        let header_times = load_header_times(conn)?;
-        let block_time = header_times.get(&height).copied();
+        let block_time = match &self.times {
+            Some(map) if self.times_held && !conn.is_autocommit() => map.get(&height).copied(),
+            _ => load_header_times(conn)?.get(&height).copied(),
+        };
         let bh = block_hash.as_bytes().to_vec();
         match &existing {
             None => {
@@ -2113,7 +2171,7 @@ impl Ledger {
         //     `now` (and a time trigger) ahead of the new chain.
         let mut header_times = load_header_times(conn)?;
         header_times.retain(|&h, _| h <= fork_height);
-        save_header_times(conn, &header_times, std::iter::empty())?;
+        save_header_times(conn, &mut header_times, std::iter::empty())?;
 
         // 5. Chain context: the new chain extends from the fork point, so
         //    until the next Tip the tip is at best the fork point itself
@@ -2431,9 +2489,10 @@ fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerErro
 /// (see [`Ledger::note_header_times`]). On a long scan or a live tip the
 /// stored row stays O(wallet txs), not O(chain length); a reorg's
 /// `retain(h <= fork)` runs first, so abandoned heights are never kept.
+/// `times` is left as stored (pruned).
 fn save_header_times(
     conn: &Connection,
-    times: &BTreeMap<u64, i64>,
+    times: &mut BTreeMap<u64, i64>,
     keep: impl Iterator<Item = u64>,
 ) -> Result<(), LedgerError> {
     let mined: std::collections::HashSet<u64> = {
@@ -2446,13 +2505,10 @@ fn save_header_times(
             .collect()
     };
     let keep: std::collections::HashSet<u64> = keep.collect();
-    let newest = times.keys().max();
+    let newest = times.keys().max().copied();
+    times.retain(|h, _| mined.contains(h) || Some(*h) == newest || keep.contains(h));
     let value = times
         .iter()
-        .filter(|(h, _)| {
-            let h = *h;
-            mined.contains(h) || Some(h) == newest || keep.contains(h)
-        })
         .map(|(h, t)| format!("{h}:{t}"))
         .collect::<Vec<_>>()
         .join(",");
@@ -2968,8 +3024,13 @@ fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), Led
 
 /// [`refresh_coinbase_flags`]' young rows: the coinbase coins above the
 /// maturity floor (or with a negative height), `idx_utxos_coinbase_height`.
+/// Two searches of the index, not one `OR` (P6-X150: SQLite walks the whole
+/// index for the `OR`, every coinbase coin of the wallet once per payment
+/// booked). The second search leaves out what the first one returned.
 const COINBASE_YOUNG_SQL: &str = "SELECT txid, vout, height, flags FROM utxos \
-     WHERE is_coinbase = 1 AND (height > ?1 OR height < 0)";
+     WHERE is_coinbase = 1 AND height > ?1 \
+     UNION ALL SELECT txid, vout, height, flags FROM utxos \
+     WHERE is_coinbase = 1 AND height < 0 AND height <= ?1";
 /// The watch set's not-yet-`Final` txids ([`Ledger::unfinal_txids_on`]),
 /// served by the v10 partial index `idx_transactions_unfinal`.
 const UNFINAL_SQL: &str = "SELECT txid FROM transactions WHERE status != 'Final'";
@@ -3679,6 +3740,146 @@ mod tests {
         drop(ledger);
         if let Some(dir) = path.parent() {
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// P6-X150: header times held for a batch's transaction end up exactly
+    /// as the event-by-event writes leave them, and the memory never outlives
+    /// the transaction it was read in.
+    #[test]
+    fn x150_held_header_times_equal_the_single_writes() {
+        let h = [0x5Du8; 20];
+        let setup = |tag: &str| {
+            let (path, ledger) = temp_ledger(tag);
+            let addr = addr_string(h, &ledger.params());
+            ledger
+                .db()
+                .conn()
+                .execute(
+                    "INSERT INTO addresses (account, chain, derivation_index, address) \
+                     VALUES (0, 0, 0, ?1)",
+                    params![addr],
+                )
+                .expect("address row");
+            (path, ledger)
+        };
+        let pay = |seed: u8, height: u64| {
+            let out = TxOut {
+                value: 1_000 + u64::from(seed),
+                script: p2pkh_script(h),
+            };
+            LedgerEvent::Mined {
+                tx: plain_tx(vec![zero_input(u32::from(seed))], vec![out]),
+                height,
+                block_hash: Hash256::of(&[seed]),
+            }
+        };
+        let stored = |l: &Ledger| -> Option<String> {
+            l.db()
+                .conn()
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    params![HEADER_TIMES_KEY],
+                    |r| r.get(0),
+                )
+                .optional()
+                .expect("settings read")
+        };
+        let tx_times = |l: &Ledger| -> Vec<i64> {
+            let mut q = l
+                .db()
+                .conn()
+                .prepare("SELECT time FROM transactions ORDER BY height, txid")
+                .expect("prepare");
+            q.query_map([], |r| r.get(0))
+                .expect("query")
+                .collect::<Result<_, _>>()
+                .expect("rows")
+        };
+        let sql = |l: &Ledger, s: &str| l.db().conn().execute_batch(s).expect("sql");
+        // Both start with the tip's time (the newest entry, no tx in it) and
+        // one booked payment.
+        let events: Vec<(u64, u8)> = vec![(100, 1), (101, 2), (101, 3), (140, 4), (90, 5)];
+        let time = |height: u64| 1_500_000 + height as i64;
+        let (path_a, mut a) = setup("x150-single");
+        let (path_b, mut b) = setup("x150-held");
+        for l in [&mut a, &mut b] {
+            l.note_header_times(&[(500, time(500))]).expect("tip");
+            l.note_header_times(&[(80, time(80))]).expect("first");
+            l.apply(&pay(9, 80)).expect("first books");
+        }
+        for (height, seed) in &events {
+            a.note_header_times(&[(*height, time(*height))])
+                .expect("note");
+            a.apply(&pay(*seed, *height)).expect("books");
+        }
+        let before = change_counter(b.db().conn()).expect("counter");
+        sql(&b, "BEGIN IMMEDIATE");
+        b.hold_header_times();
+        let rows: Vec<(u64, i64)> = events.iter().map(|(h, _)| (*h, time(*h))).collect();
+        b.note_header_times(&rows).expect("one write");
+        for (height, seed) in &events {
+            b.note_header_times(&[(*height, time(*height))])
+                .expect("nothing new");
+            b.apply(&pay(*seed, *height)).expect("books");
+        }
+        assert_eq!(b.times.as_ref().map(BTreeMap::len), Some(6), "held");
+        sql(&b, "COMMIT");
+        b.release_header_times();
+        assert!(b.times.is_none(), "released");
+        assert_eq!(
+            change_counter(b.db().conn()).expect("counter") - before,
+            1 + events.len() as u64,
+            "one write of the times for the whole batch"
+        );
+        assert_eq!(stored(&a), stored(&b));
+        assert_eq!(
+            stored(&b).expect("stored").split(',').count(),
+            6,
+            "80, 90, 100, 101, 140 and the tip's"
+        );
+        assert_eq!(tx_times(&a), tx_times(&b));
+        assert_eq!(
+            tx_times(&b)[1],
+            time(90),
+            "each tx has its own block's time"
+        );
+        assert_eq!(a.balances().expect("a"), b.balances().expect("b"));
+
+        // Rolled back: the held map goes with the transaction.
+        let keep = stored(&b);
+        sql(&b, "BEGIN IMMEDIATE");
+        b.hold_header_times();
+        b.note_header_times(&[(150, 7), (500, 8)])
+            .expect("in the transaction");
+        sql(&b, "ROLLBACK");
+        // Even before the owner says so, a read outside the transaction
+        // takes the stored row (a statement can roll a batch back by itself).
+        b.apply(&pay(6, 150)).expect("books");
+        assert_ne!(tx_times(&b)[5], 7, "150's time was rolled back");
+        b.release_header_times();
+        assert_eq!(stored(&b), keep, "the stored times are untouched");
+        b.note_header_times(&[(150, 9)]).expect("again");
+        assert!(stored(&b).expect("stored").contains("150:9"));
+
+        // A reorg inside the transaction rewrites the row; the memory follows.
+        sql(&b, "BEGIN IMMEDIATE");
+        b.hold_header_times();
+        b.note_header_times(&[(160, 11)]).expect("held");
+        b.apply(&LedgerEvent::Reorg { fork_height: 120 })
+            .expect("reorg");
+        assert!(b.times.is_none(), "dropped with the reorg");
+        b.note_header_times(&[(121, 12)]).expect("after the reorg");
+        sql(&b, "COMMIT");
+        b.release_header_times();
+        let left = stored(&b).expect("stored");
+        assert!(left.contains("121:12"), "{left}");
+        for gone in ["140:", "150:", "160:", "500:"] {
+            assert!(!left.contains(gone), "{gone} in {left}");
+        }
+        drop((a, b));
+        for path in [path_a, path_b] {
+            let _ = std::fs::remove_dir_all(path.parent().expect("parent dir"));
         }
     }
 

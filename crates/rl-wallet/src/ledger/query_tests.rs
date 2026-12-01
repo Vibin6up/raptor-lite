@@ -242,6 +242,11 @@ fn hot_reads_use_their_indexes() {
             "{sql}\n  -> {steps}"
         );
     }
+    // P6-X150: asked once per payment booked, so it searches its index and
+    // never walks it.
+    let steps = plan(conn, COINBASE_YOUNG_SQL).join(" | ");
+    assert_eq!(steps.matches("SEARCH utxos").count(), 2, "{steps}");
+    assert!(!steps.contains("SCAN utxos"), "{steps}");
     drop(ledger);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
