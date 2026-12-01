@@ -30,6 +30,7 @@
 //! place, P2P only. The importing step shows the step list and the total
 //! bar (`scan_steps`).
 
+use super::file_dialog::{ALL_FILES, FileFilter, IN_DATA_FOLDER, NO_DIALOG};
 use super::messages::{self, WalletSetup};
 use super::onboarding_restore::Mode;
 use super::onboarding_restore::{
@@ -207,6 +208,16 @@ pub struct OnboardingImportVm {
     /// "2 P2SH scripts not restored (v0 has no P2SH)" …). Kept until the next
     /// submit so the services screen can show what the dump left behind.
     import_warnings: Vec<String>,
+    /// P6-X145: the dump file's Open dialog is open (the button and the
+    /// field stay disabled until the answer lands — the backup form's lock;
+    /// its answer is dropped if the screen left meanwhile).
+    dialog_open: bool,
+    /// P6-X145: the screen left while the dialog was open: its answer will
+    /// be dropped when it comes (the backup form's rule).
+    dialog_dropped: bool,
+    /// P6-X145: the dialog handed over a dump file: the screen moves the
+    /// focus to the form's next field on every increment.
+    dump_choice_seq: i32,
 }
 
 impl OnboardingImportVm {
@@ -236,6 +247,9 @@ impl OnboardingImportVm {
             // any screen renders.
             chain: Chain::Mainnet,
             import_warnings: Vec::new(),
+            dialog_open: false,
+            dialog_dropped: false,
+            dump_choice_seq: 0,
         }
     }
 
@@ -437,6 +451,94 @@ impl OnboardingImportVm {
     pub fn source_selected(&mut self, n: i32) {
         self.source_sel = Source::from_discriminant(n);
         self.source_error.clear();
+    }
+
+    /// The import form's dump-file Open dialog filters (P6-X145): text
+    /// files first, then every file (a dump saved under any name stays
+    /// choosable — the restore form's all-files filter).
+    pub const IMPORT_DUMP_FILTERS: [FileFilter; 2] = [
+        FileFilter {
+            name: "Text files",
+            extensions: &["txt"],
+        },
+        ALL_FILES,
+    ];
+
+    /// P6-X145: the dump field's placeholder, set from Rust (not
+    /// translated): `C:\path\to\dump.txt` on Windows, `/path/to/dump.txt`
+    /// everywhere else (the old hard-coded Linux path showed on Windows).
+    #[must_use]
+    pub const fn dump_placeholder() -> &'static str {
+        if cfg!(windows) {
+            "C:\\path\\to\\dump.txt"
+        } else {
+            "/path/to/dump.txt"
+        }
+    }
+
+    /// P6-X145: the dump file's Open dialog is open: the button (and the
+    /// field) stay disabled until the answer lands (the backup form's
+    /// lock; the app's own window lock is the dialog's parentage).
+    #[must_use]
+    pub const fn choose_busy(&self) -> bool {
+        self.dialog_open
+    }
+
+    /// P6-X145: how many times the dialog handed over a dump file: the
+    /// screen moves the focus to the form's next field on every increment.
+    #[must_use]
+    pub const fn dump_choice_seq(&self) -> i32 {
+        self.dump_choice_seq
+    }
+
+    /// P6-X145: the "Choose dump file…" press: the AppVm opens the system's
+    /// Open dialog on this VM's behalf (its answer comes back through
+    /// [`Self::import_file_chosen`]); the form locks while it is up.
+    pub fn choose_dump_requested(&mut self) {
+        self.dialog_open = true;
+    }
+
+    /// P6-X145: the screen was left while the dialog was open: its answer
+    /// will be dropped when it comes (the backup form's rule).
+    pub fn dialog_left_open(&mut self) {
+        self.dialog_dropped = self.dialog_open;
+    }
+
+    /// P6-X145: the dump file's Open dialog answered (`Some(path)` /
+    /// cancel; `available` = a dialog could open at all — the backup form's
+    /// NO_DIALOG sentence otherwise). A file fills the field (which stays
+    /// editable), clears its error and bumps the focus sequence (the screen
+    /// moves the focus to the form's next field); a cancel changes nothing;
+    /// a path inside the app's data folder is refused like the backup form
+    /// refuses its Save target ([`file_dialog::IN_DATA_FOLDER`]) — the field
+    /// keeps its text and gets that sentence. Returns the path to fill the
+    /// field with (the caller writes it into the field's global).
+    pub fn import_file_chosen(
+        &mut self,
+        chosen: Option<PathBuf>,
+        available: bool,
+        inside_data_folder: bool,
+    ) -> Option<PathBuf> {
+        self.dialog_open = false;
+        if std::mem::take(&mut self.dialog_dropped) {
+            return None; // the screen left: the answer is dropped
+        }
+        match chosen {
+            Some(_) if inside_data_folder => {
+                self.source_error = crate::i18n::tr(IN_DATA_FOLDER).into_owned();
+                None
+            }
+            Some(p) => {
+                self.source_error.clear();
+                self.dump_choice_seq += 1;
+                Some(p)
+            }
+            None if !available => {
+                self.source_error = crate::i18n::tr(NO_DIALOG).into_owned();
+                None
+            }
+            None => None, // a cancel changes nothing
+        }
     }
 
     /// The wallet's chain arrived from `AppVm::set_gui_settings` (at

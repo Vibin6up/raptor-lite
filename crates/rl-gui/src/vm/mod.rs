@@ -730,6 +730,10 @@ pub enum VmResult {
     /// The Tools export sheet (P6-V46): the count line, the Save dialog's
     /// answer, the written file (redacted Debug).
     Export(export::ExportResult),
+    /// The import form's dump-file Open dialog (P6-X145): the answer
+    /// (`Some(path)` / cancel) — redacted Debug (the dump's NAME may carry
+    /// secrets; nothing is logged).
+    ImportChoose(Option<std::path::PathBuf>),
     /// The Tools "Smartnode collateral" list (P6-X88).
     Collateral(collateral::CollateralResult),
     /// A Next draft failed (`send::post_draft_failure`): its message, and
@@ -921,6 +925,8 @@ impl fmt::Debug for VmResult {
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
+            Self::ImportChoose(Some(_)) => f.write_str("ImportChoose(chosen path)"),
+            Self::ImportChoose(None) => f.write_str("ImportChoose(cancel)"),
             Self::Collateral(r) => write!(f, "Collateral({r:?})"),
             Self::SendDraftFailed {
                 epoch,
@@ -2631,6 +2637,9 @@ impl AppVm {
             }
             Screen::OnboardingImport => {
                 self.onboarding_import.clear_checklist();
+                // P6-X145: an Open dialog left open loses its answer when it
+                // comes (the backup form's rule).
+                self.onboarding_import.dialog_left_open();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -3085,6 +3094,53 @@ impl AppVm {
                 let _ = tx.send(VmResult::Import(Err(CoreError::NotStarted)));
             }
         }
+    }
+
+    /// P6-X145: "Choose dump file…" (the dump source only): the system's
+    /// Open dialog — the restore form's `choose-requested` model: its
+    /// filters (text files, then every file), its `NO_DIALOG` sentence on
+    /// an ask that could not open, and the lock while it is up (the button
+    /// and the field disable; the window is the dialog's parent). The file
+    /// is never read here — its path goes to Core as today; nothing is
+    /// logged.
+    pub fn import_choose_requested(&mut self) {
+        self.note_activity();
+        if self.onboarding_import.choose_busy() || self.onboarding_import.import_in_flight() {
+            return; // the button is disabled anyway — belt and braces
+        }
+        self.onboarding_import.choose_dump_requested();
+        self.sync_onboarding_import();
+        let tx = self.results_tx.clone();
+        self.file_dialog.open_file(
+            self.app.window(),
+            &onboarding_import::OnboardingImportVm::IMPORT_DUMP_FILTERS,
+            Box::new(move |chosen| {
+                let _ = tx.send(VmResult::ImportChoose(chosen));
+            }),
+        );
+    }
+
+    /// P6-X145: the dump-file Open dialog answered. A file fills the field
+    /// (it stays editable), clears its error and moves the focus to the
+    /// form's next field (the VM's choice sequence); a cancel changes
+    /// nothing; a dialog that could not open says what the backup form
+    /// says, on the field's line; a path inside the app's data folder is
+    /// refused like the backup form's Save target (the field keeps its
+    /// text and gets that sentence).
+    fn import_dump_chosen(&mut self, chosen: Option<std::path::PathBuf>) {
+        let available = self.file_dialog.available();
+        let data = self.save_guard_dir();
+        let inside = chosen
+            .as_ref()
+            .is_some_and(|p| file_dialog::in_data_folder(p, data.as_deref()));
+        let filled = self
+            .onboarding_import
+            .import_file_chosen(chosen, available, inside);
+        if let Some(p) = &filled {
+            let o = self.app.global::<OnboardingImportGlobal>();
+            o.set_dump_path(SharedString::from(p.to_string_lossy().into_owned()));
+        }
+        self.sync_all();
     }
 
     /// The "Cancel" button fired while importing (P5-FX-004b, import
@@ -4046,6 +4102,7 @@ impl AppVm {
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
+                VmResult::ImportChoose(chosen) => self.import_dump_chosen(chosen),
                 VmResult::Collateral(r) => self.apply_collateral_result(r),
                 VmResult::SendDraftFailed {
                     epoch,
@@ -8389,6 +8446,13 @@ impl AppVm {
         // P6-X135: the field's sentence landed — the form scrolls to it and
         // focuses it (P6-X121's first-field-in-error path).
         o.set_source_focus_seq(oi.source_focus_seq());
+        // P6-X145: the dump dialog's lock (the button and the field), the
+        // choice sequence (a chosen file moves the focus to the form's next
+        // field) and the placeholder set from Rust (Windows vs Linux, not
+        // translated).
+        o.set_choose_busy(oi.choose_busy());
+        o.set_dump_choice_seq(oi.dump_choice_seq());
+        o.set_dump_placeholder(onboarding_import::OnboardingImportVm::dump_placeholder().into());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -9157,6 +9221,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<OnboardingImportGlobal>()
         .on_cancel_requested(move || {
             with_vm(&v, |vm| vm.cancel_import());
+        });
+    // P6-X145: "Choose dump file…" — the system's Open dialog (the VM locks
+    // the button and the field until the answer lands).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_choose_requested(move || {
+            with_vm(&v, |vm| vm.import_choose_requested());
         });
 
     // Onboarding services (P5-A2-3): the toggle actions (each one re-fires

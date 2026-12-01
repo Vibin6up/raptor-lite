@@ -69,6 +69,16 @@ export global OnboardingImport {
     // VM (mainnet `m/44'/200'/0'`, regtest `m/44'/1'/0'` — the HD path depends
     // on the BIP44 coin type).
     in property<string> xpub-hint: "m/44'/200'/0'";
+    // P6-X145: the dump field's placeholder, set from Rust (`cfg!(windows)`):
+    // `C:\path\to\dump.txt` on Windows, `/path/to/dump.txt` elsewhere — not
+    // translated (a path, not a sentence).
+    in property<string> dump-placeholder: "/path/to/dump.txt";
+    // P6-X145: the dump file's Open dialog is open: the button and the dump
+    // field stay disabled until the answer lands (the backup form's lock).
+    in property<bool> choose-busy: false;
+    // P6-X145: bumped by the VM on every file the dialog handed over: the
+    // form moves the focus to its next field (the mode cards).
+    in property<int> dump-choice-seq: 0;
     callback source-selected(n: int);
     callback mode-selected(m: int); // P6-X63b
     callback import-requested;
@@ -81,6 +91,11 @@ export global OnboardingImport {
     // P6-X135: the key field (1 = WIF, 2 = xpub) lost focus while not empty:
     // judged like the submit pre-check.
     callback source-blurred(kind: int, text: string);
+    // P6-X145: "Choose dump file…" — the system's Open dialog. The VM
+    // answers it: a chosen file fills the field (which stays editable), a
+    // cancel changes nothing, a dialog that could not open says so next to
+    // the field.
+    callback choose-requested;
 }
 
 export component OnboardingImportScreen inherits FocusScope {
@@ -137,6 +152,16 @@ export component OnboardingImportScreen inherits FocusScope {
             steps-scroll.content-y -=
                 top + height - steps-scroll.absolute-position.y - steps-scroll.height;
         }
+    }
+
+    // P6-X145: the dialog handed over a dump file — the form's keyboard focus
+    // moves to its next field (the first mode card). A local property watches
+    // the global seq (1.18.1's `changed` takes a plain local property, like the
+    // fields' `focus-seq`); the card is scrolled in before the focus lands.
+    property<int> choice-seq: OnboardingImport.dump-choice-seq;
+    changed choice-seq => {
+        reveal(mode-row.absolute-position.y, mode-row.height);
+        mode-row.focus-first();
     }
 
     background := Rectangle {
@@ -313,29 +338,63 @@ export component OnboardingImportScreen inherits FocusScope {
                             }
                         }
 
-                        // Only the picked source's field is in play. A plain
-                        // PATH field for the dump (Slint 1.18.1 has no file
-                        // dialog — decision 1 fallback); Core reads it. Each
-                        // is an `if` block, not a `visible:` element: a
-                        // hidden element keeps its layout slot (and its
+                        // Only the picked source's field is in play. The dump
+                        // is a PATH field (Core reads it) with, under it, a
+                        // "Choose dump file…" button (P6-X145) that opens the
+                        // system's Open dialog — the backup form's
+                        // `choose-requested` pattern: a chosen file fills the
+                        // field (it stays editable), a cancel changes nothing,
+                        // the button and the field lock while the dialog is
+                        // up. Each is an `if` block, not a `visible:` element:
+                        // a hidden element keeps its layout slot (and its
                         // spacing), so two phantom KitField rows pushed
                         // "Import wallet" below the fold at 1024×700 (P5-V
                         // F7); an absent `if` block takes no space at all —
                         // the err-t pattern below. The ids stay (the tests
                         // look the fields up while their row is picked).
-                        if OnboardingImport.source-sel == 0 : dump-field := KitField {
-                            label: @tr("dumpwallet file path");
-                            value <=> OnboardingImport.dump-path;
-                            error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
-                            placeholder: "/path/to/dump.txt";
+                        if OnboardingImport.source-sel == 0 : dump-row := VerticalLayout {
                             width: parent.width;
-                            property<int> focus-seq: OnboardingImport.source-focus-seq;
-                            changed focus-seq => {
-                                dump-field.focus();
-                                root.reveal(dump-field.absolute-position.y, dump-field.height);
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            dump-field := KitField {
+                                label: @tr("dumpwallet file path");
+                                value <=> OnboardingImport.dump-path;
+                                error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
+                                // P6-X145: set from Rust (`cfg!(windows)`) —
+                                // `C:\path\to\dump.txt` on Windows,
+                                // `/path/to/dump.txt` elsewhere. Not
+                                // translated: a path, not a sentence.
+                                placeholder: OnboardingImport.dump-placeholder;
+                                // P6-X145: the dialog is open — the field is
+                                // locked until the answer lands.
+                                disabled: OnboardingImport.choose-busy;
+                                width: parent.width;
+                                property<int> focus-seq: OnboardingImport.source-focus-seq;
+                                changed focus-seq => {
+                                    dump-field.focus();
+                                    root.reveal(dump-field.absolute-position.y, dump-field.height);
+                                }
+                                edited => { OnboardingImport.source-edited(); }
+                                submitted => { root.submit(); }
                             }
-                            edited => { OnboardingImport.source-edited(); }
-                            submitted => { root.submit(); }
+
+                            // P6-X145: "Choose dump file…" — secondary,
+                            // left-aligned (the restore form's Choose row),
+                            // only while the dump source is picked.
+                            HorizontalLayout {
+                                alignment: start;
+                                width: parent.width;
+
+                                choose-dump-btn := KitButton {
+                                    text: @tr("Choose dump file…");
+                                    secondary: true;
+                                    disabled: OnboardingImport.choose-busy || OnboardingImport.import-in-flight;
+                                    clicked => {
+                                        OnboardingImport.choose-requested();
+                                    }
+                                }
+                            }
                         }
 
                         // P5-FX-014 (Fable 014): the WIF is masked by default

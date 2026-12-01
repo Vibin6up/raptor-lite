@@ -227,7 +227,9 @@ the process list for the process's life):
 Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
 them apart: **Restore from words** takes your recovery words, **Import a private key** a WIF key
 or an xpub, and **Import a dump file** a `dumpwallet` file; both import buttons open the same
-screen. **Restore from a backup file** opens a backup file made
+screen, where **Choose dump file…** opens the system's file dialog, so you pick the `dumpwallet`
+file with your operating system instead of typing its path. **Restore from a backup file** opens a
+backup file made
 under **Tools** (see [Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
