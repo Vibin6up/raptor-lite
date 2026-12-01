@@ -301,7 +301,9 @@ export component AboutScreen inherits Rectangle {
                     spacing: Theme.s4;
 
                     licenses-t := Text {
-                        text: @tr("Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.");
+                        // One sentence a line (the owner, 11-30).
+                        text: @tr("Licenses: Raptor Lite is MIT-licensed (see LICENSE).") + "\n"
+                            + @tr("Built on the Slint toolkit, the secp256k1 and zeroize crates.");
                         color: Theme.muted;
                         font-size: Theme.t-caption;
                         wrap: TextWrap.word-wrap;
@@ -373,7 +375,7 @@ export component AboutScreen inherits Rectangle {
                             }
 
                             source-t := Text {
-                                text: @tr("Source and releases: github.com/Vibin6up/raptor-lite");
+                                text: @tr("Source and releases:") + "\n" + "github.com/Vibin6up/raptor-lite";
                                 color: Theme.accent-text;
                                 font-size: Theme.t-caption;
                                 accessible-role: none;

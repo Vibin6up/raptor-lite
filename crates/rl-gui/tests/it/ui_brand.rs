@@ -410,6 +410,10 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             "{case:?}: the licenses line has the column's width: {licenses:?}"
         );
         assert!(
+            (24..40).contains(&(licenses.3 - licenses.1)),
+            "{case:?}: two lines: {licenses:?}"
+        );
+        assert!(
             logo.2 - logo.0 >= 145 && mark.2 - mark.0 >= 100,
             "{case:?}: mark and wordmark are big: {mark:?} {logo:?}"
         );
