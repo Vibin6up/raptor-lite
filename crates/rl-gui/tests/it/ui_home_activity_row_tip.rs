@@ -348,8 +348,14 @@ fn scrolling_takes_the_tip_away() {
 fn a_key_that_scrolls_the_list_takes_the_tip_away() {
     for screen in SCREENS {
         let at = format!("{screen:?}");
-        // Low enough that Home's five rows do not fit.
-        let (app, _vm) = seeded(screen, (480.0, 300.0), 30);
+        // Low enough that the rows do not fit: Home's five, and Activity's
+        // list under its filter row (which leaves no row at 300).
+        let h = if screen == Screen::Activity {
+            360.0
+        } else {
+            300.0
+        };
+        let (app, _vm) = seeded(screen, (480.0, h), 30);
         // The focus ring lies on a row.
         let on_row = || {
             let at = rings(&app);
