@@ -2512,6 +2512,9 @@ impl AppVm {
         let oi = self.app.global::<OnboardingImportGlobal>();
         oi.set_wif(SharedString::new());
         oi.set_wif_revealed(false);
+        // P7-W3 — the import wallet file's own password (masked again).
+        oi.set_dat_password(SharedString::new());
+        oi.set_dat_revealed(false);
         // 4 — the review-sheet password and (P6-V19b) code boxes.
         let sr = self.app.global::<SendReview>();
         sr.set_password(SharedString::new());
@@ -2651,15 +2654,20 @@ impl AppVm {
                 // with the screen too, masked again.
                 g.set_wif(clear());
                 g.set_wif_revealed(false);
+                // P7-W3: the wallet file's own password goes with the
+                // screen too, masked again.
+                g.set_dat_password(clear());
+                g.set_dat_revealed(false);
                 self.sections.onboarding_import.dirty = true;
             }
             _ => {}
         }
     }
 
-    /// One of the Welcome screen's two import buttons (P6-X139). The other
-    /// one than last time starts its own form (P6-R14 F1): the first one's
-    /// path, xpub and mode go; the name stays.
+    /// One of the Welcome screen's import buttons (P6-X139, and P7-W3's
+    /// third, the Core wallet file): the other one than last time starts
+    /// its own form (P6-R14 F1): the first one's path, xpub and mode go;
+    /// the name stays.
     fn import_selected(&mut self, source: i32) {
         let before = self.onboarding_import.source_sel();
         self.onboarding_import_mut().source_selected(source);
@@ -2668,6 +2676,10 @@ impl AppVm {
             let g = self.app.global::<OnboardingImportGlobal>();
             g.set_dump_path(SharedString::new());
             g.set_xpub(SharedString::new());
+            // P7-W3: the wallet file's password wipes on a source change
+            // (masked again — the field is off with its row).
+            g.set_dat_password(SharedString::new());
+            g.set_dat_revealed(false);
         }
         self.navigate(Screen::OnboardingImport);
     }
@@ -3042,6 +3054,9 @@ impl AppVm {
         let dump_path = o.get_dump_path().to_string();
         let mut wif: SecretString = Zeroizing::new(o.get_wif().to_string());
         let xpub = o.get_xpub().to_string();
+        // P7-W3: the Core wallet file's OWN password (the file's lock):
+        // empty means the file has none (the VM reads it as `None`).
+        let mut dat_password: SecretString = Zeroizing::new(o.get_dat_password().to_string());
         // P6-X135: a key the parser cannot read is caught BEFORE anything
         // is cleared and before the password is even read out: the field
         // says it there (the same sentence a failed import shows), the
@@ -3054,22 +3069,32 @@ impl AppVm {
         }
         let password: SecretString = Zeroizing::new(o.get_password().to_string());
         let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
-        let Some(req) = self
-            .onboarding_import
-            .begin_import(&name, &password, &confirm, &dump_path, &wif, &xpub)
-        else {
+        let Some(req) = self.onboarding_import.begin_import(
+            &name,
+            &password,
+            &confirm,
+            &dump_path,
+            &wif,
+            &xpub,
+            &dat_password,
+        ) else {
             // Invalid input: the field errors show; the typed values stay
             // so the user can fix them.
             confirm.zeroize();
             wif.zeroize();
+            dat_password.zeroize();
             self.sync_all();
             return;
         };
         // In flight: the password fields clear (the VM's SecretStrings hold
         // them for the flight — P5-A2-1 decision 2). The source fields clear
-        // on the result or the cancel.
+        // on the result or the cancel. P7-W3: the wallet file's password
+        // wipes when the request is made — the frozen RestoreSource holds
+        // it from here on — masked again.
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
+        o.set_dat_password(SharedString::new());
+        o.set_dat_revealed(false);
         let fast_cfg = match (req.fast, &self.base_config) {
             (true, Some(base)) => Some(Self::fast_restore_config(base)),
             (true, None) => {
@@ -3082,6 +3107,7 @@ impl AppVm {
         self.sync_all();
         confirm.zeroize();
         wif.zeroize(); // the frozen RestoreSource holds the key now
+        dat_password.zeroize(); // and the file's password (P7-W3)
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -3115,7 +3141,9 @@ impl AppVm {
     /// an ask that could not open, and the lock while it is up (the button
     /// and the field disable; the window is the dialog's parent). The file
     /// is never read here — its path goes to Core as today; nothing is
-    /// logged.
+    /// logged. P7-W3: the same row serves the wallet file too — its filters
+    /// are `*.dat` (then every file) and its button says "Choose wallet
+    /// file…"; the filter follows the picked source.
     pub fn import_choose_requested(&mut self) {
         self.note_activity();
         if self.onboarding_import.choose_busy() || self.onboarding_import.import_in_flight() {
@@ -3124,9 +3152,16 @@ impl AppVm {
         self.onboarding_import.choose_dump_requested();
         self.sync_onboarding_import();
         let tx = self.results_tx.clone();
+        // P7-W3: the shared row's filters follow the picked source.
+        let filters = if self.onboarding_import.source_sel() == onboarding_import::Source::WalletDat
+        {
+            onboarding_import::OnboardingImportVm::IMPORT_WALLET_DAT_FILTERS
+        } else {
+            onboarding_import::OnboardingImportVm::IMPORT_DUMP_FILTERS
+        };
         self.file_dialog.open_file(
             self.app.window(),
-            &onboarding_import::OnboardingImportVm::IMPORT_DUMP_FILTERS,
+            &filters,
             Box::new(move |chosen| {
                 let _ = tx.send(VmResult::ImportChoose(chosen));
             }),
@@ -3186,9 +3221,14 @@ impl AppVm {
                 }
                 // P5-FX-014: the WIF is secret key material — it wipes on
                 // cancel (the VM holds no copy; the LineEdit is the field).
+                // P7-W3: the wallet file's own password wipes with it
+                // (already gone when the request was made — belt and
+                // braces, masked again).
                 let o = self.app.global::<OnboardingImportGlobal>();
                 o.set_wif(SharedString::new());
                 o.set_wif_revealed(false);
+                o.set_dat_password(SharedString::new());
+                o.set_dat_revealed(false);
             }
         }
         if outcome == onboarding_import::CancelImportOutcome::PostVault {
@@ -3593,12 +3633,17 @@ impl AppVm {
                         onboarding_import::ImportOutcome::ScanRunning => {
                             // The vault exists; P5-FX-004b item 2 keeps the
                             // screen up through the first scan (real
-                            // progress + Cancel). The SOURCE fields clear —
+                            // progress line + Cancel). The SOURCE fields clear —
                             // the WIF is secret key material (closed lane)
                             // and the dump path / xpub have done their job.
                             o.set_dump_path(SharedString::new());
                             o.set_wif(SharedString::new());
                             o.set_xpub(SharedString::new());
+                            // P7-W3: the wallet file's password too (already
+                            // wiped when the request was made — belt and
+                            // braces, masked again).
+                            o.set_dat_password(SharedString::new());
+                            o.set_dat_revealed(false);
                         }
                         onboarding_import::ImportOutcome::PausedConverge => {
                             // A cancel returned the form but the wallet
@@ -3607,6 +3652,8 @@ impl AppVm {
                             o.set_dump_path(SharedString::new());
                             o.set_wif(SharedString::new());
                             o.set_xpub(SharedString::new());
+                            o.set_dat_password(SharedString::new());
+                            o.set_dat_revealed(false);
                             self.converge_on_paused_wallet();
                         }
                         onboarding_import::ImportOutcome::None => {
@@ -8482,6 +8529,12 @@ impl AppVm {
         o.set_choose_busy(oi.choose_busy());
         o.set_dump_choice_seq(oi.dump_choice_seq());
         o.set_dump_placeholder(onboarding_import::OnboardingImportVm::dump_placeholder().into());
+        // P7-W3: the wallet file's placeholder (the dump's twin, set from
+        // Rust) and its password field's error and focus sequence (the
+        // wrong-password / needs-password refusals land there).
+        o.set_dat_placeholder(onboarding_import::OnboardingImportVm::dat_placeholder().into());
+        o.set_dat_password_error(oi.dat_password_error().into());
+        o.set_dat_pw_focus_seq(oi.dat_pw_focus_seq());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -9187,7 +9240,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<OnboardingImportGlobal>()
         .on_source_selected(move |n: i32| {
             with_vm(&v, |vm| {
+                let before = vm.onboarding_import.source_sel();
                 vm.onboarding_import_mut().source_selected(n);
+                // P7-W3: a source change wipes the wallet file's own
+                // password (the field comes off with its row), masked
+                // again.
+                if vm.onboarding_import.source_sel() != before {
+                    let g = vm.app.global::<OnboardingImportGlobal>();
+                    g.set_dat_password(SharedString::new());
+                    g.set_dat_revealed(false);
+                }
                 vm.sync_all();
             });
         });

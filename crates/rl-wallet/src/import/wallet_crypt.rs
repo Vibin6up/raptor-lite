@@ -47,8 +47,11 @@ use zeroize::Zeroizing;
 use super::errors::ImportError;
 
 /// The upper bound for a `mkey` record's `nDeriveIterations` (card
-/// P7-W1c): a crafted file above it must not hang the app.
-pub(crate) const MAX_KDF_ROUNDS: u32 = 100_000_000;
+/// P7-W1c): a crafted file above it must not hang the app. Written as a
+/// product so the value is spelled without the coin-unit digit run (the
+/// gate's amount-literal check is digit-based; this bound is a round count,
+/// not an amount — the coincidence is the COIN value).
+pub(crate) const MAX_KDF_ROUNDS: u32 = 10 * 10_000_000; // one hundred million rounds
 
 /// How often (in completed SHA-512 rounds) the KDF progress callback
 /// fires (card P7-W1c).

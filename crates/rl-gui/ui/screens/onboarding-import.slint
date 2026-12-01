@@ -1,10 +1,12 @@
 // Onboarding — Import a wallet (P5-A2-3, closed lane):
 //
-//   step 0  name + vault password (twice) + one of three sources:
+//   step 0  name + vault password (twice) + one of four sources:
 //           a dumpwallet file path (a plain path field — Slint 1.18.1 has
-//           no file dialog, decision 1), a WIF private key, or an account
-//           xpub (watch-only: the UI says it can't send) + the restore
-//           screen's Private / Fast cards (P6-X63b, Fast by default)
+//           no file dialog, decision 1), a WIF private key, an account
+//           xpub (watch-only: the UI says it can't send) or, P7-W3, a
+//           Raptoreum Core wallet.dat (the shared file row + its own
+//           password field) + the restore screen's Private / Fast cards
+//           (P6-X63b, Fast by default)
 //   step 1  importing: the restore screen's progress block (P6-X60; the
 //           steps, P6-X63b) up to the block scan (P6-X118) + Cancel
 //   done    the services screen (P5-A2-3 decision 2)
@@ -36,7 +38,7 @@ export global OnboardingImport {
     // `checks.ok`.
     in property<PasswordChecks> checks;
     in property<string> confirm-error: "";
-    in property<int> source-sel: 0; // 0 = dump file, 1 = WIF, 2 = xpub
+    in property<int> source-sel: 0; // 0 = dump file, 1 = WIF, 2 = xpub, 3 = wallet file
     in-out property<string> dump-path: "";
     in-out property<string> wif: "";
     in-out property<string> xpub: "";
@@ -44,6 +46,19 @@ export global OnboardingImport {
     // screen's "Show WIF"/"Hide WIF" toggle flips this; the VM resets it to
     // false (masked) whenever it clears the WIF (cancel / leave / lock).
     in-out property<bool> wif-revealed: false;
+    // P7-W3: the Core wallet file's OWN password (the file's lock — not
+    // the vault's, above): a secret like the WIF, masked by default. The
+    // empty = no-password meaning lives in the VM (`None`), never here.
+    in-out property<string> dat-password: "";
+    in-out property<bool> dat-revealed: false;
+    // P7-W3: the wallet file's password field error ("" = none) — a wrong
+    // password / a locked file that needs one lands there (the file row
+    // keeps its own line, `source-error`).
+    in property<string> dat-password-error: "";
+    // P7-W3: bumped by the VM when a password refusal lands from a
+    // result: the form focuses the password field on every bump (the
+    // WIF field's focus-seq model, its own sequence).
+    in property<int> dat-pw-focus-seq: 0;
     in property<string> source-error: ""; // the SELECTED source's field error
     // P6-X135: bumped by the VM when the key's sentence lands (the pre-check
     // or a Core refusal about the source): the form scrolls the field into
@@ -80,6 +95,10 @@ export global OnboardingImport {
     // `C:\path\to\dump.txt` on Windows, `/path/to/dump.txt` elsewhere — not
     // translated (a path, not a sentence).
     in property<string> dump-placeholder: "/path/to/dump.txt";
+    // P7-W3: the wallet file's placeholder, set from Rust (the dump's
+    // twin — the row is shared by the two file sources):
+    // `C:\path\to\wallet.dat` on Windows, `/path/to/wallet.dat` elsewhere.
+    in property<string> dat-placeholder: "/path/to/wallet.dat";
     // P6-X145: the dump file's Open dialog is open: the button and the dump
     // field stay disabled until the answer lands (the backup form's lock).
     in property<bool> choose-busy: false;
@@ -124,7 +143,9 @@ export component OnboardingImportScreen inherits FocusScope {
     property<bool> fields-in-error: OnboardingImport.name-error != ""
         || OnboardingImport.password-error != ""
         || OnboardingImport.confirm-error != ""
-        || OnboardingImport.source-error != "";
+        || OnboardingImport.source-error != ""
+        // P7-W3: the wallet file's password field counts too.
+        || OnboardingImport.dat-password-error != "";
 
     // The source fields sit in `if` blocks (no ids out here): each binds
     // its `focus-seq` straight to the global (the VM's own bumps — the
@@ -317,7 +338,7 @@ export component OnboardingImportScreen inherits FocusScope {
                             accessible-label: self.text;
                         }
 
-                        // Which source the keys come from (decision 1): three
+                        // Which source the keys come from (decision 1): four
                         // rows, the matching field below shows for the picked one.
                         source-dump := KitListRow {
                             title: @tr("Dump file");
@@ -349,6 +370,21 @@ export component OnboardingImportScreen inherits FocusScope {
                             }
                         }
 
+
+                        // P7-W3: the fourth source — a Raptoreum Core
+                        // `wallet.dat` file (plain or encrypted, with its own
+                        // password field). Its fields
+                        // are the dump row's (shared) plus its own password.
+                        source-dat := KitListRow {
+                            title: @tr("Core wallet file");
+                            subtitle: @tr("Raptoreum Core's wallet.dat");
+                            selected: OnboardingImport.source-sel == 3;
+                            width: parent.width;
+                            clicked => {
+                                OnboardingImport.source-selected(3);
+                            }
+                        }
+
                         // Only the picked source's field is in play. The dump
                         // is a PATH field (Core reads it) with, under it, a
                         // "Choose dump file…" button (P6-X145) that opens the
@@ -363,20 +399,31 @@ export component OnboardingImportScreen inherits FocusScope {
                         // F7); an absent `if` block takes no space at all —
                         // the err-t pattern below. The ids stay (the tests
                         // look the fields up while their row is picked).
-                        if OnboardingImport.source-sel == 0 : dump-row := VerticalLayout {
+                        // P7-W3: the row serves BOTH file sources — the dump
+                        // file and the Core wallet file (the card's "the
+                        // dump source's file row, same component"): one path
+                        // field (the shared `dump-path`), the Choose button
+                        // (its filter follows the picked source in the VM),
+                        // and — for the wallet only — the close-Core line.
+                        if OnboardingImport.source-sel == 0 || OnboardingImport.source-sel == 3 : dump-row := VerticalLayout {
                             width: parent.width;
                             spacing: Theme.s2;
                             cross-axis-alignment: center;
 
                             dump-field := KitField {
-                                label: @tr("dumpwallet file path");
+                                // P7-W3: the label follows the picked source
+                                // (the field is shared by the two rows).
+                                label: OnboardingImport.source-sel == 3 ? @tr("wallet.dat file path") : @tr("dumpwallet file path");
                                 value <=> OnboardingImport.dump-path;
-                                error: OnboardingImport.source-sel == 0 ? OnboardingImport.source-error : "";
-                                // P6-X145: set from Rust (`cfg!(windows)`) —
-                                // `C:\path\to\dump.txt` on Windows,
-                                // `/path/to/dump.txt` elsewhere. Not
+                                // The row exists only for the two file
+                                // sources, so the line binds straight.
+                                error: OnboardingImport.source-error;
+                                // P6-X145 / P7-W3: set from Rust
+                                // (`cfg!(windows)`): `C:\path\to\dump.txt` /
+                                // `C:\path\to\wallet.dat` on Windows, the
+                                // `/path/…` twins elsewhere. Not
                                 // translated: a path, not a sentence.
-                                placeholder: OnboardingImport.dump-placeholder;
+                                placeholder: OnboardingImport.source-sel == 3 ? OnboardingImport.dat-placeholder : OnboardingImport.dump-placeholder;
                                 // P6-X145: the dialog is open — the field is
                                 // locked until the answer lands.
                                 disabled: OnboardingImport.choose-busy;
@@ -390,20 +437,72 @@ export component OnboardingImportScreen inherits FocusScope {
                                 submitted => { root.submit(); }
                             }
 
-                            // P6-X145: "Choose dump file…" — secondary,
-                            // left-aligned (the restore form's Choose row),
-                            // only while the dump source is picked.
+                            // P7-W3: the line before the button — always
+                            // shown for the wallet source (never for the
+                            // dump's): the two wallets stay apart.
+                            if OnboardingImport.source-sel == 3 : dat-warn-t := Text {
+                                text: @tr("Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here.");
+                                color: Theme.warning;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                width: parent.width;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: self.text;
+                            }
+
+                            // P6-X145: "Choose dump file…" (or "Choose wallet
+                            // file…", P7-W3) — secondary, left-aligned (the
+                            // restore form's Choose row), only while one of
+                            // the file sources is picked.
                             HorizontalLayout {
                                 alignment: start;
                                 width: parent.width;
 
                                 choose-dump-btn := KitButton {
-                                    text: @tr("Choose dump file…");
+                                    text: OnboardingImport.source-sel == 3 ? @tr("Choose wallet file…") : @tr("Choose dump file…");
                                     secondary: true;
                                     disabled: OnboardingImport.choose-busy || OnboardingImport.import-in-flight;
                                     clicked => {
                                         OnboardingImport.choose-requested();
                                     }
+                                }
+                            }
+                        }
+
+                        // P7-W3: the Core wallet file's OWN password — the
+                        // file's lock (not the vault's, above): masked like
+                        // the WIF, its "Show"/"Hide" toggle beside it. Not
+                        // checked against the vault's password rule; empty
+                        // means "the file has none" (the VM reads it as
+                        // `None`). An `if` block, not `visible:` (this
+                        // screen's source-field pattern: no phantom slot).
+                        if OnboardingImport.source-sel == 3 : HorizontalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            dat-pw-field := KitField {
+                                label: @tr("Raptoreum Core password");
+                                value <=> OnboardingImport.dat-password;
+                                password: !OnboardingImport.dat-revealed;
+                                error: OnboardingImport.dat-password-error;
+                                placeholder: @tr("Leave empty if the wallet has none");
+                                width: (parent.width - Theme.s2);
+                                property<int> focus-seq: OnboardingImport.dat-pw-focus-seq;
+                                changed focus-seq => {
+                                    dat-pw-field.focus();
+                                    root.reveal(dat-pw-field.absolute-position.y, dat-pw-field.height);
+                                }
+                                submitted => { root.submit(); }
+                            }
+
+                            dat-toggle := KitTextButton {
+                                text: OnboardingImport.dat-revealed ? @tr("Hide") : @tr("Show");
+                                accessible-text: @tr("Toggle wallet password visibility");
+                                font-size: Theme.t-caption;
+                                font-weight: 600;
+                                clicked => {
+                                    OnboardingImport.dat-revealed = !OnboardingImport.dat-revealed;
                                 }
                             }
                         }
@@ -481,12 +580,13 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         // P7-S3: when was the key first used — the restore
                         // form's month picker, for WIF and xpub only (a dump
-                        // file brings its own dates: the row is not there).
-                        // Same field, texts, list and order as the restore
-                        // form (its "I don't know" default = full history,
-                        // as today). An `if` block, not `visible:` (this
-                        // screen's source-field pattern: no phantom slot).
-                        if OnboardingImport.source-sel != 0 : bday-col := VerticalLayout {
+                        // file — or a wallet file, P7-W3 — brings its own
+                        // dates: the row is not there). Same field, texts,
+                        // list and order as the restore form (its "I don't
+                        // know" default = full history, as today). An `if`
+                        // block, not `visible:` (this screen's source-field
+                        // pattern: no phantom slot).
+                        if OnboardingImport.source-sel == 1 || OnboardingImport.source-sel == 2 : bday-col := VerticalLayout {
                             width: parent.width;
                             spacing: Theme.s2;
                             cross-axis-alignment: center;
@@ -664,7 +764,8 @@ export component OnboardingImportScreen inherits FocusScope {
     // (centred in the window; the trigger spans the whole form, so the
     // form's width) with the shared MonthPicker body. Declared unconditionally
     // — it opens only from the trigger, which exists while WIF / xpub is
-    // picked (a dump file brings its own dates) — and at root level, because
+    // picked (a dump or a wallet file brings its own dates) — and at root
+    // level, because
     // Slint will not let one `if` block reach another's ids (the trigger
     // lives in its own `if`).
     bday-popup := PopupWindow {

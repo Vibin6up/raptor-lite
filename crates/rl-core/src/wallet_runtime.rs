@@ -467,17 +467,27 @@ impl CoreRuntime {
                 //
                 // Item 3: the file is judged by its SIZE before anything
                 // is read (a sparse file is refused by its declared
-                // length, nothing is touched on disk), then read whole
-                // into a Zeroizing buffer — wiped when the arm exits.
-                // Symlinks are followed (`std::fs` follows them); the
-                // typed sentences below carry no path (no user name can
-                // reach a log).
-                let meta = std::fs::metadata(path).map_err(|_| {
+                // length, nothing is touched on disk), then read whole —
+                // CAPPED at the limit + 1 — into a Zeroizing buffer,
+                // wiped when the arm exits. P7-W3: `symlink_metadata` (the
+                // link itself, never its target) and a regular-file
+                // check: a FIFO would hang the read forever and `/dev/zero`
+                // (or a link to it) has length 0 but fills the memory, so
+                // anything that isn't a regular file is refused at once
+                // — the link's own type refuses it too (no link is
+                // followed). The typed sentences carry no path (no user
+                // name can reach a log).
+                let meta = std::fs::symlink_metadata(path).map_err(|_| {
                     CoreError::Other("wallet.dat: the file could not be found".to_string())
                 })?;
                 if meta.is_dir() {
                     return Err(CoreError::Other(
                         "wallet.dat: the path is a folder, not a wallet file".to_string(),
+                    ));
+                }
+                if !meta.file_type().is_file() {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the path isn't a file".to_string(),
                     ));
                 }
                 if meta.len() > MAX_WALLET_DAT_BYTES {
@@ -486,7 +496,7 @@ impl CoreRuntime {
                             .to_string(),
                     ));
                 }
-                let read = std::fs::read(path).map_err(|e| {
+                let mut f = std::fs::File::open(path).map_err(|e| {
                     if e.kind() == std::io::ErrorKind::PermissionDenied {
                         CoreError::Other(
                             "wallet.dat: the file could not be read (no permission)".to_string(),
@@ -495,6 +505,26 @@ impl CoreRuntime {
                         CoreError::Other("wallet.dat: the file could not be read".to_string())
                     }
                 })?;
+                // A file that GROWS past the limit after the check above
+                // is refused too: the read is capped, and a cap-exceeding
+                // result comes back as the same too-large sentence.
+                let mut limited = std::io::Read::take(&mut f, MAX_WALLET_DAT_BYTES + 1);
+                let mut read = Vec::new();
+                std::io::Read::read_to_end(&mut limited, &mut read).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        CoreError::Other(
+                            "wallet.dat: the file could not be read (no permission)".to_string(),
+                        )
+                    } else {
+                        CoreError::Other("wallet.dat: the file could not be read".to_string())
+                    }
+                })?;
+                if read.len() > MAX_WALLET_DAT_BYTES as usize {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                            .to_string(),
+                    ));
+                }
                 let bytes = Zeroizing::new(read);
                 // The file's OWN passphrase (Core's lock on it) — NOT the
                 // new wallet's vault password, which arrives in
@@ -3101,6 +3131,49 @@ mod tests {
         assert_eq!(
             err,
             CoreError::Other("wallet.dat: the path is a folder, not a wallet file".to_string())
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn restore_wallet_dat_fifo_and_dev_zero_link_are_refused_at_once() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-fifo");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        // A FIFO has length 0 and would HANG the read forever; a link to
+        // /dev/zero has length 0 too and would FILL the memory. Both are
+        // refused by the regular-file check — at once, before any read —
+        // and no wallet file is written.
+        let fifo = dir.join("pipe.dat");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "the fifo is created");
+        let zero_link = dir.join("zero.dat");
+        std::os::unix::fs::symlink("/dev/zero", &zero_link).expect("link");
+        for (name, path) in [("fifo", fifo), ("zero link", zero_link)] {
+            let req = RestoreWallet {
+                name: "nonfile".to_string(),
+                password: pw(TEST_PW),
+                source: RestoreSource::WalletDat {
+                    path,
+                    password: None,
+                },
+                birthday: None,
+            };
+            let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+            assert_eq!(
+                err,
+                CoreError::Other("wallet.dat: the path isn't a file".to_string()),
+                "the {name} is refused at once"
+            );
+        }
+        assert!(
+            !dir.join("wallets").join("nonfile.sqlite").exists(),
+            "no wallet file after a refused non-file"
         );
         shutdown();
         test_reset();
