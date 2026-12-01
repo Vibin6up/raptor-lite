@@ -1051,6 +1051,73 @@ fn clean_import_shows_no_warning_block() {
     );
 }
 
+/// P6-X151: the Outbound services screen's `Done` button is on screen at every
+/// size, below the cards' scroll viewport, with and without an import's lines
+/// (the owner's test: below the default window's edge, behind a scroll).
+#[test]
+fn outbound_services_done_button_is_on_screen_at_every_size() {
+    fn sizes(lines: usize) {
+        init_no_event_loop();
+        let app = Rc::new(rl_gui::App::new().expect("app builds"));
+        app.show().expect("app shows");
+        let vm = Rc::new(Mutex::new(AppVm::new(
+            app.clone(),
+            None,
+            Duration::ZERO,
+            Screen::OnboardingServices,
+        )));
+        vm::wire(&app, &vm);
+        {
+            let mut v = vm.lock().expect("vm lock");
+            let i = v.onboarding_import_mut();
+            i.source_selected(1);
+            i.begin_import("imp", PASSWORD, PASSWORD, "", "Kabc", "", "")
+                .expect("submit");
+            let _ = i.apply_import(Ok(rl_core::api::WalletInfo {
+                name: "imp".to_owned(),
+                created_at: 0,
+                words: None,
+                xpub: None,
+                warnings: vec!["a line of the import".to_owned(); lines],
+            }));
+            v.start();
+        }
+        for (w, h) in [(1024.0, 700.0), (809.0, 700.0), (480.0, 360.0)] {
+            app.window()
+                .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                    width: w,
+                    height: h,
+                }));
+            for _ in 0..10 {
+                flush();
+            }
+            assert_eq!(
+                app.global::<rl_gui::OnboardingServices>()
+                    .get_has_import_warnings(),
+                lines > 0
+            );
+            let find = |id: &str| {
+                let id = format!("OnboardingServicesScreen::{id}");
+                let el = ElementHandle::find_by_element_id(app.as_ref(), &id)
+                    .next()
+                    .unwrap_or_else(|| panic!("{id}"));
+                (el.absolute_position(), el.size())
+            };
+            let ((view, vs), (done, ds)) = (find("steps-scroll"), find("done-btn"));
+            assert!(
+                done.y >= view.y + vs.height && done.y + ds.height <= h && done.x + ds.width <= w,
+                "{w}x{h}, {lines} lines: Done below the cards ({view:?} {vs:?}, {done:?} {ds:?})"
+            );
+            assert!(vs.height >= 100.0, "{w}x{h}: room for the cards ({vs:?})");
+        }
+    }
+    for lines in [0, 6] {
+        std::thread::spawn(move || sizes(lines))
+            .join()
+            .expect("the sizes hold");
+    }
+}
+
 // ── P6-X04 (closing review 123 item 4): Back wipes the pasted key ───────
 
 /// The owner, 11-24: "Wipe typed words on onboarding Back". Leaving the
