@@ -180,6 +180,15 @@ fn direct_budget(host: &str, timeout: Duration) -> Duration {
     }
 }
 
+/// P6-X149: every frame leaves at once (`TCP_NODELAY`, as Core sets it,
+/// netbase.cpp:916-920). Without it a small frame waits in the kernel until the
+/// one before it is acknowledged, and is lost when the connection is closed in
+/// that moment (a send that ends on the listener's echo). A system that
+/// refuses the option costs only that.
+fn send_at_once(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
+}
+
 /// Connect to `ep`, optionally via `proxy`, within `timeout` (a direct connect
 /// to an IP address: at most 4 s).
 ///
@@ -201,6 +210,7 @@ pub async fn connect(
                     })
                     .map_err(TransportError::Io)?
                     .map_err(TransportError::Io)?;
+            send_at_once(&stream);
             Ok(Transport::Direct(stream))
         }
         Proxy::Socks5(addr) => {
@@ -219,6 +229,7 @@ pub async fn connect(
                     ));
                 }
             };
+            send_at_once(&stream);
             Ok(Transport::Socks5(stream))
         }
     }
@@ -535,6 +546,15 @@ mod tests {
         }
     }
 
+    /// P6-X149: whether the kernel sends each frame of `t` at once.
+    fn no_delay(t: &Transport) -> bool {
+        match t {
+            Transport::Direct(s) => s.nodelay(),
+            Transport::Socks5(s) => s.nodelay(),
+        }
+        .expect("nodelay")
+    }
+
     /// One-shot SOCKS5 proxy that *then plays the target host* on the same
     /// socket (RFC 1928, no-auth method — the `tokio-socks` 0.5.3 no-auth
     /// path). Returns the raw CONNECT request it saw plus the bytes the
@@ -630,6 +650,7 @@ mod tests {
             let mut t = connect(&ep, Proxy::Socks5(proxy_addr), Duration::from_secs(5))
                 .await
                 .expect("connect via socks5");
+            assert!(no_delay(&t), "P6-X149: the socket to the proxy");
             let bytes = t.read_frame().await.expect("read frame via proxy");
             let f = Frame::decode(&bytes).expect("decode frame from mock target");
             assert_eq!(f.command.as_str(), names::PONG);
@@ -710,6 +731,7 @@ mod tests {
             let mut t = connect(&ep, Proxy::None, Duration::from_secs(5))
                 .await
                 .expect("direct connect");
+            assert!(no_delay(&t), "P6-X149: the socket to the peer");
             assert_eq!(t.peer_endpoint(), Some(addr));
             let bytes = t.read_frame().await.expect("read frame");
             let f = Frame::decode(&bytes).expect("decode");
