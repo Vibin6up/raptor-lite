@@ -62,7 +62,9 @@
 //! record's public-key header (02/03 = compressed, 04 = uncompressed).
 //! The result is the same [`DumpKey`] a dump file gives — WIF, time from
 //! `keymeta` (1 when absent, as Core's `nTimeFirstKey` "unknown"), address
-//! computed, marker and label from `name`/`purpose`, `hdkeypath` from the
+//! computed, marker and label from the compact-prefixed `name`/`purpose`
+//! records (both halves are `<len><bytes>`, walletdb.cpp:219-228; a
+//! broken prefix just leaves the entry unmarked), `hdkeypath` from the
 //! key-origin path when `has_key_origin` — so the shared ingest half
 //! (`dumpwallet::import_file`) stays exactly as it is.
 //!
@@ -88,10 +90,11 @@
 //! ## Birthday
 //!
 //! The earliest `keymeta` time above 1 (1 = unknown, as Core) drives the
-//! birthday through the shared `birthday_from_times`; with no such time
-//! the result has none (full history). A `bestblock` record is a hint
-//! only (its tip hash lands in the header; a block locator carries no
-//! height).
+//! birthday through the shared `birthday_from_times`; a key WITHOUT
+//! `keymeta` makes the birthday unknown (full history) even when other
+//! keys carry times (walletdb.cpp:712-715) — and with no such time the
+//! result has none anyway. A `bestblock` record is a hint only (its tip
+//! hash lands in the header; a block locator carries no height).
 //!
 //! ## Secrets
 //!
@@ -238,13 +241,21 @@ pub fn parse_wallet_dat(bytes: &[u8], params: &Params) -> Result<DumpFile, Impor
 /// hint only.
 pub fn import_wallet_dat(bytes: &[u8], params: &Params) -> Result<ImportResult, ImportError> {
     let file = read_main(bytes)?;
-    let (dump, fallback) = parse_records(&file.records, params)?;
-    let times: Vec<i64> = dump
+    let (dump, fallback, keymeta_complete) = parse_records(&file.records, params)?;
+    let mut times: Vec<i64> = dump
         .keys
         .iter()
         .map(|k| k.time)
         .filter(|&t| t > 1)
         .collect();
+    // Finding F3 (walletdb.cpp:712-715): a key WITHOUT keymeta makes the
+    // birthday unknown (full history) even when OTHER keys carry times —
+    // missing metadata reads as "created before metadata existed". The
+    // dump path has no such state (every dump key line carries its time),
+    // so it keeps its earliest-time rule unchanged.
+    if !keymeta_complete {
+        times.clear();
+    }
     let mut result = super::dumpwallet::import_file(&dump, params, &times)?;
     if let Some(reason) = fallback {
         let line = match reason {
@@ -264,14 +275,16 @@ pub fn import_wallet_dat(bytes: &[u8], params: &Params) -> Result<ImportResult, 
 }
 
 /// Classify every record and build the [`DumpFile`] (plus the HD fallback
-/// reason when an `hdchain` was present but could not be trusted).
+/// reason when an `hdchain` was present but could not be trusted). The
+/// third element is `keymeta_complete`: false once any `key` record has
+/// no `keymeta` (finding F3 — see `import_wallet_dat`).
 ///
 /// Public within the crate so the tests can feed synthetic record lists
 /// without synthesising a Berkeley DB file.
 pub(crate) fn parse_records(
     records: &[(Vec<u8>, Zeroizing<Vec<u8>>)],
     params: &Params,
-) -> Result<(DumpFile, Option<HdFallback>), ImportError> {
+) -> Result<(DumpFile, Option<HdFallback>, bool), ImportError> {
     // ---- Pass 1: classify ------------------------------------------------
     let mut recs: Vec<Rec> = Vec::with_capacity(records.len());
     let mut unknown: u32 = 0;
@@ -351,12 +364,31 @@ pub(crate) fn parse_records(
         }
     }
 
-    // name / purpose: keyed by address string (walletdb.cpp:219-227).
+    // name / purpose: keyed by address string (walletdb.cpp:219-228).
+    // Both halves are compact-prefixed — the key is `<len><address>`,
+    // the value `<len><label>`; strip both (a broken prefix means the
+    // record is unreadable → skipped, never an error).
     let mut names: BTreeMap<String, NameRec> = BTreeMap::new();
     for r in &recs {
         if (r.ty == "name" || r.ty == "purpose") && !r.unknown {
-            let address = String::from_utf8_lossy(r.extra).into_owned();
-            let value = String::from_utf8_lossy(r.value).into_owned();
+            let (an, ac) = match compact_size(r.extra) {
+                Some(t) => t,
+                None => continue,
+            };
+            let (addr, _rest) = match take_bytes(r.extra, ac, an) {
+                Some(t) => t,
+                None => continue,
+            };
+            let (vn, vc) = match compact_size(r.value) {
+                Some(t) => t,
+                None => continue,
+            };
+            let (label, _rest) = match take_bytes(r.value, vc, vn) {
+                Some(t) => t,
+                None => continue,
+            };
+            let address = String::from_utf8_lossy(addr).into_owned();
+            let value = String::from_utf8_lossy(label).into_owned();
             // An address-book entry exists once EITHER is written (Core
             // inserts the entry in both cases); `name` fills the label,
             // `purpose` marks the entry without a label.
@@ -398,13 +430,22 @@ pub(crate) fn parse_records(
 
     // keys: the full parse (all sub-checks are fatal in Core).
     let mut keys: Vec<DumpKey> = Vec::new();
-    let mut key_scalars: Vec<([u8; 32], bool)> = Vec::new(); // (scalar, compressed) — for the HD check (B)
+    // (scalar, compressed) — for the HD check (B). The scalar rides in
+    // Zeroizing (finding F6: this vec was plain `[u8; 32]` before).
+    let mut key_scalars: Vec<(Zeroizing<[u8; 32]>, bool)> = Vec::new();
+    // Finding F3: Core keeps a birthday only while every key still has
+    // keymeta (walletdb.cpp:712-715); a key without metadata makes it
+    // unknown (full history).
+    let mut keymeta_complete = true;
     for r in &recs {
         if r.ty != "key" || r.unknown {
             continue;
         }
         let parsed = parse_key_record(r.extra, r.value)?;
         let m = meta.get(r.extra);
+        if m.is_none() {
+            keymeta_complete = false;
+        }
         let time = m.map(|m| m.time).unwrap_or(1);
         let address = Address::p2pkh(Hash160::from_stored(hash160(&parsed.pubkey)))
             .display(params)
@@ -416,7 +457,7 @@ pub(crate) fn parse_records(
         };
         let hd_keypath = m.and_then(|m| m.origin.as_deref()).map(format_origin_path);
         keys.push(DumpKey {
-            wif: Zeroizing::new(wif_encode(&parsed.scalar, parsed.compressed, params)),
+            wif: Zeroizing::new(wif_encode(&parsed.scalar[..], parsed.compressed, params)),
             time,
             marker,
             label,
@@ -440,11 +481,10 @@ pub(crate) fn parse_records(
                 Some(t) => t,
                 None => continue,
             };
-            let n = n as usize;
-            if c + n > r.extra.len() {
-                continue;
-            }
-            let script = &r.extra[c..c + n];
+            let script = match take_bytes(r.extra, c, n) {
+                Some((s, _rest)) => s,
+                None => continue,
+            };
             if let Some(m) = parse_keymeta(r.value)
                 && m.time > 0
             {
@@ -463,11 +503,11 @@ pub(crate) fn parse_records(
         // value = <compact len><script>
         let (n, c) =
             compact_size(r.value).ok_or(ImportError::MalformedRecord { rtype: "cscript" })?;
-        let n = n as usize;
-        if c + n > r.value.len() {
-            return Err(ImportError::MalformedRecord { rtype: "cscript" });
-        }
-        let script = r.value[c..c + n].to_vec();
+        let script = match take_bytes(r.value, c, n) {
+            Some((s, _rest)) => s,
+            None => return Err(ImportError::MalformedRecord { rtype: "cscript" }),
+        };
+        let script = script.to_vec();
         // The script must sit under the hash the record is keyed by.
         let h = hash160(&script);
         if &h[..] != r.extra {
@@ -575,6 +615,7 @@ pub(crate) fn parse_records(
             line_counts: LineCounts::default(),
         },
         fallback,
+        keymeta_complete,
     ))
 }
 
@@ -583,26 +624,25 @@ pub(crate) fn parse_records(
 /// unknown, never an error — see the module docs).
 fn split_type(key: &[u8]) -> Option<(&str, &[u8])> {
     let (len, consumed) = compact_size(key)?;
-    let len = len as usize;
-    let end = consumed.checked_add(len)?;
-    if end > key.len() {
-        return None;
-    }
-    let ty = std::str::from_utf8(&key[consumed..end]).ok()?;
-    Some((ty, &key[end..]))
+    let (ty_bytes, extra) = take_bytes(key, consumed, len)?;
+    let ty = std::str::from_utf8(ty_bytes).ok()?;
+    Some((ty, extra))
 }
 
 /// Core's compact size (serialize.h ReadCompactSize): 0xFD/0xFE/0xFF lead
-/// 1/2/4 more bytes. Returns `(value, bytes consumed)`; `None` when the
-/// declared tail runs past the buffer.
+/// 2/4/8 more bytes AFTER the prefix byte. Returns `(value, bytes
+/// consumed)`; `None` when the declared tail runs past the buffer.
 fn compact_size(buf: &[u8]) -> Option<(u64, usize)> {
     let first = *buf.first()?;
     let (v, n) = match first {
         0xFF => {
-            if buf.len() < 8 {
+            // The 64-bit length is the 8 bytes AFTER the prefix byte
+            // (finding F5: reading 8 bytes including the prefix misread
+            // every hostile field that way).
+            if buf.len() < 9 {
                 return None;
             }
-            (u64::from_le_bytes(buf[..8].try_into().ok()?), 8)
+            (u64::from_le_bytes(buf[1..9].try_into().ok()?), 9)
         }
         0xFE => {
             if buf.len() < 5 {
@@ -622,6 +662,20 @@ fn compact_size(buf: &[u8]) -> Option<(u64, usize)> {
         f => (u64::from(f), 1),
     };
     Some((v, n))
+}
+
+/// Take `n` bytes from `buf` at offset `c` (right after the compact-size
+/// prefix read on the same buffer), checking WITHOUT adding: for a hostile
+/// declared length near 2^64 the old `c + n` overflowed — a debug-build
+/// panic, a release wrap (finding F1). Returns the `n` bytes and the
+/// remainder; `None` when the declared tail does not fit (or `c` is
+/// already past the end).
+fn take_bytes(buf: &[u8], c: usize, n: u64) -> Option<(&[u8], &[u8])> {
+    if c > buf.len() || n > (buf.len() - c) as u64 {
+        return None;
+    }
+    let n = n as usize; // bounded by buf.len() - c: the cast cannot truncate
+    Some((&buf[c..c + n], &buf[c + n..]))
 }
 
 fn i32le(buf: &[u8]) -> Option<i32> {
@@ -648,11 +702,7 @@ fn valid_pubkey_shape(b: &[u8]) -> bool {
 /// prefix is broken or runs past the end.
 fn pubkey_field(b: &[u8]) -> Option<&[u8]> {
     let (n, c) = compact_size(b)?;
-    let n = n as usize;
-    if c + n > b.len() {
-        return None;
-    }
-    Some(&b[c..c + n])
+    take_bytes(b, c, n).map(|(k, _rest)| k)
 }
 
 /// A `keymeta` value (walletdb.h CKeyMetadata): `nVersion i32 + nCreateTime
@@ -672,15 +722,15 @@ fn parse_keymeta(value: &[u8]) -> Option<KeyMeta> {
             if n > 1024 {
                 return None; // a derivation depth past this is a broken record
             }
-            let need = 4 + c + n * 4 + 1;
-            if p.len() < need {
-                return None;
-            }
+            // n is bounded above, so n*4+1 cannot overflow; the take
+            // checks the remainder (the steps plus the has_key_origin
+            // flag byte).
+            let (body, _rest) = take_bytes(p, 4 + c, n as u64 * 4 + 1)?;
             let mut steps = Vec::with_capacity(n);
             for i in 0..n {
-                steps.push(u32le(&p[4 + c + i * 4..])?);
+                steps.push(u32le(&body[i * 4..])?);
             }
-            if p[4 + c + n * 4] != 0 {
+            if body[n * 4] != 0 {
                 origin = Some(steps);
             }
         }
@@ -703,14 +753,17 @@ fn parse_key_record(extra: &[u8], value: &[u8]) -> Result<ParsedKey, ImportError
     }
     let compressed = pubk[0] != 4;
     let (len, c) = compact_size(value).ok_or(ImportError::KeyCorrupt)?;
+    if len != PRIV_COMPRESSED as u64 && len != PRIV_UNCOMPRESSED as u64 {
+        return Err(ImportError::KeyCorrupt);
+    }
+    // One of two constants above, so the cast cannot truncate; every use
+    // of `len` below is a plain fits-check on that constant.
     let len = len as usize;
-    if len != PRIV_COMPRESSED && len != PRIV_UNCOMPRESSED {
-        return Err(ImportError::KeyCorrupt);
-    }
-    if c + len > value.len() {
-        return Err(ImportError::KeyCorrupt);
-    }
-    let der = &value[c..c + len];
+    // The length is one of two constants above, so the take is a plain
+    // fits-check.
+    let der = take_bytes(value, c, len as u64)
+        .ok_or(ImportError::KeyCorrupt)?
+        .0;
     // CPrivKey DER (key.cpp `ec_privkey_export_der`): `0x30` SEQUENCE,
     // then the long-form length (`0x81 0xD3` = 211 for the 214-byte
     // compressed form, `0x82 0x01 0x13` = 275 for the 279-byte
@@ -774,15 +827,17 @@ fn parse_key_record(extra: &[u8], value: &[u8]) -> Result<ParsedKey, ImportError
     }
 
     Ok(ParsedKey {
-        scalar: *scalar,
+        scalar, // moved out of the Zeroizing (finding F6: no plain copy)
         compressed,
         pubkey: pubk.to_vec(),
     })
 }
 
-/// The pieces of a `key` record the importer keeps.
+/// The pieces of a `key` record the importer keeps. The scalar rides in
+/// `Zeroizing` (finding F6: it was a plain `[u8; 32]` before) and is
+/// moved on, never copied.
 struct ParsedKey {
-    scalar: [u8; 32],
+    scalar: Zeroizing<[u8; 32]>,
     compressed: bool,
     pubkey: Vec<u8>,
 }
@@ -808,39 +863,48 @@ fn parse_hdchain(value: &[u8]) -> Result<HdChain, ImportError> {
     let p = &value[37..];
     let (sn, sc) = compact_size(p).ok_or_else(bad)?;
     let sn = sn as usize;
-    if !(16..=64).contains(&sn) || sc + sn > p.len() {
+    if !(16..=64).contains(&sn) {
         return Err(bad());
     }
-    let seed = Zeroizing::new(p[sc..sc + sn].to_vec());
+    let seed_b = match take_bytes(p, sc, sn as u64) {
+        Some((b, _rest)) => b,
+        None => return Err(bad()),
+    };
+    let seed = Zeroizing::new(seed_b.to_vec());
     if sha256d(&seed) != id[..] {
         return Err(bad());
     }
-    let p = &p[sc + sn..];
+    let p = &p[sc + sn..]; // fits: the take above proved sc + sn <= p.len()
     let (mn, mc) = compact_size(p).ok_or_else(bad)?;
-    let mn = mn as usize;
-    if mc + mn > p.len() {
-        return Err(bad());
-    }
-    let mnemonic = Zeroizing::new(String::from_utf8_lossy(&p[mc..mc + mn]).into_owned());
-    let p = &p[mc + mn..];
+    let mn_b = match take_bytes(p, mc, mn) {
+        Some((b, _rest)) => b,
+        None => return Err(bad()),
+    };
+    let mnemonic = Zeroizing::new(String::from_utf8_lossy(mn_b).into_owned());
+    let p = &p[mc + mn as usize..]; // fits: the take proved it
     let (pn, pc) = compact_size(p).ok_or_else(bad)?;
-    let pn = pn as usize;
-    if pc + pn > p.len() {
-        return Err(bad());
-    }
-    let passphrase = Zeroizing::new(String::from_utf8_lossy(&p[pc..pc + pn]).into_owned());
-    let p = &p[pc + pn..];
+    let pn_b = match take_bytes(p, pc, pn) {
+        Some((b, _rest)) => b,
+        None => return Err(bad()),
+    };
+    let passphrase = Zeroizing::new(String::from_utf8_lossy(pn_b).into_owned());
+    let p = &p[pc + pn as usize..]; // fits: the take proved it
     let (an, ac) = compact_size(p).ok_or_else(bad)?;
     let an = an as usize;
-    if an > 1_000_000 || ac + an * 12 > p.len() {
+    if an > 1_000_000 {
         return Err(bad());
     }
+    // an is bounded above, so an*12 cannot overflow.
+    let acc = match take_bytes(p, ac, an as u64 * 12) {
+        Some((b, _rest)) => b,
+        None => return Err(bad()),
+    };
     let mut accounts = BTreeMap::new();
     for i in 0..an {
-        let off = ac + i * 12;
-        let acct = u32le(&p[off..]).ok_or_else(bad)?;
-        let ext = u32le(&p[off + 4..]).ok_or_else(bad)?;
-        let inner = u32le(&p[off + 8..]).ok_or_else(bad)?;
+        let off = i * 12;
+        let acct = u32le(&acc[off..]).ok_or_else(bad)?;
+        let ext = u32le(&acc[off + 4..]).ok_or_else(bad)?;
+        let inner = u32le(&acc[off + 8..]).ok_or_else(bad)?;
         accounts.insert(acct, (ext, inner));
     }
     Ok(HdChain {
@@ -902,7 +966,7 @@ fn parse_hdpubkey(extra: &[u8], value: &[u8]) -> Option<HdPubKey> {
 fn hd_decision(
     chain: &HdChain,
     hdpubs: &[HdPubKey],
-    keys: &[([u8; 32], bool)],
+    keys: &[(Zeroizing<[u8; 32]>, bool)],
     meta: &BTreeMap<Vec<u8>, KeyMeta>,
     params: &Params,
 ) -> Result<Keychain, HdFallback> {
@@ -945,7 +1009,7 @@ fn hd_decision(
         if !compressed {
             return false;
         }
-        let secret = match SecretKey::from_slice(scalar) {
+        let secret = match SecretKey::from_slice(&scalar[..]) {
             Ok(s) => s,
             Err(_) => return false,
         };
@@ -992,16 +1056,22 @@ fn format_origin_path(steps: &[u32]) -> String {
     s
 }
 
-/// The first hash of a `CBlockLocator` value (`<compact N><N × 32 bytes>`),
-/// stored in wire (internal) byte order — `Hash256::from_stored` keeps it
-/// as-is and only the display side reverses (AGENTS rule 7).
+/// The first hash of a `CBlockLocator` value — Core writes the 4-byte
+/// stream version BEFORE the count (primitives/block.h:127-148), then
+/// `<compact N><N × 32 bytes>`. The hash is stored in wire (internal)
+/// byte order — `Hash256::from_stored` keeps it as-is and only the
+/// display side reverses (AGENTS rule 7).
 fn parse_locator_tip(value: &[u8]) -> Option<Hash256> {
-    let (n, c) = compact_size(value)?;
-    let n = n as usize;
-    if n == 0 || c + n * 32 > value.len() {
+    if value.len() < 4 {
         return None;
     }
-    Some(Hash256::from_stored(value[c..c + 32].try_into().ok()?))
+    let p = &value[4..]; // skip the stream version
+    let (n, c) = compact_size(p)?;
+    if n == 0 || n > 1_000_000 {
+        return None;
+    }
+    let body = take_bytes(p, c, n.checked_mul(32)?)?.0;
+    Some(Hash256::from_stored(body[..32].try_into().ok()?))
 }
 
 #[cfg(test)]
@@ -1107,7 +1177,7 @@ mod tests {
         let mut recs = vec![key_rec(&s, true, true)];
         recs.push(rec("futuretype", b"xyz", b"zz"));
         recs.push((vec![0x00], Zeroizing::new(vec![0u8]))); // empty type
-        let (file, fb) = parse_records(&recs, &P).expect("unknown types are skipped");
+        let (file, fb, _) = parse_records(&recs, &P).expect("unknown types are skipped");
         assert_eq!(file.keys.len(), 1);
         assert!(fb.is_none());
     }
@@ -1339,13 +1409,31 @@ mod tests {
     #[test]
     fn name_gives_label_and_marker() {
         let s = scalar(0x35);
-        let file = parse_records(&[key_rec(&s, true, true)], &P).expect("ok").0;
-        let addr = file.keys[0].address.clone();
+        let addr = parse_records(&[key_rec(&s, true, true)], &P)
+            .expect("ok")
+            .0
+            .keys[0]
+            .address
+            .clone();
         let mut recs = vec![key_rec(&s, true, true)];
-        recs.push(rec("name", addr.as_bytes(), b"alice"));
+        // Core writes BOTH halves compact-prefixed (walletdb.cpp:219-228):
+        // the key is `<len><address string>`, the value `<len><label>`.
+        let mut extra = vec![addr.len() as u8];
+        extra.extend_from_slice(addr.as_bytes());
+        let mut value = vec![b"alice".len() as u8];
+        value.extend_from_slice(b"alice");
+        recs.push(rec("name", &extra, &value));
         let file = parse_records(&recs, &P).expect("ok").0;
         assert_eq!(file.keys[0].marker, KeyMarker::Label);
         assert_eq!(file.keys[0].label.as_deref(), Some("alice"));
+        // Exactly one labeled entry: the book holds this key only.
+        assert_eq!(
+            file.keys
+                .iter()
+                .filter(|k| k.marker == KeyMarker::Label)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1358,7 +1446,12 @@ mod tests {
             .address
             .clone();
         let mut recs = vec![key_rec(&s, true, true)];
-        recs.push(rec("purpose", addr.as_bytes(), b"receive"));
+        // Same compact-prefixed shape as `name` (walletdb.cpp:224-228).
+        let mut extra = vec![addr.len() as u8];
+        extra.extend_from_slice(addr.as_bytes());
+        let mut value = vec![b"receive".len() as u8];
+        value.extend_from_slice(b"receive");
+        recs.push(rec("purpose", &extra, &value));
         let file = parse_records(&recs, &P).expect("ok").0;
         // Core writes `label=` (empty) once ANY address-book entry exists.
         assert_eq!(file.keys[0].marker, KeyMarker::Label);
@@ -1506,7 +1599,7 @@ mod tests {
             ),
             rec("hdpubkey", &pk_field(&leaf), &hv),
         ];
-        let (file, fb) = parse_records(&recs, &P).expect("ok");
+        let (file, fb, _) = parse_records(&recs, &P).expect("ok");
         assert!(fb.is_none());
         let hd = file.hd.as_ref().expect("HD section");
         assert_eq!(
@@ -1537,7 +1630,7 @@ mod tests {
             b"",
             &hdchain_value(WORDS, "", &other, &[(0, 1, 1)]),
         )];
-        let (file, fb) = parse_records(&recs, &P).expect("ok");
+        let (file, fb, _) = parse_records(&recs, &P).expect("ok");
         assert_eq!(fb, Some(HdFallback::SeedMismatch));
         assert!(file.hd.is_none());
     }
@@ -1574,7 +1667,7 @@ mod tests {
             ),
             rec("hdpubkey", &pk_field(&leaf1), &hv),
         ];
-        let (file, fb) = parse_records(&recs, &P).expect("ok");
+        let (file, fb, _) = parse_records(&recs, &P).expect("ok");
         assert_eq!(fb, Some(HdFallback::NoMatchingKey));
         assert!(file.hd.is_none());
     }
@@ -1583,7 +1676,7 @@ mod tests {
     fn hd_no_words_falls_back_singly() {
         let seed = seed_of(WORDS, "");
         let v = hdchain_value("", "", &seed, &[(0, 1, 1)]);
-        let (file, fb) = parse_records(&[rec("hdchain", b"", &v)], &P).expect("ok");
+        let (file, fb, _) = parse_records(&[rec("hdchain", b"", &v)], &P).expect("ok");
         assert_eq!(fb, Some(HdFallback::NoMnemonic));
         assert!(file.hd.is_none());
     }
@@ -1617,7 +1710,10 @@ mod tests {
     #[test]
     fn bestblock_tip_is_a_header_hint() {
         let h = [7u8; 32];
-        let mut v = vec![1u8];
+        // Core's CBlockLocator writes the 4-byte stream version BEFORE
+        // the count (primitives/block.h:127-134); skip it, read N=1.
+        let mut v = 1i32.to_le_bytes().to_vec();
+        v.push(1);
         v.extend_from_slice(&h);
         let file = parse_records(&[rec("bestblock", b"", &v)], &P)
             .expect("ok")
@@ -1626,6 +1722,14 @@ mod tests {
         assert_eq!(file.header.best_block_hash.as_deref(), Some(bh.as_str()));
         assert_eq!(file.header.best_block_height, -1);
         assert!(file.header.best_block_time.is_none());
+        // The version-less layout is not Core's: the first four bytes are
+        // read as the version and what remains is no locator.
+        let mut v = vec![1u8];
+        v.extend_from_slice(&h);
+        let file = parse_records(&[rec("bestblock", b"", &v)], &P)
+            .expect("ok")
+            .0;
+        assert!(file.header.best_block_hash.is_none());
     }
 
     // ---- birthday -------------------------------------------------------------
@@ -1652,7 +1756,7 @@ mod tests {
             .chain(mk(&s2, 1_650_000_000))
             .chain(mk(&scalar(0x42), 1)) // unknown time — excluded
             .collect();
-        let (file, _) = parse_records(&recs, &P).expect("ok");
+        let (file, _, _) = parse_records(&recs, &P).expect("ok");
         let times: Vec<i64> = file
             .keys
             .iter()
@@ -1663,7 +1767,7 @@ mod tests {
         assert_eq!(b, 1_600_000_000 - 86_400);
         // All-unknown → none.
         let recs: Vec<_> = mk(&s1, 1).into_iter().chain(mk(&s2, 0)).collect();
-        let (file, _) = parse_records(&recs, &P).expect("ok");
+        let (file, _, _) = parse_records(&recs, &P).expect("ok");
         let times: Vec<i64> = file
             .keys
             .iter()
@@ -1671,6 +1775,77 @@ mod tests {
             .filter(|&t| t > 1)
             .collect();
         assert!(super::super::birthday::birthday_from_times(&times).is_none());
+    }
+
+    /// Finding F3: a key WITHOUT `keymeta` makes the birthday unknown
+    /// (full history), as Core does (walletdb.cpp:712-715) — even when
+    /// the other keys carry times. With metadata on all keys the
+    /// earliest time stands.
+    #[test]
+    fn a_key_without_keymeta_voids_the_birthday() {
+        let s1 = scalar(0x43);
+        let s2 = scalar(0x44);
+        let tm = |t: i64| {
+            let mut v = Vec::new();
+            v.extend_from_slice(&1i32.to_le_bytes());
+            v.extend_from_slice(&t.to_le_bytes());
+            v
+        };
+        // Two keys, one without keymeta → the completeness flag is false.
+        let recs: Vec<_> = vec![
+            rec(
+                "key",
+                &pk_field(&pubkey_of(&s1, true)),
+                &key_value(&s1, true, true),
+            ),
+            rec(
+                "keymeta",
+                &pk_field(&pubkey_of(&s1, true)),
+                &tm(1_600_000_000),
+            ),
+            rec(
+                "key",
+                &pk_field(&pubkey_of(&s2, true)),
+                &key_value(&s2, true, true),
+            ),
+        ];
+        let (file, _fb, complete) = parse_records(&recs, &P).expect("ok");
+        assert!(!complete, "a key without keymeta voids the birthday");
+        assert_eq!(file.keys[0].time, 1_600_000_000);
+        assert_eq!(file.keys[1].time, 1); // unknown time for the meta-less key
+        // Both keys with keymeta → complete, and the earliest time stands.
+        let recs: Vec<_> = vec![
+            rec(
+                "key",
+                &pk_field(&pubkey_of(&s1, true)),
+                &key_value(&s1, true, true),
+            ),
+            rec(
+                "keymeta",
+                &pk_field(&pubkey_of(&s1, true)),
+                &tm(1_600_000_000),
+            ),
+            rec(
+                "key",
+                &pk_field(&pubkey_of(&s2, true)),
+                &key_value(&s2, true, true),
+            ),
+            rec(
+                "keymeta",
+                &pk_field(&pubkey_of(&s2, true)),
+                &tm(1_650_000_000),
+            ),
+        ];
+        let (file, _fb, complete) = parse_records(&recs, &P).expect("ok");
+        assert!(complete, "all keys have keymeta");
+        let times: Vec<i64> = file
+            .keys
+            .iter()
+            .map(|k| k.time)
+            .filter(|&t| t > 1)
+            .collect();
+        let b = super::super::birthday::birthday_from_times(&times).expect("birthday");
+        assert_eq!(b, 1_600_000_000 - 86_400);
     }
 
     // ---- the real fixture ------------------------------------------------------
@@ -1704,13 +1879,37 @@ mod tests {
         for k in &file.keys {
             assert!(derived.contains(&k.address), "key address self-consistent");
         }
-        let labels = file
+        // Finding F2 on the real file: the address-book entries come from
+        // compact-prefixed name records — each address is a clean 34-char
+        // regtest address (no length byte in front) and one of the
+        // wallet's own addresses.
+        let bdb = read_main(&bytes).expect("fixture is a valid bdb");
+        for (k, _v) in &bdb.records {
+            if k.as_slice() == [4u8, b'n', b'a', b'm', b'e'] {
+                let n = k[5] as usize;
+                let addr = std::str::from_utf8(&k[6..6 + n]).expect("ascii address");
+                assert_eq!(addr.len(), 34, "the name address is 34 characters");
+                assert!(
+                    addr.bytes().all(|b| b.is_ascii_alphanumeric()),
+                    "no length byte in front of the address"
+                );
+                assert!(
+                    file.keys.iter().any(|kk| kk.address == *addr),
+                    "the name record's address belongs to the wallet"
+                );
+            }
+        }
+        let res = import_wallet_dat(&bytes, &P).expect("fixture imports");
+        // import_file books only NON-empty labels: a key whose
+        // address-book entry came from a `purpose` record (or an empty
+        // `name`) is marked Label but carries no label line — as the
+        // dump path does.
+        let nonempty = file
             .keys
             .iter()
-            .filter(|k| k.marker == KeyMarker::Label)
+            .filter(|k| k.label.as_deref().is_some_and(|l| !l.is_empty()))
             .count();
-        let res = import_wallet_dat(&bytes, &P).expect("fixture imports");
-        assert_eq!(res.labels.len(), labels);
+        assert_eq!(res.labels.len(), nonempty);
         // The import's HD state agrees with the parse.
         assert_eq!(res.hd.is_some(), file.hd.is_some());
         if let Some(hd) = &res.hd {
@@ -1726,7 +1925,7 @@ mod tests {
         let wif = wif_encode(&s, true, &P);
         let hex = hex_of(&s);
         // Filled Debug output.
-        let (file, _) = parse_records(&[key_rec(&s, true, true)], &P).expect("ok");
+        let (file, _, _) = parse_records(&[key_rec(&s, true, true)], &P).expect("ok");
         let dbg = format!("{file:?}");
         assert!(!dbg.contains(&wif), "wif in DumpKey Debug");
         assert!(!dbg.contains(&hex), "hex in DumpFile Debug");
@@ -1740,8 +1939,201 @@ mod tests {
         assert!(!et.contains(&hex));
     }
 
+    /// Finding F6: the private scalar rides in `Zeroizing` end to end —
+    /// `ParsedKey.scalar` (and the HD-check vec) hold
+    /// `Zeroizing<[u8; 32]>`, moved on, never copied plain.
+    #[test]
+    fn parsed_key_scalar_holds_in_zeroizing() {
+        // Type-level: the field IS Zeroizing<[u8; 32]>.
+        fn _holds(z: &Zeroizing<[u8; 32]>) {
+            let _ = z;
+        }
+        let s = scalar(0x60);
+        let (key, value) = key_rec(&s, true, true);
+        // key = <3>"key"<pk_field>: pass the field, not the type prefix.
+        let parsed = parse_key_record(&key[4..], &value).expect("ok");
+        _holds(&parsed.scalar);
+        assert_eq!(&parsed.scalar[..], &s[..]);
+        // Through the importer: the WIF re-parses to the same scalar.
+        let file = parse_records(&[key_rec(&s, true, true)], &P).expect("ok").0;
+        let (payload, compressed) = wif_parse(file.keys[0].wif.as_str(), &P).expect("wif");
+        assert_eq!(payload.as_slice(), &s[..]);
+        assert!(compressed);
+    }
+
     fn hex_of(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    // ---- hostile compact lengths (finding F1) ----------------------------------
+
+    /// A compact length of 2^64-1 (`0xFF` + eight 0xFF), 2^32-1
+    /// (`0xFE` + four 0xFF) or one more than the bytes available must
+    /// yield an error or a skipped record — never a panic (finding F1:
+    /// the old `c + n` overflowed on these; in this debug build the
+    /// overflow panics, so the table was red before the fix).
+    #[test]
+    fn hostile_compact_lengths_never_panic() {
+        let seed16 = &seed_of(WORDS, "")[..16];
+        let id = sha256d(seed16);
+        // A valid hdchain head (version 1 + id + fCrypted 0 + the seed)
+        // so the hostile length lands in the mnemonic field.
+        let hd_head = {
+            let mut h = 1i32.to_le_bytes().to_vec();
+            h.extend_from_slice(&id);
+            h.push(0);
+            h.push(16);
+            h.extend_from_slice(seed16);
+            h
+        };
+        let tail: [u8; 20] = [7u8; 20];
+        let shapes: [(&str, Vec<u8>); 3] = [
+            ("2^64-1", {
+                let mut p = vec![0xFFu8];
+                p.extend([0xFFu8; 8]);
+                p
+            }),
+            ("2^32-1", {
+                let mut p = vec![0xFEu8];
+                p.extend([0xFFu8; 4]);
+                p
+            }),
+            ("len+1", {
+                let mut p = vec![21u8];
+                p.extend([7u8; 20]);
+                p
+            }),
+        ];
+        let meta1 = {
+            let mut m = 1i32.to_le_bytes().to_vec();
+            m.extend_from_slice(&1_650_000_000i64.to_le_bytes());
+            m
+        };
+        for (what, pre) in &shapes {
+            // cscript value <len><script>: fatal → typed error.
+            let mut v = pre.clone();
+            v.extend(tail);
+            assert!(
+                matches!(
+                    parse_records(&[rec("cscript", &[9u8; 20], &v)], &P),
+                    Err(ImportError::MalformedRecord { rtype: "cscript" })
+                ),
+                "cscript {what}"
+            );
+            // watchmeta extra <len><script>: broken → skipped, not fatal.
+            let mut v = pre.clone();
+            v.extend(tail);
+            assert!(
+                parse_records(&[rec("watchmeta", &v, &meta1)], &P).is_ok(),
+                "watchmeta {what}"
+            );
+            // name extra <len><addr>: broken → skipped, not fatal.
+            let mut v = pre.clone();
+            v.extend(tail);
+            let mut label = vec![5u8];
+            label.extend_from_slice(b"alice");
+            assert!(
+                parse_records(&[rec("name", &v, &label)], &P).is_ok(),
+                "name {what}"
+            );
+            // hdchain mnemonic <len><words>: fatal → HdCorrupt.
+            let mut v = hd_head.clone();
+            v.extend_from_slice(pre);
+            v.extend(tail);
+            assert!(
+                matches!(
+                    parse_records(&[rec("hdchain", b"", &v)], &P),
+                    Err(ImportError::HdCorrupt)
+                ),
+                "hdchain {what}"
+            );
+            // bestblock value <version><len><hashes>: hint drops to None.
+            let mut v = 1i32.to_le_bytes().to_vec();
+            v.extend_from_slice(pre);
+            v.extend(tail);
+            assert!(
+                parse_records(&[rec("bestblock", b"", &v)], &P).is_ok(),
+                "bestblock {what}"
+            );
+            // key value <len><DER>: fatal → KeyCorrupt.
+            let mut v = pre.clone();
+            v.extend(tail);
+            assert!(
+                matches!(
+                    parse_records(
+                        &[rec("key", &pk_field(&pubkey_of(&scalar(0x71), true)), &v)],
+                        &P
+                    ),
+                    Err(ImportError::KeyCorrupt)
+                ),
+                "key {what}"
+            );
+            // defaultkey value <len><pubkey>: fatal → MalformedRecord.
+            let mut v = pre.clone();
+            v.extend(tail);
+            assert!(
+                matches!(
+                    parse_records(&[rec("defaultkey", b"", &v)], &P),
+                    Err(ImportError::MalformedRecord {
+                        rtype: "defaultkey"
+                    })
+                ),
+                "defaultkey {what}"
+            );
+            // keymeta value path-count: broken → the key has no metadata.
+            let mut v = 12i32.to_le_bytes().to_vec();
+            v.extend([0u8; 4]); // fingerprint
+            v.extend_from_slice(pre);
+            v.extend(tail);
+            assert!(
+                parse_records(&[rec("keymeta", &[9u8; 20], &v)], &P).is_ok(),
+                "keymeta {what}"
+            );
+            // hdpubkey extra <len><pubkey>: broken → excluded, not fatal.
+            let mut v = pre.clone();
+            v.extend(tail);
+            assert!(
+                parse_records(&[rec("hdpubkey", &v, b"")], &P).is_ok(),
+                "hdpubkey {what}"
+            );
+        }
+        // A hostile TYPE prefix itself: unknown record, never a panic.
+        let mut k = vec![0xFFu8];
+        k.extend([0xFFu8; 8]);
+        k.extend_from_slice(b"key");
+        k.extend([7u8; 20]);
+        assert!(parse_records(&[(k, Zeroizing::new(vec![7u8; 8]))], &P).is_ok());
+    }
+
+    /// A small length written the long way reads the bytes AFTER the
+    /// prefix byte (finding F5: the old 0xFF arm ate the prefix byte
+    /// too): 0xFF + 8 bytes encoding 3 is a count of 3.
+    #[test]
+    fn long_written_small_length_reads_after_the_prefix() {
+        let (h1, h2, h3) = ([11u8; 32], [12u8; 32], [13u8; 32]);
+        let mut v = 1i32.to_le_bytes().to_vec(); // locator stream version
+        v.extend_from_slice(&[0xFFu8, 3, 0, 0, 0, 0, 0, 0, 0]); // N = 3
+        v.extend_from_slice(&h1);
+        v.extend_from_slice(&h2);
+        v.extend_from_slice(&h3);
+        let file = parse_records(&[rec("bestblock", b"", &v)], &P)
+            .expect("ok")
+            .0;
+        assert_eq!(
+            file.header.best_block_hash.as_deref(),
+            Some(Hash256::from_stored(h1).to_display_hex().as_str())
+        );
+        // The 0xFE arm (4 bytes after the prefix) agrees.
+        let mut v = 1i32.to_le_bytes().to_vec();
+        v.extend_from_slice(&[0xFEu8, 1, 0, 0, 0]); // N = 1
+        v.extend_from_slice(&h1);
+        let file = parse_records(&[rec("bestblock", b"", &v)], &P)
+            .expect("ok")
+            .0;
+        assert_eq!(
+            file.header.best_block_hash.as_deref(),
+            Some(Hash256::from_stored(h1).to_display_hex().as_str())
+        );
     }
 
     // ---- proptest: mutations never panic --------------------------------------
