@@ -192,7 +192,8 @@ fn reach(app: &App, label: &str, role: AccessibleRole, (w, h): (f32, f32)) {
             let p = el.absolute_position();
             let size = el.size();
             let cy = p.y + size.height / 2.0;
-            if cy >= 0.0 && cy < h {
+            // Clear of the page's end, where a click would miss it.
+            if cy >= 0.0 && cy < h - 24.0 {
                 assert!(
                     p.x >= 0.0 && p.x + size.width <= w + 0.5,
                     "{label}: x {} + {} within {w}",

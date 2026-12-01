@@ -69,7 +69,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{
     AssetBalance, AssetMintDraft, CoreConfig, CoreError, CoreWarning, Draft, FutureLock,
-    HistoryQuery, SecretString, Settings, TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
+    HistoryQuery, SecretString, Settings, TxDetail, TxKind, TxKinds, TxSummary, UpdateInfo,
+    WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -444,12 +445,15 @@ pub enum VmResult {
         rows: Vec<TxSummary>,
     },
     /// The activity aux fetch landed (P5-B1-2 decision 1): the futures locks
-    /// (Futures filter + countdowns) and the held assets (Assets filter).
+    /// (the countdowns), the held assets (the Assets view) and the kinds of
+    /// transaction the wallet has ever had (the switches, P6-X142).
     ActivityAux {
         /// The futures locks (`Core::futures`).
         futures: Vec<FutureLock>,
         /// The held assets (`Core::assets`).
         assets: Vec<AssetBalance>,
+        /// `Core::history_kinds` (`None`: the read failed, no change).
+        kinds: Option<TxKinds>,
     },
     /// The activity aux fetch failed on the command thread (one toast).
     ActivityError,
@@ -597,6 +601,13 @@ pub enum VmResult {
         /// P6-AS10: the assets this wallet owns (`Core::owned_assets`);
         /// `None` = the query failed (a locked wallet), the last list stays.
         owned: Option<Vec<asset_mint::OwnedRow>>,
+        /// P6-X144: the page's "Recent activity" — this wallet's newest
+        /// asset transactions (`Core::recent_assets`, newest first, capped
+        /// at five).
+        recent: Vec<TxDetail>,
+        /// P6-X144: the tip height at the read (the rows' badge
+        /// confirmation-count reference).
+        tip: u32,
     },
     /// An assets `Core` call died on the command thread (one toast).
     AssetsError,
@@ -719,6 +730,10 @@ pub enum VmResult {
     /// The Tools export sheet (P6-V46): the count line, the Save dialog's
     /// answer, the written file (redacted Debug).
     Export(export::ExportResult),
+    /// The import form's dump-file Open dialog (P6-X145): the answer
+    /// (`Some(path)` / cancel) — redacted Debug (the dump's NAME may carry
+    /// secrets; nothing is logged).
+    ImportChoose(Option<std::path::PathBuf>),
     /// The Tools "Smartnode collateral" list (P6-X88).
     Collateral(collateral::CollateralResult),
     /// A Next draft failed (`send::post_draft_failure`): its message, and
@@ -788,7 +803,9 @@ impl fmt::Debug for VmResult {
                 "ActivityLabelRefresh {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
             ),
-            Self::ActivityAux { futures, assets } => write!(
+            Self::ActivityAux {
+                futures, assets, ..
+            } => write!(
                 f,
                 "ActivityAux {{ futures: {}, assets: {} }}",
                 futures.len(),
@@ -854,12 +871,15 @@ impl fmt::Debug for VmResult {
                 balances,
                 sources,
                 owned,
+                recent,
+                tip,
             } => write!(
                 f,
-                "Assets {{ balances: {}, sources: {}, owned: {:?} }}",
+                "Assets {{ balances: {}, sources: {}, owned: {:?}, recent: {}, tip: {tip} }}",
                 balances.len(),
                 sources.len(),
-                owned.as_ref().map(Vec::len)
+                owned.as_ref().map(Vec::len),
+                recent.len(),
             ),
             Self::MintDraft { asset_id, res } => match res.as_ref() {
                 Ok(_draft) => write!(f, "MintDraft({asset_id}, Ok(AssetMintDraft{{redacted}}))"),
@@ -905,6 +925,8 @@ impl fmt::Debug for VmResult {
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::Export(r) => write!(f, "Export({r:?})"),
+            Self::ImportChoose(Some(_)) => f.write_str("ImportChoose(chosen path)"),
+            Self::ImportChoose(None) => f.write_str("ImportChoose(cancel)"),
             Self::Collateral(r) => write!(f, "Collateral({r:?})"),
             Self::SendDraftFailed {
                 epoch,
@@ -1159,6 +1181,9 @@ pub struct AppVm {
     restore_months_for: Option<onboarding_restore::Month>,
     /// P6-V41b: how many times that list was built — a test hook.
     restore_months_builds: u32,
+    /// P7-S3: the month the import form's month list was built for (the
+    /// same once-per-month rule; the import's own VM keeps its own clock).
+    import_months_for: Option<onboarding_restore::Month>,
     /// P6-X118: a first-scan screen that ended told its fallback in a toast;
     /// Core's warning of the same is then not shown ([`AppVm::tell_fallback`]).
     fallback_told: bool,
@@ -1578,6 +1603,7 @@ impl AppVm {
             send_dirty: false,
             restore_months_for: None,
             restore_months_builds: 0,
+            import_months_for: None,
             fallback_told: false,
             scan_context: None,
             services_retry: LoadRetry::default(),
@@ -1692,6 +1718,7 @@ impl AppVm {
                     // P6-X130: Home's recent rows are the wallet's ordinary
                     // activity, not its futures (the Futures page owns those).
                     futures_history: false,
+                    kinds: Default::default(),
                     before: None,
                     limit: Some(5),
                 }))
@@ -2013,6 +2040,10 @@ impl AppVm {
         // P6-V26: the close warning, the Tools review sheet and the
         // destination list close first (each like its own Cancel).
         // P6-V46: the export sheet's picker view, then the sheet.
+        // P6-X143: the activity's wheels' card, before the export's.
+        if self.activity_escape() {
+            return;
+        }
         if self.export_escape() {
             return;
         }
@@ -2384,6 +2415,10 @@ impl AppVm {
         // would keep its last frame until the next visit otherwise).
         self.futures.on_lock();
         self.sync_futures();
+        // P6-X144: the lock empties the Assets page's "Recent activity" too
+        // (the same rule: when locked, nothing is shown on screen).
+        self.assets.on_lock();
+        self.sync_assets();
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -2606,6 +2641,9 @@ impl AppVm {
             }
             Screen::OnboardingImport => {
                 self.onboarding_import.clear_checklist();
+                // P6-X145: an Open dialog left open loses its answer when it
+                // comes (the backup form's rule).
+                self.onboarding_import.dialog_left_open();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -2805,6 +2843,15 @@ impl AppVm {
     pub fn birthday_selected(&mut self, sel: i32) {
         self.note_activity();
         self.onboarding_restore.birthday_selected(sel);
+        self.sync_all();
+    }
+
+    /// P7-S3: a month in the import form's picker was picked (0 = "I don't
+    /// know"); the pick is kept across a WIF ↔ xpub switch and ignored for
+    /// a dump (its file brings its own dates).
+    pub fn import_birthday_selected(&mut self, sel: i32) {
+        self.note_activity();
+        self.onboarding_import_mut().birthday_selected(sel);
         self.sync_all();
     }
 
@@ -3060,6 +3107,53 @@ impl AppVm {
                 let _ = tx.send(VmResult::Import(Err(CoreError::NotStarted)));
             }
         }
+    }
+
+    /// P6-X145: "Choose dump file…" (the dump source only): the system's
+    /// Open dialog — the restore form's `choose-requested` model: its
+    /// filters (text files, then every file), its `NO_DIALOG` sentence on
+    /// an ask that could not open, and the lock while it is up (the button
+    /// and the field disable; the window is the dialog's parent). The file
+    /// is never read here — its path goes to Core as today; nothing is
+    /// logged.
+    pub fn import_choose_requested(&mut self) {
+        self.note_activity();
+        if self.onboarding_import.choose_busy() || self.onboarding_import.import_in_flight() {
+            return; // the button is disabled anyway — belt and braces
+        }
+        self.onboarding_import.choose_dump_requested();
+        self.sync_onboarding_import();
+        let tx = self.results_tx.clone();
+        self.file_dialog.open_file(
+            self.app.window(),
+            &onboarding_import::OnboardingImportVm::IMPORT_DUMP_FILTERS,
+            Box::new(move |chosen| {
+                let _ = tx.send(VmResult::ImportChoose(chosen));
+            }),
+        );
+    }
+
+    /// P6-X145: the dump-file Open dialog answered. A file fills the field
+    /// (it stays editable), clears its error and moves the focus to the
+    /// form's next field (the VM's choice sequence); a cancel changes
+    /// nothing; a dialog that could not open says what the backup form
+    /// says, on the field's line; a path inside the app's data folder is
+    /// refused like the backup form's Save target (the field keeps its
+    /// text and gets that sentence).
+    fn import_dump_chosen(&mut self, chosen: Option<std::path::PathBuf>) {
+        let available = self.file_dialog.available();
+        let data = self.save_guard_dir();
+        let inside = chosen
+            .as_ref()
+            .is_some_and(|p| file_dialog::in_data_folder(p, data.as_deref()));
+        let filled = self
+            .onboarding_import
+            .import_file_chosen(chosen, available, inside);
+        if let Some(p) = &filled {
+            let o = self.app.global::<OnboardingImportGlobal>();
+            o.set_dump_path(SharedString::from(p.to_string_lossy().into_owned()));
+        }
+        self.sync_all();
     }
 
     /// The "Cancel" button fired while importing (P5-FX-004b, import
@@ -3415,6 +3509,13 @@ impl AppVm {
                     self.sections.lock.dirty = true;
                     self.lock.apply_lock();
                     self.show_lock();
+                    // P6-X143: the activity's dates list and wheels' card
+                    // close with the lock.
+                    self.app.global::<ActivityGlobal>().set_dates_open(false);
+                    if self.activity.picking() != 0 {
+                        self.activity.set_picking(0);
+                        self.sync_activity();
+                    }
                 }
                 VmResult::Create(res) => {
                     self.sections.onboarding_create.dirty = true;
@@ -3560,25 +3661,24 @@ impl AppVm {
                 }
                 VmResult::SettingsServicesSave(res) => {
                     self.sections.settings.dirty = true;
-                    // A save landed (P5-B3-1b): a success resets the shared
-                    // VM (its one-shot `saved` flag) and re-loads a fresh
-                    // base so the section stays live for the next
-                    // round-trip; a failure keeps the base (retry possible).
-                    let ok = self.settings.apply_services_save(res);
-                    if ok {
-                        self.push_toast(Toast {
-                            kind: ToastKind::Success,
-                            message: crate::i18n::tr("Services saved").into_owned(),
-                            sticky: false,
-                        });
-                        self.start_services_load();
-                        // P6-X39: the price toggle may have moved — look
-                        // again now (off hides the line at once, on brings
-                        // it back). The save writes the wallet's current
-                        // currency (a chip picked in this visit included —
-                        // review C3), so the currency is unchanged and the
-                        // figure stays until the answer lands.
+                    // P6-X39: the price toggle may have moved: look again now
+                    // (off hides the line at once, on brings it back). The
+                    // currency is unchanged, so the figure stays until the
+                    // answer lands.
+                    if res.is_ok() {
                         self.restart_price_lookup(false);
+                    }
+                    match self.settings.apply_services_save(res) {
+                        // A change made meanwhile is saved now.
+                        Some(true) if self.settings.services().unsaved() => {
+                            self.request_services_save();
+                        }
+                        Some(false) => self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: self.settings.services().error().to_owned(),
+                            sticky: false,
+                        }),
+                        _ => {}
                     }
                     self.sync_settings();
                 }
@@ -3644,8 +3744,15 @@ impl AppVm {
                     self.sections.activity.dirty = true;
                     self.apply_activity_label_refresh(asset_id, &rows);
                 }
-                VmResult::ActivityAux { futures, assets } => {
+                VmResult::ActivityAux {
+                    futures,
+                    assets,
+                    kinds,
+                } => {
                     self.sections.activity.dirty = true;
+                    if let Some(k) = kinds {
+                        self.activity.note_kinds(k);
+                    }
                     self.apply_aux(futures, assets);
                 }
                 VmResult::ActivityError => {
@@ -3845,12 +3952,15 @@ impl AppVm {
                     balances,
                     sources,
                     owned,
+                    recent,
+                    tip,
                 } => {
                     self.sections.assets.dirty = true;
                     if let Some(owned) = owned {
                         self.assets.set_owned(owned);
                     }
                     self.apply_assets(balances, sources);
+                    self.apply_recent_assets(recent, tip);
                     self.assets_fetch_landed();
                 }
                 VmResult::MintDraft { asset_id, res } => {
@@ -4005,6 +4115,7 @@ impl AppVm {
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::Export(r) => self.apply_export_result(r),
+                VmResult::ImportChoose(chosen) => self.import_dump_chosen(chosen),
                 VmResult::Collateral(r) => self.apply_collateral_result(r),
                 VmResult::SendDraftFailed {
                     epoch,
@@ -4402,6 +4513,13 @@ impl AppVm {
             if self.route() == Screen::Activity {
                 self.sync_activity();
             }
+            // P6-X144: the Assets page's "Recent activity" rows carry
+            // relative times too — re-form them on the tick (the page's
+            // held assets themselves are event-driven; this is the time
+            // formatting only).
+            if self.route() == Screen::Assets {
+                self.sync_assets();
+            }
             // P6-X76b: a shown future's time left on the detail moves too
             // (its clock ticks; nothing else on the screen does).
             if self.route() == Screen::TxDetail && self.tx_detail.shows_future() {
@@ -4752,8 +4870,10 @@ impl AppVm {
     /// The screen was entered: make sure its current view gets its first
     /// page(s), fetch the futures/assets aux (the countdowns + the Assets
     /// filter) and sync. Idempotent — a re-entry with a loaded view only
-    /// refreshes the aux (local wallet queries, never network).
+    /// refreshes the aux (local wallet queries, never network). The past days
+    /// move with the calendar, so their dates are read again.
     pub fn enter_activity(&mut self) {
+        self.apply_activity_dates(self.activity.dates());
         self.activity.enter();
         self.issue_aux();
         let plan = self.activity.first_page_plan();
@@ -4769,11 +4889,174 @@ impl AppVm {
         self.sync_activity();
     }
 
-    /// The screen's `filter-selected` callback (chip index 0–4): switch the
+    /// The screen's `filter-selected` callback (chip index 0–2): switch the
     /// view, re-plan its first page and sync.
     pub fn on_activity_filter(&mut self, d: i32) {
         self.note_activity();
         self.activity.set_filter(activity::Filter::from_ui(d));
+        self.ask_first_pages();
+    }
+
+    /// The screen's `kind-toggled` callback (P6-X142: 0 RTM, 1 Futures, 2
+    /// Assets): a refused one (the last switch) is written back as it was.
+    pub fn on_activity_kind(&mut self, i: i32, on: bool) {
+        self.note_activity();
+        let kind = match i {
+            1 => TxKind::Future,
+            2 => TxKind::Asset,
+            _ => TxKind::Rtm,
+        };
+        self.activity.set_kind(kind, on);
+        self.ask_first_pages();
+    }
+
+    /// The date drop-down or its wheels changed (P6-X142).
+    pub fn on_activity_dates(&mut self, dates: activity::Dates) {
+        self.note_activity();
+        self.apply_activity_dates(dates);
+        self.ask_first_pages();
+    }
+
+    /// The choice as seconds in the zone times show in, as of now.
+    fn apply_activity_dates(&mut self, dates: activity::Dates) {
+        let range = dates.range(&*self.export_zone(), home::unix_now());
+        self.activity.set_dates(dates, range);
+    }
+
+    /// A row of the dates list was picked (P6-X143).
+    pub fn on_activity_dates_picked(&mut self, index: i32) {
+        self.on_activity_dates(self.activity.picked_dates(index));
+    }
+
+    /// A custom day button (P6-X143): the wheels' card opens on its side.
+    pub fn on_activity_day(&mut self, side: i32, keyboard: bool) {
+        self.note_activity();
+        self.open_activity_date_picker(side, keyboard);
+    }
+
+    /// The ✕ beside a custom day (P6-X143): the side is open again, as in
+    /// the export sheet.
+    pub fn on_activity_day_cleared(&mut self, side: i32) {
+        let activity::Dates::Custom { mut from, mut to } = self.activity.dates() else {
+            return;
+        };
+        match side {
+            1 => from = None,
+            2 => to = None,
+            _ => return,
+        }
+        self.on_activity_dates(activity::Dates::Custom { from, to });
+    }
+
+    /// Open the wheels' card on one side (1 = From, 2 = To): the wheels start
+    /// where the side stands — From at its day, else the oldest loaded row,
+    /// else the genesis; To at its day, else today — clamped to the export's
+    /// bounds (the genesis to today).
+    fn open_activity_date_picker(&mut self, side: i32, keyboard: bool) {
+        if !(1..=2).contains(&side)
+            || !matches!(self.activity.dates(), activity::Dates::Custom { .. })
+        {
+            return;
+        }
+        let now = home::unix_now();
+        let zone = self.export_zone();
+        let today = zone.local_day(now);
+        let (from, to) = match self.activity.dates() {
+            activity::Dates::Custom { from, to } => (from, to),
+            _ => (None, None),
+        };
+        let day = match side {
+            1 => from
+                .or_else(|| self.activity.oldest_timestamp().map(|t| zone.local_day(t)))
+                .unwrap_or(date_pick::GENESIS_DAY),
+            _ => to.unwrap_or(today),
+        }
+        .clamp_to(date_pick::GENESIS_DAY, today.max(date_pick::GENESIS_DAY));
+        let g = self.app.global::<ActivityGlobal>();
+        g.set_pick_year(day.year);
+        g.set_pick_month(day.month);
+        g.set_pick_day(day.day);
+        self.activity.set_picking(u8::try_from(side).unwrap_or(1));
+        self.activity.set_date_focus_key(keyboard);
+        self.sync_activity();
+    }
+
+    /// Done on the wheels' card (P6-X143): the side takes the rolled day; a
+    /// day past the other's makes the other take the same one (both then
+    /// show it), and the choice narrows to the pair.
+    pub fn on_activity_day_done(&mut self, side: i32) {
+        self.note_activity();
+        if self.activity.picking() != u8::try_from(side).unwrap_or(0) {
+            return;
+        }
+        let zone = self.export_zone();
+        let today = zone.local_day(home::unix_now());
+        let g = self.app.global::<ActivityGlobal>();
+        let day = date_pick::Ymd {
+            year: g.get_pick_year(),
+            month: g.get_pick_month(),
+            day: g.get_pick_day(),
+        }
+        .clamp_to(date_pick::GENESIS_DAY, today.max(date_pick::GENESIS_DAY));
+        let (mut from, mut to) = match self.activity.dates() {
+            activity::Dates::Custom { from, to } => (from, to),
+            _ => (None, None),
+        };
+        match side {
+            1 => {
+                from = Some(day);
+                if to.is_some_and(|t| day > t) {
+                    to = Some(day);
+                }
+            }
+            _ => {
+                to = Some(day);
+                if from.is_some_and(|f| day < f) {
+                    from = Some(day);
+                }
+            }
+        }
+        self.activity.set_picking(0);
+        self.activity.set_date_focus_key(false);
+        self.apply_activity_dates(activity::Dates::Custom { from, to });
+        self.ask_first_pages();
+    }
+
+    /// Cancel on the wheels' card (its buttons, the backdrop, Escape): it
+    /// closes without a change.
+    pub fn on_activity_day_cancelled(&mut self) {
+        self.note_activity();
+        if self.activity.picking() != 0 {
+            self.activity.set_picking(0);
+            self.activity.set_date_focus_key(false);
+            self.sync_activity();
+        }
+    }
+
+    /// Escape on the Activity screen (P6-X143): an open wheels' card closes
+    /// first (like the export sheet's picker view).
+    fn activity_escape(&mut self) -> bool {
+        if self.router.current() == Screen::Activity && self.activity.picking() != 0 {
+            self.on_activity_day_cancelled();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// "See all" on the Futures or Assets page (P6-X142): Activity with only
+    /// that kind.
+    pub fn show_activity_of(&mut self, kind: TxKind) {
+        self.note_activity();
+        self.activity.show_only(kind);
+        self.app
+            .global::<crate::Activity>()
+            .set_label_query(Default::default());
+        self.nav_to(Screen::Activity);
+    }
+
+    /// Ask the current view's first page(s), if it needs them, and sync.
+    fn ask_first_pages(&mut self) {
         let plan = self.activity.first_page_plan();
         for ctx in plan {
             self.issue_history(ctx, None);
@@ -5010,11 +5293,15 @@ impl AppVm {
             move |core, rt| {
                 let futures = rt.block_on(core.futures());
                 let assets = rt.block_on(core.assets());
-                (futures, assets)
+                (futures, assets, rt.block_on(core.history_kinds()).ok())
             },
             move |res| match res {
-                Ok((futures, assets)) => {
-                    let _ = tx.send(VmResult::ActivityAux { futures, assets });
+                Ok((futures, assets, kinds)) => {
+                    let _ = tx.send(VmResult::ActivityAux {
+                        futures,
+                        assets,
+                        kinds,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::ActivityError);
@@ -5312,17 +5599,15 @@ impl AppVm {
         self.start_services_load();
     }
 
-    /// The services section's Save fired (P5-B3-1b): the shared VM builds
-    /// the read-modify-write payload (only the three service fields change);
-    /// the result lands through [`VmResult::SettingsServicesSave`] — a
-    /// success reloads a fresh base so the section stays live for the next
-    /// round-trip (the shared VM is one-shot per load — onboarding's
-    /// Done-routes-home shape).
+    /// A service changed on the settings screen: save it at once. Only the
+    /// three service fields change, read and written in one Core call (a
+    /// currency pick beside it is never undone); the result lands through
+    /// [`VmResult::SettingsServicesSave`].
     pub fn request_services_save(&mut self) {
         self.note_activity();
         let Some(payload) = self.settings.begin_services_save() else {
-            // Nothing to save (no wallet loaded yet): the error line shows,
-            // the toggles keep their values.
+            // A save is in flight (its result saves this change too), or no
+            // wallet is loaded (the error line shows).
             self.sync_settings();
             return;
         };
@@ -5331,7 +5616,15 @@ impl AppVm {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.set_settings(payload)),
+                    move |core, rt| match rt.block_on(core.settings()) {
+                        Ok(mut s) => {
+                            s.services.fiat_price = payload.services.fiat_price;
+                            s.services.update_check = payload.services.update_check;
+                            s.services.ipfs_previews = payload.services.ipfs_previews;
+                            rt.block_on(core.set_settings(s))
+                        }
+                        Err(e) => Err(e),
+                    },
                     move |res| {
                         let _ = tx.send(VmResult::SettingsServicesSave(flatten_result(res)));
                     },
@@ -5684,6 +5977,12 @@ impl AppVm {
         self.open_about_url(about::SOURCE_URL);
     }
 
+    /// About's "Report a problem": the repo's issues page
+    /// ([`about::PROBLEMS_URL`]) in the browser.
+    pub fn about_open_problems_page(&mut self) {
+        self.open_about_url(about::PROBLEMS_URL);
+    }
+
     /// P6-X89: the shared About-link launcher: build the per-platform
     /// command (the explorer links' launcher mapping) and hand it to the
     /// opener — `tx_detail::spawn_browser` in production, the UI tests'
@@ -5915,6 +6214,7 @@ impl AppVm {
         // P6-L8: what is kept between passes is built again in the new
         // language (the sections are all marked by `note_activity`).
         self.restore_months_for = None;
+        self.import_months_for = None;
         self.receive.mark_rows_dirty();
         self.assets.forget_written();
         self.sync_send_form();
@@ -7405,6 +7705,17 @@ impl AppVm {
         }
     }
 
+    /// P6-X144: the page's "Recent activity" landed (the
+    /// `VmResult::Assets` path; the node-less UI tests seed this directly):
+    /// this wallet's newest asset transactions (newest first) plus the tip
+    /// height at the read — the rows' confirmation-count reference.
+    pub fn apply_recent_assets(&mut self, recent: Vec<TxDetail>, tip: u32) {
+        self.assets.set_recent(recent, Some(tip));
+        if self.route() == Screen::Assets {
+            self.sync_assets();
+        }
+    }
+
     /// P6-AS10: the assets this wallet owns (the node-less UI tests' seed;
     /// the app's come with [`VmResult::Assets`]).
     pub fn apply_owned_assets(&mut self, owned: Vec<asset_mint::OwnedRow>) {
@@ -7959,14 +8270,32 @@ impl AppVm {
                         sources.insert(id.clone(), s);
                     }
                 }
-                (balances, sources, owned)
+                // P6-X144: the page's "Recent activity" — this wallet's
+                // five newest asset transactions (newest first), read on
+                // the same call as the held assets (no second round trip).
+                let recent = rt
+                    .block_on(core.recent_assets(assets::RECENT_LIMIT as u32))
+                    .unwrap_or_else(|e| {
+                        // The held list still renders; only this page's
+                        // section stays empty (the Home history degrades
+                        // the same way).
+                        tracing::warn!(%e, "recent assets read failed — section stays empty");
+                        Vec::new()
+                    });
+                // The tip height at the read (`snapshot` is the cheap cached
+                // read — sync, no runtime hop): the rows' badge
+                // confirmation-count reference.
+                let tip = core.snapshot().tip_height;
+                (balances, sources, owned, recent, tip)
             },
             move |res| match res {
-                Ok((balances, sources, owned)) => {
+                Ok((balances, sources, owned, recent, tip)) => {
                     let _ = tx.send(VmResult::Assets {
                         balances,
                         sources,
                         owned,
+                        recent,
+                        tip,
                     });
                 }
                 Err(_) => {
@@ -8046,8 +8375,10 @@ impl AppVm {
 
     /// Write the `Assets` global from the assets VM (P5-A4-1): the rows
     /// model and the first-sight note (only while its screen is shown).
+    /// P6-X144: plus the page's "Recent activity" rows (the badge and the
+    /// relative times need the now, like the other pages' rows).
     fn sync_assets(&mut self) {
-        assets::sync_to_global(&self.app, &mut self.assets);
+        assets::sync_to_global(&self.app, &mut self.assets, home::unix_now());
     }
 
     /// Write the `OnboardingRestore` global (P5-A2-2; split out of
@@ -8126,9 +8457,31 @@ impl AppVm {
         o.set_confirm_error(oi.confirm_error().into());
         o.set_source_sel(oi.source_sel().discriminant());
         o.set_source_error(oi.source_error().into());
+        // P7-S3: the restore form's month picker (WIF / xpub only — a dump
+        // file brings its own dates): the selection, the D3 cost hint (a
+        // Private-mode fact, empty otherwise) and the month list (built
+        // once per month, P6-V41b's rule).
+        o.set_birthday_sel(oi.birthday_sel());
+        o.set_birthday_hint(oi.birthday_hint().as_ref().into());
+        if self.import_months_for != Some(oi.now()) {
+            self.import_months_for = Some(oi.now());
+            let months: Vec<SharedString> = oi
+                .month_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            o.set_months(slint::ModelRc::from(months.as_slice()));
+        }
         // P6-X135: the field's sentence landed — the form scrolls to it and
         // focuses it (P6-X121's first-field-in-error path).
         o.set_source_focus_seq(oi.source_focus_seq());
+        // P6-X145: the dump dialog's lock (the button and the field), the
+        // choice sequence (a chosen file moves the focus to the form's next
+        // field) and the placeholder set from Rust (Windows vs Linux, not
+        // translated).
+        o.set_choose_busy(oi.choose_busy());
+        o.set_dump_choice_seq(oi.dump_choice_seq());
+        o.set_dump_placeholder(onboarding_import::OnboardingImportVm::dump_placeholder().into());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -8241,6 +8594,7 @@ impl AppVm {
             g.set_code_shown(self.lock.code_shown());
             g.set_code_error(crate::i18n::tr_dyn(&self.lock.code_error()).into());
             g.set_notice(self.lock_notice_text());
+            g.set_notice_good(self.lock.notice().is_empty() && self.second_factor.lock_line_good());
             g.set_wait_secs(i32::try_from(self.lock.wait_secs()).unwrap_or(i32::MAX));
         }
         // Onboarding create (P5-A2-1): step + line state. The name /
@@ -8635,6 +8989,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         with_vm(&v, |vm| vm.lost_authenticator());
     });
     let v = vm.clone();
+    app.global::<LockGlobal>().on_forgot_password(move || {
+        with_vm(&v, |vm| vm.forgot_password());
+    });
+    let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {
         with_vm(&v, |vm| vm.on_auto_lock_tick());
     });
@@ -8833,6 +9191,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P7-S3: the import form's month picker (the restore form's list).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_birthday_selected(move |sel: i32| {
+            with_vm(&v, |vm| vm.import_birthday_selected(sel));
+        });
     // P6-V20: the password checklist (the password or the name changed).
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>().on_password_edited(
@@ -8892,6 +9256,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<OnboardingImportGlobal>()
         .on_cancel_requested(move || {
             with_vm(&v, |vm| vm.cancel_import());
+        });
+    // P6-X145: "Choose dump file…" — the system's Open dialog (the VM locks
+    // the button and the field until the answer lands).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_choose_requested(move || {
+            with_vm(&v, |vm| vm.import_choose_requested());
         });
 
     // Onboarding services (P5-A2-3): the toggle actions (each one re-fires
@@ -9041,8 +9412,36 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         with_vm(&v, |vm| vm.on_activity_filter(d));
     });
     let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_kind_toggled(move |i, on| {
+            with_vm(&v, |vm| vm.on_activity_kind(i, on));
+        });
+    let v = vm.clone();
     app.global::<ActivityGlobal>().on_label_changed(move |q| {
         with_vm(&v, |vm| vm.on_activity_label(q.to_string()));
+    });
+    // P6-X143: the dates drop-down and the two custom day buttons / their
+    // card.
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_dates_picked(move |i| {
+        with_vm(&v, |vm| vm.on_activity_dates_picked(i));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_day_picked(move |side, keyboard| {
+            with_vm(&v, |vm| vm.on_activity_day(side, keyboard));
+        });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_day_cleared(move |side| {
+        with_vm(&v, |vm| vm.on_activity_day_cleared(side));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_day_done(move |side| {
+        with_vm(&v, |vm| vm.on_activity_day_done(side));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_day_cancelled(move || {
+        with_vm(&v, |vm| vm.on_activity_day_cancelled());
     });
     let v = vm.clone();
     app.global::<ActivityGlobal>()
@@ -9095,6 +9494,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_history_row_clicked(move |txid| {
             with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
         });
+    let v = vm.clone();
+    app.global::<FuturesGlobal>().on_see_all_requested(move || {
+        with_vm(&v, |vm| vm.show_activity_of(TxKind::Future));
+    });
     // Settings (P5-B3-1): the currency chips (persist through
     // `Core::set_settings`), the explorer-links toggle and the theme rows
     // (both persist to gui.toml at once).
@@ -9156,13 +9559,13 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     // Services section (P5-B3-1b: the shared onboarding VM): the toggles
     // and IPFS rows delegate to the settings VM (the global's in-out
-    // binding already moved the new value), Save fires the persist.
+    // binding already moved the new value) and save at once.
     let v = vm.clone();
     app.global::<SettingsGlobal>()
         .on_services_fiat_changed(move |checked: bool| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_fiat_price(checked);
-                vm.sync_settings();
+                vm.request_services_save();
             });
         });
     let v = vm.clone();
@@ -9170,7 +9573,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_services_update_changed(move |checked: bool| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_update_check(checked);
-                vm.sync_settings();
+                vm.request_services_save();
             });
         });
     let v = vm.clone();
@@ -9183,13 +9586,8 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_services_ipfs_selected(move |n: i32| {
             with_vm(&v, |vm| {
                 vm.settings.set_services_ipfs(n);
-                vm.sync_settings();
+                vm.request_services_save();
             });
-        });
-    let v = vm.clone();
-    app.global::<SettingsGlobal>()
-        .on_services_save_requested(move || {
-            with_vm(&v, |vm| vm.request_services_save());
         });
     // Network & peers (P5-B3-1): the live field edits, the Electrum toggle
     // and save (validate → gui.toml → `CoreHandle::restart`).
@@ -9334,6 +9732,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AboutGlobal>().on_open_source_page(move || {
         with_vm(&v, |vm| vm.about_open_source_page());
+    });
+    let v = vm.clone();
+    app.global::<AboutGlobal>().on_open_problems_page(move || {
+        with_vm(&v, |vm| vm.about_open_problems_page());
     });
 
     // Receive (P5-B2-1): Copy writes the address through the Clipboard trait
@@ -9517,6 +9919,20 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<AssetsGlobal>().on_create_requested(move || {
         with_vm(&v, |vm| vm.create_asset_requested());
+    });
+    // P6-X144: the page's "Recent activity" — a row click (and Return /
+    // Space on the focused row) opens the transaction page; Back returns
+    // to Assets (the screen's KeyBindings).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>()
+        .on_history_row_clicked(move |txid| {
+            with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
+        });
+    // P6-X144: the heading's "See all" opens the Activity screen with only
+    // the Assets switch on (Escape pops back).
+    let v = vm.clone();
+    app.global::<AssetsGlobal>().on_see_all_requested(move || {
+        with_vm(&v, |vm| vm.show_activity_of(TxKind::Asset));
     });
 }
 
@@ -10098,6 +10514,7 @@ mod tests {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         });
         let lock = FutureLock {

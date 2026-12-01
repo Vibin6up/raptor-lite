@@ -38,7 +38,7 @@ use crate::live::wire_live_side;
 use crate::spv::{
     RecordingBroadcaster, SpvStartupResult, WatchElement, set_thread_generation,
     spv_catch_up_hidden, spv_mark_address_used, spv_note_tip_time, spv_publish_peers, spv_pump,
-    spv_rebroadcast_if_due, spv_startup_with_stop, spv_tick,
+    spv_rebroadcast_if_due, spv_startup_done, spv_startup_with_stop, spv_tick,
 };
 use crate::{AddressStore, SqliteAddressStore, embedded_seeds, set_broadcaster, socks5_addr};
 
@@ -771,12 +771,24 @@ impl LiveDriver {
                 // — a stale pump round is skipped in `spv_pump`.
                 set_thread_generation();
                 // Wait for steady state (drive_to_steady's exit
-                // condition) before the first round.
+                // condition) before the first round. P7-S5: that round
+                // runs at once (it reads the newest full blocks, and a
+                // first sync reads "synced" only after them), but only
+                // with the runtime back in its slot.
+                let mut wait = every;
                 while !stop.load(Ordering::SeqCst) {
-                    if steady_state_reached() {
+                    let steady = steady_state_reached();
+                    if spv_startup_done() {
+                        wait = Duration::ZERO;
                         break;
                     }
                     std::thread::sleep(PUMP_POLL);
+                    if steady {
+                        if spv_startup_done() {
+                            wait = Duration::ZERO;
+                        }
+                        break;
+                    }
                 }
                 // P6-A2i: ONE long-lived runtime for this thread — every
                 // round's catch-up `block_on` runs on it instead of a fresh
@@ -802,9 +814,10 @@ impl LiveDriver {
                     // best-effort finality retries (P5-FX-017b) — follow
                     // this cadence.
                     let wait_start = clock.now();
-                    if !clock.sleep(every, &stop) {
+                    if !clock.sleep(wait, &stop) {
                         return;
                     }
+                    wait = every;
                     let round_start = clock.now();
                     round(None, clock.as_ref(), shared_rt.as_ref());
                     let round_wall = clock.now().duration_since(round_start);

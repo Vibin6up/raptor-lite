@@ -1,0 +1,208 @@
+// P6-X143 — a range's day sides, shared (moved here from tools-export.slint,
+// same names: the export's test pins the button's type name). Each side is
+// its name ("From" / "To"), under it the day button ("First transaction" /
+// "Today" while open, the picked day otherwise) and, when a day is set, the
+// ✕ that clears it back to the open word. The owning screen decides what a
+// press does (the export's sheet focus; Activity's wheel card), through the
+// callbacks — the ToolsExport / ExportFocus globals no longer live inside.
+import { Theme } from "../theme.slint";
+import { KitFocusRing, KitIconButton } from "./kit.slint";
+
+/// One day of a range: the day (or its default while open) in an outlined
+/// box. Its accessible name carries the side ("From: First transaction"),
+/// so a screen reader never hears a bare date.
+export component ExportDayButton inherits FocusScope {
+    /// The day to show: the picked day, or the side's word while open.
+    in property<string> text;
+    /// The full accessible name (the side's name + ": " + `text`).
+    in property<string> accessible-text;
+    in property<bool> disabled: false;
+    /// The button was pressed: the second argument says whether a key made
+    /// it (Space / Return or the accessible action) — not the pointer.
+    callback clicked(keyboard: bool);
+
+    height: Theme.control-h;
+    enabled: !root.disabled;
+    accessible-role: button;
+    accessible-label: root.accessible-text;
+    accessible-enabled: !root.disabled;
+    // Space / Return pressed the button, not the pointer: the focus ring
+    // stays up.
+    accessible-action-default => {
+        if (!root.disabled) {
+            root.clicked(true);
+        }
+    }
+
+    // A pointer click focuses too, but without the ring (the export's rule).
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+    /// Take the focus WITHOUT the ring (a pointer press just moved it).
+    public function focus-quiet() {
+        root.focus();
+        root.keyboard-focus = false;
+    }
+    key-pressed(event) => {
+        if (root.disabled) {
+            return reject;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.clicked(true);
+            return accept;
+        }
+        return reject;
+    }
+
+    KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        background: Theme.bg;
+        border-width: Theme.s1 / 4;
+        border-color: Theme.control-border;
+    }
+
+    Text {
+        accessible-role: none;
+        x: Theme.s3;
+        y: (root.height - self.height) / 2;
+        width: root.width - 2 * Theme.s3;
+        text: root.text;
+        overflow: elide;
+        color: root.disabled ? Theme.muted : Theme.text;
+        font-size: Theme.t-body;
+    }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
+        clicked => {
+            root.clicked(false);
+        }
+    }
+}
+
+/// One side of a date range: its name (`"From"` / `"To"`), under it the day
+/// button (its `text`, or the side's word while open) and, when `set`, the
+/// ✕ that clears it back to that word.
+export component ExportSideRow inherits VerticalLayout {
+    /// The side's name ("From", "To") — the small caption above the button.
+    in property<string> name;
+    /// The button's day: the picked day, or the side's word while open.
+    in property<string> text;
+    /// The ✕'s accessible name (and tooltip).
+    in property<string> clear-text;
+    /// A day was picked: the ✕ shows.
+    in property<bool> set;
+    /// This side: 1 = the range's start ("From"), 2 = its end ("To").
+    in property<int> side;
+    /// The export sheet's busy state: the button and the ✕ go inert while a
+    /// file is written (their old `ToolsExport.busy` bindings).
+    in property<bool> disabled: false;
+    /// The owner's focus ask (a counter, the export sheet's `ask` join):
+    /// each BUMP re-focuses the day button when `focus-side` is this side.
+    /// The Activity screen bumps it whenever the wheel card closes (the
+    /// focus returns to the day button that opened it).
+    in property<int> ask: 0;
+    /// The side the owner wants focused (1 / 2; 0 = nobody). The export
+    /// binds it to `ExportFocus.keyboard ? ExportFocus.side : 0` — a
+    /// pointer open never draws the ring.
+    in property<int> focus-side: 0;
+    /// A pointer closed the view: the day button takes the focus WITHOUT
+    /// the ring (the Activity screen's rule — a pointer press never draws
+    /// the ring; a key close focuses it with the ring).
+    in property<bool> focus-quiet: false;
+    /// The view was MADE for this side (the export sheet's range view,
+    /// rebuilt on every open): the day button takes the focus right away.
+    /// The Activity screen's row is not (it appears under the filter row
+    /// and the drop-down keeps the focus).
+    in property<bool> focus-on-init: true;
+    spacing: Theme.s1;
+    alignment: start;
+
+    /// Focus the day button when this side is the one in play.
+    function take-focus() {
+        if (root.focus-side == root.side) {
+            if (root.focus-quiet) {
+                day.focus-quiet();
+            } else {
+                day.focus();
+            }
+        }
+    }
+    init => {
+        if (root.focus-on-init) {
+            root.take-focus();
+        }
+    }
+    // The owner bumped `ask`: re-focus (a keyboard close returns the focus
+    // to the day button).
+    property<int> asked: root.ask;
+    changed asked => {
+        root.take-focus();
+    }
+
+    Text {
+        accessible-role: none;
+        text: root.name;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+    }
+    HorizontalLayout {
+        spacing: Theme.s2;
+        height: Theme.control-h;
+
+        day := ExportDayButton {
+            horizontal-stretch: 1;
+            text: root.text;
+            accessible-text: root.name + ": " + root.text;
+            disabled: root.disabled;
+            clicked(keyboard) => {
+                root.pick-pressed(root.side, keyboard);
+            }
+        }
+        if root.set: KitIconButton {
+            icon: "✕";
+            accessible-text: root.clear-text;
+            tooltip: root.clear-text;
+            tooltip-end: true;
+            disabled: root.disabled;
+            clicked => {
+                let held = self.has-focus;
+                // The ring says a key cleared it: the day button takes the
+                // focus WITH the ring; a pointer press, without it.
+                let keyboard = self.focus-ring-shown;
+                root.clear-pressed(root.side, keyboard);
+                if (keyboard) {
+                    day.focus();
+                } else if (held) {
+                    day.focus-quiet();
+                }
+            }
+        }
+    }
+
+    /// A day button press (the side; `keyboard` = a key made it).
+    callback pick-pressed(side: int, keyboard: bool);
+    /// A clear press (the side; `keyboard` = a key made it — the day button
+    /// takes the focus back).
+    callback clear-pressed(side: int, keyboard: bool);
+}

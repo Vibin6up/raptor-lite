@@ -491,8 +491,8 @@ impl FirstSync {
         }
     }
 
-    /// The header download's time left, in Home's words ("Estimating time
-    /// left", "About 12 min left, ready 3:42 PM"); "" in the other steps.
+    /// The header download's time left, in Home's words ("About 12 min left,
+    /// ready 3:42 PM"); "" without an estimate and in the other steps.
     #[must_use]
     pub fn time_line(&self) -> String {
         if !self.timed {
@@ -749,7 +749,6 @@ mod tests {
             let at = fill(&f, &p, &quiet());
             assert!(at > last || i == 0, "line {i}: {at} after {last}");
             assert!(at <= 0.1, "the plain round fills at most a tenth: {at}");
-            assert_ne!(f.time_line(), "");
             timed[0] |= f.time_line().starts_with("About ");
             last = at;
             now += 2_000;
@@ -764,7 +763,7 @@ mod tests {
             let at = fill(&f, &p, &ctx);
             if i == 0 {
                 assert!((at - last).abs() < 1e-9, "no jump, no drop: {at} {last}");
-                assert_eq!(f.time_line(), "Estimating time left", "a pace of its own");
+                assert_eq!(f.time_line(), "", "a pace of its own");
             } else {
                 assert!(at > last, "line {i}: {at} after {last}");
             }
@@ -799,7 +798,7 @@ mod tests {
         );
         // 90 s without a header.
         f.set_time_ms(Some(60_000 + 100_000));
-        assert_eq!(f.time_line(), "Estimating time left");
+        assert_eq!(f.time_line(), "");
         let mut failing = line(31);
         failing.next_retry_secs = Some(30);
         f.update(&failing, &quiet());

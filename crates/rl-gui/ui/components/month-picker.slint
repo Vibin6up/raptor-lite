@@ -1,0 +1,115 @@
+// MonthPicker (P7-S3): the shared body of the onboarding month-list popup — the
+// restore form's picker (P6-UI2f) moved out of the screen so the import form
+// (WIF / xpub only — a dump file brings its own dates) shows the same list with
+// the same texts and order. Both screens keep their thin `PopupWindow` wrapper
+// (the centreing and the trigger's width are screen-local) plus the list's
+// scrollbar indicator (bday-scroll-thumb, bound to this component's metrics
+// mirrors) — the focus scope, the key handling and the rows live here.
+//
+// The root is the FocusScope the popup forwards focus to (the screen binds
+// `forward-focus:` to the instance, as activity's `list-nav` does). Escape and
+// Return close the popup: the handler ACCEPTS the key first, so the app's
+// Escape binding (Router::escape → the route pop) never fires while the list
+// is open — the restore screen's P6-UI2f contract, unchanged. A pick fires
+// `picked(index)`; the key close fires `key-closed`; both are answered by the
+// screen's wrapper (`bday-popup.close()`), which sits above this component.
+//
+// `content-height` / `visible-height` / `content-y` mirror the list's scroll
+// metrics for the screen's thumb (#4438: properties inside the popup cannot be
+// read from outside, but the thumb sits in the same window).
+
+import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
+import { ListView } from "std-widgets.slint";
+
+export component MonthPicker inherits FocusScope {
+    // The months to list (0 = "I don't know", newest first through the
+    // genesis month) — the screen's model.
+    in property<[string]> months: [];
+    // The selected row (marks the dot and the row's weight).
+    in property<int> birthday-sel: 0;
+    // The list's scroll metrics, mirrored for the screen's thumb.
+    out property<length> content-height: bday-list.content-height;
+    out property<length> visible-height: bday-list.visible-height;
+    out property<length> content-y: bday-list.content-y;
+    // A month row was picked.
+    callback picked(index: int);
+    // Escape / Return were pressed over the list (accept the key, close the
+    // popup through the screen).
+    callback key-closed;
+
+    key-pressed(event) => {
+        if event.text == "Escape" || event.text == "Return" {
+            root.key-closed();
+            return accept;
+        }
+        return reject;
+    }
+
+    // The popup's surface (the screen's wrapper is otherwise empty beside
+    // the thumb).
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.surface;
+        // P6-X136 item 3: a 1px border line like the app's other popups.
+        border-color: Theme.border;
+        border-width: 1px;
+        border-radius: Theme.r-md;
+
+        bday-list := ListView {
+            scrolled => { AutoLock.activity(); } // P6-V34b: a user scroll is input
+            width: parent.width;
+            height: parent.height;
+            // P5-V N-a: the fluent scrollbar's thumb is an
+            // 8 %-alpha grey — unreadable on the dark surface —
+            // so the list hides it (always-off) and the screen
+            // draws its own indicator (bday-scroll-thumb) from
+            // the mirrors below; scrolling stays possible by
+            // wheel and drag-pan.
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            mouse-drag-pan-enabled: true;
+
+            for m[i] in root.months : bday-row := Rectangle {
+                height: Theme.s6;
+                accessible-role: AccessibleRole.radio-button;
+                accessible-checkable: true;
+                accessible-checked: i == root.birthday-sel;
+                accessible-label: m;
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: Theme.s2;
+                    padding-left: Theme.s3;
+                    cross-axis-alignment: center;
+
+                    sel-dot := Rectangle {
+                        visible: i == root.birthday-sel;
+                        width: Theme.s2;
+                        height: Theme.s2;
+                        border-radius: Theme.s2 / 2;
+                        background: Theme.accent-text;
+                    }
+
+                    month-t := Text {
+                        accessible-role: none;
+                        text: m;
+                        color: i == root.birthday-sel
+                              ? Theme.text : Theme.muted;
+                        font-size: Theme.t-body;
+                        font-weight: i == root.birthday-sel ? 600 : 400;
+                    }
+                }
+
+                bday-click := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => {
+                        root.picked(i);
+                    }
+                }
+            }
+        }
+    }
+}

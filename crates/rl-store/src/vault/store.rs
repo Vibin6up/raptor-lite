@@ -34,6 +34,9 @@ const UPSERT_ROW: &str = "
         blob       = excluded.blob,
         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')";
 
+/// The sealed vault row at one moment (P6-X140, [`WalletDb::vault_snapshot`]).
+pub struct VaultSnapshot((Vec<u8>, Vec<u8>));
+
 impl WalletDb {
     /// Store (create or replace) the vault row with the current KDF
     /// parameters (PLAN §6.2 / ADR-0005): fresh KDF salt + fresh 24-byte
@@ -187,6 +190,50 @@ impl WalletDb {
             return Ok(());
         }
         Err(StoreError::Vault(VaultError::Changed))
+    }
+
+    /// P6-X140: the vault row as it is now, sealed, for
+    /// [`Self::replace_vault`]. No vault row is [`VaultError::NotFound`].
+    pub fn vault_snapshot(&self) -> Result<VaultSnapshot, StoreError> {
+        read_row(self.conn(), ROW_ID).map(VaultSnapshot)
+    }
+
+    /// P6-X140: seal `secrets` under `new_password` in place of whatever
+    /// the vault row holds, without opening it: the password reset with the
+    /// recovery words. The old contents are gone for good, so the caller
+    /// has to have proved first that `secrets` is everything the vault held
+    /// (rl-core: the words give the stored account key and the wallet has
+    /// no imported keys). In the same transaction the plain second-factor
+    /// row is cleared: its secret was in the old vault.
+    ///
+    /// `before` is the row as it was BEFORE the caller's checks
+    /// ([`WalletDb::vault_snapshot`]): a row changed since then (the KDF runs
+    /// outside any transaction) is [`VaultError::Changed`] and nothing is
+    /// written, so nothing but the vault that was checked is ever replaced. After the commit only `new_password` opens the
+    /// vault, and the old envelope is purged from the WAL like a password
+    /// change's.
+    pub fn replace_vault(
+        &self,
+        before: &VaultSnapshot,
+        new_password: &[u8],
+        secrets: &VaultSecrets,
+    ) -> Result<(), StoreError> {
+        let salt = blob::random_salt();
+        let input = kdf_input(new_password, PasswordEncoding::Nfc);
+        let key = kdf::derive_key(&input, &salt)?;
+        drop(input);
+        let plaintext = Zeroizing::new(secrets.serialize());
+        let (envelope, nonce) = blob::encrypt(&key, &plaintext, &salt, &KdfParams::current())?;
+
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        if read_row(&tx, ROW_ID)? != before.0 {
+            return Err(StoreError::Vault(VaultError::Changed));
+        }
+        tx.execute(UPSERT_ROW, rusqlite::params![nonce, envelope])?;
+        crate::second_factor::clear_state(&tx)?;
+        tx.commit()?;
+        self.purge_after_commit("a password reset");
+        Ok(())
     }
 
     /// P6-V17-F1 (review A): the write half of a vault change. A short

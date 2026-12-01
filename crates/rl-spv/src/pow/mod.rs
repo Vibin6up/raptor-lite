@@ -34,7 +34,7 @@ pub mod verify;
 pub use difficulty::next_work_required;
 pub use pool::{
     AuditItem, AuditPool, AuditedItem, BatchOutcome, ItemResult, PoolBuildError, pool_size,
-    tip_window_threads,
+    tip_threads_for, tip_window_threads,
 };
 pub use verify::{
     AuditFailure, AuditOutcome, HeaderClass, PeerBanHook, PolicyEngine, PolicyError, PowHasher,

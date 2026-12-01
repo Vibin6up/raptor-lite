@@ -19,7 +19,9 @@ import { Nav } from "./nav-rail.slint";
 /// page title (`t-page`, 600). The width is set by the screen's column.
 export component KitPageHeader inherits Rectangle {
     in property<string> title: "";
-    height: Theme.s6; // 32 px — the row's own height, content centred
+    // 32 px, content centred; a title wider than its row wraps and the header grows
+    // (P6-L9: "Lost your authenticator?" ran past a 480 px window in 16 languages).
+    height: max(Theme.s6, title-t.preferred-height);
 
     row := HorizontalLayout {
         x: 0;
@@ -55,6 +57,7 @@ export component KitPageHeader inherits Rectangle {
             font-size: Theme.t-page;
             font-weight: 600;
             vertical-alignment: center;
+            wrap: word-wrap;
         }
     }
 }
@@ -66,6 +69,8 @@ export component KitPageHeader inherits Rectangle {
 export component PageHeaderHost inherits Window {
     title: "kit — page header";
     background: Theme.bg;
+    in property<string> page-title: "Page";
+    out property<length> header-height: header.height;
 
     public function set-dark(d: bool) { Theme.dark = d; }
 
@@ -73,6 +78,6 @@ export component PageHeaderHost inherits Window {
         x: Theme.s4;
         y: Theme.s4;
         width: parent.width - Theme.s8;
-        title: "Page";
+        title: root.page-title;
     }
 }

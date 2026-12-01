@@ -65,9 +65,9 @@ pub struct FuturesView {
     pub history: Vec<home::Row>,
 }
 
-/// How many futures-history rows the page shows (P6-X130) — the newest 100;
-/// no paging, no list view (the page scrolls as it does today).
-pub const HISTORY_LIMIT: usize = 100;
+/// How many rows the page's "Recent activity" shows (P6-X130; five since the
+/// owner's rc3f: the whole list is Activity's, with only futures on).
+pub const HISTORY_LIMIT: usize = 5;
 
 /// The screen VM (P5-B1-4): the locks (each carrying its
 /// [`FutureDirection`] and, for outgoing rows, its recipient), the tip and
@@ -154,7 +154,9 @@ impl FuturesVm {
         self.tip_height
     }
 
-    /// The two lock sections plus the futures history (Core's txid order
+    /// The two lock sections plus the futures history (Core keeps every future
+    /// we sent: one that is unlocked is no lock any more, so only the history
+    /// shows it; Core's txid order
     /// preserved within each; the split is the lock's own
     /// [`FutureDirection`] — P6-FUT-1. P6-X130: the history rows are the
     /// shared [`home::format_rows`]).
@@ -163,6 +165,10 @@ impl FuturesVm {
         let mut incoming = Vec::new();
         let mut outgoing = Vec::new();
         for l in &self.locks {
+            let sent = matches!(l.direction, FutureDirection::Outgoing);
+            if sent && !is_locked(l, self.tip_height, self.now) {
+                continue;
+            }
             // An outgoing row is a future WE sent for another address: name
             // the recipient (short form + full for hover); incoming rows pay
             // one of our own addresses and carry none.
@@ -178,7 +184,7 @@ impl FuturesVm {
                 rule: rule_text(l),
                 countdown: format::countdown(l, self.tip_height, self.now),
             };
-            if matches!(l.direction, FutureDirection::Outgoing) {
+            if sent {
                 outgoing.push(row);
             } else {
                 incoming.push(row);
@@ -702,6 +708,7 @@ mod tests {
             instant_locked: false,
             consolidation: false,
             reward: None,
+            kind: Default::default(),
             issue: None,
         }
     }

@@ -359,3 +359,23 @@ pub fn render_run_notice(
     ctx.set_tools_door(Arc::new(PlanDoor::default()))?;
     shot
 }
+
+/// The export's range view (the sheet closes again for the next render).
+pub fn render_export(
+    ctx: &mut super::ShotCtx,
+    window: &Rc<MinimalSoftwareWindow>,
+    dark: bool,
+    width: u32,
+    height: u32,
+) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
+    stage(ctx, false)?;
+    let app = ctx.app()?.clone();
+    let export = app.global::<rl_gui::ToolsExport>();
+    export.invoke_open_pressed();
+    ctx.pump("export sheet", 10, |_| export.get_open())?;
+    ctx.pump_ticks(10);
+    let out = ctx.draw(window, dark, width, height);
+    export.invoke_cancel_pressed();
+    ctx.pump("export closed", 10, |_| !export.get_open())?;
+    out
+}

@@ -126,7 +126,7 @@ const SETTINGS: Page = Page {
     screen: Screen::Settings,
     flick: "SettingsScreen::form-flick",
     bar: "SettingsScreen::form-bar",
-    last: Last::Label("Save services", AccessibleRole::Button),
+    last: Last::Id("SettingsScreen::ipfs-caption-t"),
 };
 
 const NETWORK: Page = Page {
@@ -147,7 +147,7 @@ const ABOUT: Page = Page {
     screen: Screen::About,
     flick: "AboutScreen::about-flick",
     bar: "AboutScreen::about-bar",
-    last: Last::Id("AboutScreen::slint-badge"),
+    last: Last::Id("AboutScreen::copyright-t"),
 };
 
 const IMPORT: Page = Page {
@@ -363,6 +363,16 @@ fn settings_security_shows_the_bar_and_scrolls_to_show_words_at_1024x700() {
     // P6-V20: the password checklist made the form taller than 1024x700
     // (M1/M7: a bar whenever the content is taller; scrolling reaches the end).
     assert_bar_scrolls_to_last_at(SECURITY, 1024.0, 700.0);
+}
+
+/// P6-L9: in a narrow, very tall window the form takes the height it needs. It stopped
+/// at the height its texts have before they wrap and cut the last button.
+#[test]
+fn settings_security_shows_its_last_button_whole_at_480x1900() {
+    let (app, _vm) = app_at(SECURITY.screen, 480.0, 1900.0);
+    assert!(find_id(&app, SECURITY.bar).is_none(), "no bar: it all fits");
+    let last = by_label(&app, "Turn 2FA ON", AccessibleRole::Button);
+    assert!(fully_inside(&last, &by_id(&app, SECURITY.flick), 1900.0));
 }
 
 #[test]

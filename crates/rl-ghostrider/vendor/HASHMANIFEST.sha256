@@ -1,7 +1,10 @@
 # Raptoreum Core GhostRider vendored sources — sha256 per file (sha256sum format).
 # Provenance: github.com/Raptor3um/raptoreum develop @ 458a069327298fa10e4d5058369f935624e9ff6f
 # File list: exactly contrib/ghostrider-py/setup.py 'sources' (the Python module file is
-# kept for reference only — it needs Python.h and is replaced by vendor/rl_gr_shim.cpp).
+# kept for reference only — it needs Python.h and is replaced by vendor/rl_gr_shim.cpp),
+# plus ONE local file: src/cryptonote/aesni.c (P7-S2, Raptor Lite's own AES-NI
+# implementations of the aesb.c rounds; see crates/rl-ghostrider/build.rs for the
+# full list of local changes to the vendored tree).
 # Headers are the transitive include closure of that list (boost: third_party/boost, see below).
 # Verify: `sha256sum -c HASHMANIFEST.sha256` from the vendor/ dir (build.rs enforces it every build).
 478f713bc844b23f3eca179dd80acaa0fa79c057215ed4f5e1a05b312affadb5  contrib/ghostrider-py/ghostridermodule.cpp
@@ -49,6 +52,7 @@ fb3de6a707067ed26b45e1da385fe1f2953749da1ecb6add80170ddfd441fd67  src/crypto/sph
 ac08f20b65d4a501ff5bf7eb0cb81482ad5a1e7963c6f9170f37d077b80ff8ad  src/crypto/sph_whirlpool.c
 6bcf7e3581c5c8e271265494c988b73b077ff884998abe73cbcc40df103c67d8  src/crypto/sph_whirlpool.h
 319eb4d6d309bb28f5273130f7f4922fc630ba96fa0a7c42b8a5474d437f3b0c  src/cryptonote/aesb.c
+7373a384cb0e1139b0ac785191544e1454dd05c575de1ba3738584803f328b24  src/cryptonote/aesni.c
 24c7d2f6a2dc2d70f6f3e6794235d6f1756dd33d2ad9877861fc2f194fc54b4b  src/cryptonote/c_blake256.c
 89da2d38745df84d634651d84ce716d617319ebc4619dcc9b51ec0cc6c91a4cc  src/cryptonote/c_blake256.h
 83d612f408004d0e43c21dec5044d6d5bdc44a97e8a52b58d7b3cf22f4d23f32  src/cryptonote/c_groestl.c
@@ -67,7 +71,7 @@ dae0afaba948934731a68d20eed554d7e4894c29df87b799fc0d5bddb28eab56  src/cryptonote
 f6156c3fba03df3213f1af25e2ecd0a0f46df7d2c1e6841a51378c0fa109c607  src/cryptonote/oaes_lib.c
 9e47687bebf0eb8fdce45db60f27ebbf131c1b9d11c8a697b7895559b9e0320d  src/cryptonote/oaes_lib.h
 60ca8a776e7e58d116d8321e2f6db8583da28112728c29c6f10cf833198bd6b1  src/cryptonote/skein_port.h
-030c8450567b19ec6c6bd21b19f76bcec020b14c68ec216cdf4c40082cd4be4d  src/cryptonote/slow-hash.c
+6f003dff2be25a3f568d11de2a4384bde7ef6c639bfc6f45ca66fcc40579e021  src/cryptonote/slow-hash.c
 7a1cc7519266c397e8ee4c9e5a63bbaecbe00b148d299526f8fdb2aaf46d3591  src/cryptonote/slow-hash.h
 09600d7465b3ac1cf8b41a4c83568e9932c7928920493a1f945e934ab77d68d8  src/cryptonote/variant2_int_sqrt.h
 e4527fb046f15592ddfbe5e766647275ec5619def899d3255b9d861688cab720  src/cryptonote/warnings.h

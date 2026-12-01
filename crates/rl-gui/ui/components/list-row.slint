@@ -105,6 +105,8 @@ export component KitListRow inherits FocusScope {
         accessible-role: none;
         x: (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
         y: title-t.y + title-t.height + Theme.s1 / 2;
+        width: max(0px, root.width - self.x - Theme.s3 - (root.trailing != "" ? trailing-t.width + Theme.s2 : 0px));
+        overflow: elide;
         text: root.subtitle;
         // P6-UI1: a selected row keeps its normal colours on the surface (the accent bar
         // marks it), so muted stays ≥ 4.5:1 on surface in every scheme.

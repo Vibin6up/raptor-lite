@@ -32,7 +32,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
-use crate::support::input::{click, press_key, type_into, type_keys_focused};
+use crate::support::input::{click, press_key, type_append, type_into, type_keys_focused};
 use crate::ui_focus;
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::Chain;
@@ -41,13 +41,14 @@ use rl_core::driver::LiveDriver;
 use rl_core::spv::FastRestoreStatus;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
+use rl_gui::vm::file_dialog::{NO_DIALOG, ScriptedDialog};
 use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
 use rl_gui::vm::onboarding_restore::{Mode, ScanContext};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton};
 
 /// The vault password for this test's wallet (a test constant, never
 /// printed — closed lane: the assertion messages below never repeat it
@@ -605,10 +606,11 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
             .is_some(),
         "the bar shows once the target is known"
     );
-    assert_eq!(
-        shown("ETA line").as_deref(),
-        Some("Estimating time left"),
-        "P6-X118: Home's words, on the headers too"
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "ETA line")
+            .next()
+            .is_none(),
+        "no line until there is an estimate"
     );
     assert_eq!(shown("Peers line").as_deref(), Some("3 peers"));
     assert_eq!(
@@ -1625,4 +1627,496 @@ fn import_bar_fits_at_480x360() {
         flush();
     }
     bar_buttons_in_window(app.as_ref());
+}
+
+// ── P6-X145: "Choose dump file…" ───────────────────────────────────────────
+//
+// The dump source's path field has, under it, a secondary button that opens
+// the system's Open dialog (the restore form's `choose-requested` model): a
+// chosen file fills the field (which stays editable), clears its error and
+// moves the focus to the form's next field; a cancel changes nothing; a
+// dialog that could not open says what the backup form says, on the field's
+// line; the button shows only while the dump source is picked. A
+// `ScriptedDialog` answers the asks (the backup form's fake); these tests
+// click and type only (the elements by label; no globals set), and the file
+// is never read (its path goes to Core as today — nothing here touches disk
+// content or the network).
+
+/// The form on OnboardingImport with `source` picked, at `width`×`height`,
+/// returning both handles: the dialog's tests need the VM to install their
+/// `ScriptedDialog` (`import_form_at`'s twin). Node-less: the VM has no
+/// `Core` handle.
+fn import_form_with_vm(
+    source: i32,
+    width: f32,
+    height: f32,
+) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width,
+            height,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingImport,
+    )));
+    {
+        vm.lock().expect("vm lock").start();
+    }
+    vm::wire(&app, &vm);
+    for _ in 0..10 {
+        flush();
+    }
+    if source != 0 {
+        // The row's `clicked` fires `source-selected(n)`; the wiring runs
+        // the VM update + sync, exactly the UI path.
+        let row = match source {
+            1 => "WIF",
+            2 => "xpub",
+            _ => unreachable!(),
+        };
+        ElementHandle::find_by_accessible_label(app.as_ref(), row)
+            .next()
+            .expect("the source row")
+            .mock_single_click(PointerEventButton::Left);
+        for _ in 0..10 {
+            flush();
+        }
+    }
+    (app, vm)
+}
+
+/// The scripted Open dialog, installed in the form's VM (the backup form's
+/// `fake_dialog`); the test queues its answers on the returned clone.
+fn fake_dialog(vm: &Rc<Mutex<AppVm>>) -> ScriptedDialog {
+    let d = ScriptedDialog::new();
+    vm.lock()
+        .expect("vm lock")
+        .set_file_dialog(Box::new(d.clone()));
+    d
+}
+
+/// Press the control labelled `label` (a stop role — the field's Text is
+/// role `none`, so the real button/row wins) and flush a few passes.
+fn press_btn(app: &Rc<rl_gui::App>, label: &str) {
+    let el = ui_focus::control(app.as_ref(), label);
+    el.mock_single_click(PointerEventButton::Left);
+    for _ in 0..4 {
+        flush();
+    }
+}
+
+/// The dump path field (the label's TextInput).
+fn dump_field(app: &rl_gui::App) -> ElementHandle {
+    ui_focus::control(app, "dumpwallet file path")
+}
+
+/// The sentence the dump field currently announces (its `accessible-description` —
+/// P6-G33: the field's validation error is announced WITH the field; the error
+/// line's own Text is a decorative visual with role `none`).
+fn dump_field_says(app: &rl_gui::App) -> Option<String> {
+    dump_field(app)
+        .accessible_description()
+        .map(|s| s.to_string())
+}
+
+/// P6-X145: a chosen file fills the field (which stays editable — the test
+/// still types into it), clears the field's old error, and moves the
+/// focus to the form's next field (the first mode card).
+#[test]
+fn choose_dump_fills_the_field_and_clears_the_error() {
+    let (app, vm) = import_form_with_vm(0, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+
+    // The Import button is only enabled when the name and the password
+    // pass (P6-V20) — fill those first so the submit can be refused by
+    // the (empty) dump path alone.
+    for (label, value) in [
+        ("Wallet name", "import-test"),
+        ("Vault password", PASSWORD),
+        ("Repeat the password", PASSWORD),
+    ] {
+        let el = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .expect("the field");
+        el.set_accessible_value(value);
+    }
+    flush();
+
+    // An old error on the field's line: a refused submit with the dump
+    // path still empty (the sentence the form judged it with).
+    press_btn(&app, "Import wallet");
+    assert_eq!(
+        dump_field_says(&app).as_deref(),
+        Some("Enter the path to your dumpwallet file"),
+        "the refused submit's sentence shows on the field's line"
+    );
+
+    // The dialog hands over a file: the field fills, the error clears.
+    let dump = temp_dir("x145-choose").join("dump.txt");
+    dialog.answer(Some(dump.clone()));
+    press_btn(&app, "Choose dump file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
+    flush();
+    flush();
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dump_path()
+            .as_str(),
+        dump.to_string_lossy(),
+        "the chosen file fills the field"
+    );
+    assert_eq!(
+        dump_field_says(&app).as_deref(),
+        Some(""),
+        "the old error is gone"
+    );
+
+    // The focus moved to the form's next field: the ring marks the first
+    // mode card (the Private one).
+    let ring = ui_focus::one_ring(app.as_ref(), "the choice's focus");
+    let card = ui_focus::control(app.as_ref(), "Private");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&card)),
+        "the focus is on the form's next field (the first mode card)"
+    );
+
+    // The field stays editable: the user can still type into it (the typed
+    // text lands behind the chosen path, untouched). Focus moved to the mode
+    // cards when the pick landed, so click the field first.
+    let before = dump.to_string_lossy().into_owned();
+    click(app.as_ref(), &dump_field(&app));
+    type_append(app.as_ref(), &dump_field(&app), "X");
+    flush();
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dump_path()
+            .as_str(),
+        format!("{before}X"),
+        "the field still takes the keyboard"
+    );
+}
+
+/// P6-X145: a cancel changes nothing — the field keeps its typed text and
+/// gains no error.
+#[test]
+fn choose_dump_cancel_keeps_the_typed_path() {
+    let (app, vm) = import_form_with_vm(0, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+
+    let typed = "/home/user/mydump.txt";
+    crate::support::input::type_into(app.as_ref(), &dump_field(&app), typed);
+
+    dialog.answer(None); // Cancel
+    press_btn(&app, "Choose dump file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
+
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dump_path()
+            .as_str(),
+        typed,
+        "the cancel kept the typed text"
+    );
+    assert!(
+        vm.lock()
+            .expect("vm lock")
+            .onboarding_import()
+            .source_error()
+            .is_empty(),
+        "the cancel gained no error"
+    );
+}
+
+/// P6-X145: a dialog that could not open (no desktop portal, no zenity)
+/// says what the backup form says, on the field's line — instead of a
+/// silent cancel.
+#[test]
+fn choose_dump_says_when_no_file_dialog_can_open() {
+    let (app, vm) = import_form_with_vm(0, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    dialog.set_available(false);
+
+    press_btn(&app, "Choose dump file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
+
+    assert_eq!(
+        vm.lock()
+            .expect("vm lock")
+            .onboarding_import()
+            .source_error(),
+        NO_DIALOG,
+        "the VM carries the sentence"
+    );
+    assert_eq!(
+        dump_field_says(&app).as_deref(),
+        Some(NO_DIALOG),
+        "the sentence sits on the field's line"
+    );
+}
+
+/// P6-X145: the button is part of the dump source only — WIF and xpub have
+/// a key field, not a path, so no dialog and no button under them.
+#[test]
+fn choose_dump_button_is_absent_for_wif_and_xpub() {
+    // And present while the dump source is picked (the row's own rule).
+    let (app, _vm) = import_form_with_vm(0, 1024.0, 900.0);
+    assert!(
+        ui_focus::control(app.as_ref(), "Choose dump file…").is_valid(),
+        "the dump source shows the button"
+    );
+    // ONE app (the testing platform is per test thread — a second app in the
+    // same test would re-init it): the rows switch the source in place,
+    // exactly the UI path.
+    for row in ["WIF", "xpub"] {
+        ElementHandle::find_by_accessible_label(app.as_ref(), row)
+            .next()
+            .expect("the source row")
+            .mock_single_click(PointerEventButton::Left);
+        flush();
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Choose dump file…")
+                .next()
+                .is_none(),
+            "no button for the {row} source"
+        );
+    }
+}
+
+/// P6-X145: the keyboard order under the dump field is the field itself,
+/// then the button, then the form's next field (the first mode card) — one
+/// Tab each way.
+#[test]
+fn choose_dump_tab_order_field_button_next_field() {
+    let (app, _vm) = import_form_with_vm(0, 1024.0, 900.0);
+
+    // From the field: one Tab to the button, one more to the next field.
+    click(app.as_ref(), &dump_field(app.as_ref()));
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the field");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&dump_field(app.as_ref()))),
+        "the click focuses the field"
+    );
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the button");
+    let btn = ui_focus::control(app.as_ref(), "Choose dump file…");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&btn)),
+        "one Tab press lands on the button"
+    );
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the next field");
+    let card = ui_focus::control(app.as_ref(), "Private");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&card)),
+        "one more Tab press lands on the form's next field"
+    );
+}
+
+/// P6-X145: at 480 wide (the smallest supported window) the button stays
+/// inside the window — left-aligned under the field, clipped by nothing.
+#[test]
+fn choose_dump_button_is_inside_the_window_at_480() {
+    let (app, _vm) = import_form_with_vm(0, 480.0, 1200.0);
+    let btn = ui_focus::control(app.as_ref(), "Choose dump file…");
+    let b = ui_focus::Bx::of(&btn);
+    assert!(
+        b.x >= 0.0 && b.x + b.w <= 480.0,
+        "the button (x {x:.1}, w {w:.1}) sticks out of the 480 px window",
+        x = b.x,
+        w = b.w
+    );
+    assert!(
+        b.y >= 0.0 && b.y + b.h <= 1200.0,
+        "the button (y {y:.1}, h {h:.1}) is outside the window",
+        y = b.y,
+        h = b.h
+    );
+}
+
+// ── P7-S3: the month picker on the import form ───────────────────────────────
+
+/// P7-S3: the restore form's month picker row ("When was it created?") is
+/// there while WIF / xpub is picked and NOT for a dump file (its dates come
+/// from the file). Same field, texts and list as the restore form. (Three
+/// tests: the testing platform is one per process, one app each.)
+fn assert_month_row(app: &Rc<rl_gui::App>, present: bool) {
+    let found = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::bday-sel")
+        .next()
+        .is_some();
+    assert_eq!(found, present, "the picker row");
+}
+
+#[test]
+fn import_month_row_present_for_wif_source() {
+    let (app, _vm) = import_form_with_vm(1, 1024.0, 900.0);
+    assert_month_row(&app, true);
+}
+
+#[test]
+fn import_month_row_present_for_xpub_source() {
+    let (app, _vm) = import_form_with_vm(2, 1024.0, 900.0);
+    assert_month_row(&app, true);
+}
+
+#[test]
+fn import_month_row_absent_for_dump_source() {
+    let (app, _vm) = import_form_with_vm(0, 1024.0, 900.0);
+    assert_month_row(&app, false);
+}
+
+/// P7-S3: the picker's keyboard contract — the row sits between the source
+/// field and the mode cards in the tab order (one Tab each way); Enter
+/// opens the month list; Esc closes it (MonthPicker's scope accepts the key
+/// first, so the app's Escape route-pop never fires — the form is still
+/// there afterwards).
+#[test]
+fn import_month_picker_tab_order_enter_opens_esc_closes() {
+    let (app, vm) = import_form_with_vm(1, 1024.0, 1200.0);
+    let bday = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::bday-sel")
+        .next()
+        .expect("the birthday select (WIF picked)");
+
+    // The row's label is the restore form's ("I don't know" default).
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "I don't know")
+            .next()
+            .is_some(),
+        "the select reads the restore form's default"
+    );
+
+    // Focus the row by walking the tab order from the form's initial focus
+    // (the name field) — a click does not focus a button. The row is
+    // reached within a few presses (the fields between it and the name).
+    let on_picker = |app: &Rc<rl_gui::App>| {
+        ui_focus::one_ring(app.as_ref(), "the picker row").marks(&ui_focus::Bx::of(&bday))
+    };
+    let mut presses = 0;
+    while !on_picker(&app) && presses < 12 {
+        press_key(app.as_ref(), Key::Tab);
+        ui_focus::pump();
+        presses += 1;
+    }
+    assert!(
+        on_picker(&app),
+        "the tab order reaches the picker row ({presses} presses)"
+    );
+
+    // Its position: one Tab to the first mode card, one Backtab back.
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let card = ui_focus::control(app.as_ref(), "Private");
+    let ring = ui_focus::one_ring(app.as_ref(), "the mode card");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&card)),
+        "one Tab press lands on the form's next field (the mode cards)"
+    );
+    press_key(app.as_ref(), Key::Backtab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "back on the picker row");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&bday)),
+        "one Backtab press lands back on the picker row"
+    );
+
+    // Enter opens the list (the button's own Return handling).
+    press_key(app.as_ref(), Key::Return);
+    ui_focus::pump();
+    // The first month row is the current month (newest first) — the VM's
+    // label (the ListView only instantiates its visible rows).
+    let labels = vm
+        .lock()
+        .expect("vm lock")
+        .onboarding_import()
+        .month_labels();
+    let first_month = labels
+        .get(1)
+        .cloned()
+        .expect("a month past the \"I don't know\" row");
+    let row = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
+        .next()
+        .expect("the current-month row in the opened list");
+    assert_eq!(
+        row.accessible_role(),
+        Some(AccessibleRole::RadioButton),
+        "the month row is a list entry, not the button's text"
+    );
+    // Esc closes it: every list row leaves the tree (the button keeps
+    // reading "I don't know" — no month was picked).
+    press_key(app.as_ref(), Key::Escape);
+    ui_focus::pump();
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &first_month).count(),
+        0,
+        "the list closed after Esc (no rows left)"
+    );
+    assert!(
+        ElementHandle::find_by_element_id(
+            app.as_ref(),
+            "OnboardingImportScreen::bday-scroll-thumb",
+        )
+        .next()
+        .is_none(),
+        "the popup's scrollbar is gone too (closed)"
+    );
+    // The app's Escape route-pop did not fire: still on the import form.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Import a wallet")
+            .next()
+            .is_some(),
+        "Esc closed the list, not the form"
+    );
+}
+
+/// P7-S3: at 480 wide (the smallest supported window) the picker row — and
+/// the opened list — stay inside the window.
+#[test]
+fn import_month_picker_is_inside_the_window_at_480() {
+    let (app, _vm) = import_form_with_vm(1, 480.0, 1200.0);
+    let bday = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::bday-sel")
+        .next()
+        .expect("the birthday select (WIF picked)");
+    let b = ui_focus::Bx::of(&bday);
+    assert!(
+        b.x >= 0.0 && b.x + b.w <= 480.0,
+        "the picker row (x {x:.1}, w {w:.1}) sticks out of the 480 px window",
+        x = b.x,
+        w = b.w
+    );
+    assert!(
+        b.y >= 0.0 && b.y + b.h <= 1200.0,
+        "the picker row (y {y:.1}, h {h:.1}) is outside the window",
+        y = b.y,
+        h = b.h
+    );
+    // Open the list: centred in the window, the form's width.
+    click(app.as_ref(), &bday);
+    ui_focus::pump();
+    let thumb = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingImportScreen::bday-scroll-thumb",
+    )
+    .next()
+    .expect("the month list's scrollbar thumb (popup open)");
+    let t = ui_focus::Bx::of(&thumb);
+    assert!(
+        t.x >= 0.0 && t.x + t.w <= 480.0,
+        "the opened list (thumb x {x:.1}, w {w:.1}) sticks out of the 480 px window",
+        x = t.x,
+        w = t.w
+    );
+    assert!(
+        t.y >= 0.0 && t.y + t.h <= 1200.0,
+        "the opened list (thumb y {y:.1}, h {h:.1}) is outside the window",
+        y = t.y,
+        h = t.h
+    );
 }

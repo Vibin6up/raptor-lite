@@ -225,6 +225,7 @@ mod tests {
                 instant_locked: false,
                 consolidation: false,
                 reward: None,
+                kind: Default::default(),
                 issue: None,
             },
             inputs: Vec::new(),

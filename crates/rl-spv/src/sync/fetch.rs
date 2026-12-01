@@ -47,6 +47,20 @@ const DEAD_PEER_REST: Duration = Duration::from_secs(600);
 /// P6-X116: where a peer not asked yet sorts among the timed ones.
 const UNTRIED_CHUNK: Duration = Duration::from_secs(2);
 
+/// P7-S5: a hash whose peer has brought no block for this long is asked of
+/// one more peer that has nothing else to do.
+const HEDGE_AFTER: Duration = Duration::from_secs(3);
+
+/// P7-S5: the same while that peer has not even shaken hands (a direct
+/// connection: one of the first peers asked is often a dead one).
+const HEDGE_UNOPENED: Duration = Duration::from_millis(700);
+
+/// P7-S5: the most peers one hash is asked of at the same time.
+const HEDGE_PEERS: usize = 4;
+
+/// P7-S5: how often a lane with nothing to do looks again.
+const HEDGE_POLL: Duration = Duration::from_millis(100);
+
 /// P6-X116: what the last full-block lane to a peer found.
 #[derive(Clone, Copy)]
 enum PeerNote {
@@ -69,6 +83,8 @@ pub struct TcpSegmentFetcher {
     bytes: AtomicU64,
     /// [`DEAD_PEER_REST`] (shorter in tests).
     dead_rest: Duration,
+    /// [`HEDGE_AFTER`] (shorter in tests).
+    hedge_after: Duration,
     /// P6-X116: the notes on the peers of the `fetch_full_blocks` calls so
     /// far, one per `host:port`. Never locked across an await.
     peers: Mutex<HashMap<String, PeerNote>>,
@@ -94,6 +110,7 @@ impl TcpSegmentFetcher {
             read_timeout: Duration::from_secs(30),
             bytes: AtomicU64::new(0),
             dead_rest: DEAD_PEER_REST,
+            hedge_after: HEDGE_AFTER,
             peers: Mutex::default(),
         }
     }
@@ -113,6 +130,13 @@ impl TcpSegmentFetcher {
     /// Set how long a full-block peer that failed to open rests (10 min).
     pub fn with_dead_peer_rest(mut self, t: Duration) -> Self {
         self.dead_rest = t;
+        self
+    }
+
+    /// Set how long a full-block peer may bring nothing before its hashes
+    /// are asked of another one too (3 s).
+    pub fn with_hedge_after(mut self, t: Duration) -> Self {
+        self.hedge_after = t;
         self
     }
 
@@ -471,6 +495,13 @@ impl TcpSegmentFetcher {
     /// at most once per peer, and with every peer that opens before it is
     /// given up, so the fetch always ends.
     ///
+    /// P7-S5: a silent peer does not hold the call. When its hashes have
+    /// brought no block for `hedge_after` (3 s; 0.7 s while it has not shaken
+    /// hands), a lane with nothing left to do asks for them too; the first
+    /// answer counts, and the call ends when every hash is answered, without
+    /// waiting for the silent peer (which rests then, as after a failed
+    /// connect).
+    ///
     /// `deadline` (the sync's own, P4-B1-F10 decision 3) is enforced
     /// here: checked before each round and before each chunk's `getdata`,
     /// with read timeouts clamped to what remains. Once it passes, the
@@ -513,34 +544,60 @@ impl TcpSegmentFetcher {
                 break; // every hash already tried every peer
             }
             let queue = RoundQueue {
-                left: Mutex::new(pending.clone()),
+                work: Mutex::new(RoundWork {
+                    left: pending.clone(),
+                    ..RoundWork::default()
+                }),
                 tried: &tried,
+                hedge_after: self.hedge_after,
+                hedge_unopened: match self.socks5 {
+                    None => self.hedge_after.min(HEDGE_UNOPENED),
+                    Some(_) => self.hedge_after,
+                },
             };
             let futs = now
                 .iter()
                 .map(|&li| {
                     Box::pin(self.lane(li, &endpoints[li], &queue, hashes, deadline))
-                        as Pin<Box<dyn Future<Output = LaneResults> + Send + '_>>
+                        as Pin<Box<dyn Future<Output = LaneEnd> + Send + '_>>
                 })
                 .collect();
-            let results = PeerJoin::new(futs, now.clone()).await;
-            for (li, (opened_any, results)) in results {
-                if !opened_any && !results.is_empty() {
-                    now.retain(|p| *p != li); // the peer never answered a connect
+            let ends = PeerJoin::new(futs, now.clone(), &queue).await;
+            let work = queue.work.into_inner();
+            let work = work.unwrap_or_else(PoisonError::into_inner);
+            for (li, end) in &ends {
+                if !end.opened && end.asked {
+                    now.retain(|p| p != li); // the peer never answered a connect
                 }
-                let ep_s = Self::ep_str(&endpoints[li]);
-                for (i, r) in results {
-                    tried[i].push(li);
-                    match r {
-                        Ok(b) => settled[i] = Some(Ok(b)),
-                        Err(e) => {
-                            let detail = match e {
-                                SyncError::FetchBlock { reason, .. } => reason,
-                                other => other.to_string(),
-                            };
-                            last_ep[i] = Some(ep_s.clone());
-                            last_detail[i] = Some(detail);
-                        }
+            }
+            // P7-S5: the lanes that were cut off with hashes others brought.
+            for li in work.outrun {
+                if ends.iter().any(|(done, _)| *done == li) {
+                    continue;
+                }
+                let opened = work.opened.contains(&li);
+                if !opened {
+                    now.retain(|p| *p != li);
+                }
+                // Through a proxy a slow connect says little about the peer.
+                let note = if opened || self.socks5.is_some() {
+                    PeerNote::FirstChunk(Duration::MAX)
+                } else {
+                    PeerNote::Failed(Instant::now())
+                };
+                self.notes().insert(Self::ep_str(&endpoints[li]), note);
+            }
+            for (li, i, r) in work.results {
+                tried[i].push(li);
+                match r {
+                    Ok(b) => settled[i] = Some(Ok(b)),
+                    Err(e) => {
+                        let detail = match e {
+                            SyncError::FetchBlock { reason, .. } => reason,
+                            other => other.to_string(),
+                        };
+                        last_ep[i] = Some(Self::ep_str(&endpoints[li]));
+                        last_detail[i] = Some(detail);
                     }
                 }
             }
@@ -597,15 +654,16 @@ pub const FULL_BLOCK_BATCH: usize = 16;
 
 impl TcpSegmentFetcher {
     /// One peer lane for one round: it takes chunks from the round's
-    /// queue until the queue has none left for this peer. ONE connection
+    /// queue until the queue has none left for this peer (P7-S5: then the
+    /// hashes a silent peer holds, [`RoundQueue::take`]). ONE connection
     /// serves all of them — it is kept open between the lane's consecutive
     /// chunks and re-opened only after a death (the per-chunk handshake
     /// cost the old serial fetch paid is gone). Each chunk is one `getdata`
     /// and a read loop ([`Self::read_chunk`]). A lane whose open fails, or
     /// whose peer serves nothing of a chunk, leaves the rest to the others.
-    /// Returns `(opened_any, per-hash results)`; `opened_any` false with
-    /// results means the lane never even connected (the coordinator stops
-    /// sending work to that peer, and it rests, P6-X116).
+    /// The answers go into the queue. `opened` false with `asked` means the
+    /// lane never even connected (the coordinator stops sending work to that
+    /// peer, and it rests, P6-X116).
     async fn lane(
         &self,
         li: usize,
@@ -613,36 +671,45 @@ impl TcpSegmentFetcher {
         queue: &RoundQueue<'_>,
         hashes: &[BlockHash],
         deadline: Option<Instant>,
-    ) -> LaneResults {
-        let started = Instant::now();
-        let mut opened_any = false;
-        let mut results: Vec<(usize, Result<Block, SyncError>)> = Vec::new();
+    ) -> LaneEnd {
+        let mut end = LaneEnd::default();
         let mut conn: Option<Transport> = None;
         loop {
-            // Deadline before this chunk's `getdata` (P4-B1-F10 d3).
-            let late = matches!(deadline, Some(d) if Instant::now() >= d);
-            let chunk = queue.take(li, if late { usize::MAX } else { FULL_BLOCK_BATCH });
             let fail = |i: usize, detail: &str| (i, Err(Self::fetch_err(&hashes[i], detail)));
-            if late {
-                results.extend(chunk.iter().map(|&i| fail(i, "the sync deadline passed")));
-            }
-            if late || chunk.is_empty() {
+            // Deadline before this chunk's `getdata` (P4-B1-F10 d3).
+            if matches!(deadline, Some(d) if Instant::now() >= d) {
+                let chunk = queue.take_rest(li);
+                end.asked |= !chunk.is_empty();
+                let late = chunk.iter().map(|&i| fail(i, "the sync deadline passed"));
+                queue.settle(li, late.collect());
                 break;
             }
+            let chunk = match queue.take(li) {
+                Take::Chunk(chunk) => chunk,
+                Take::Wait => {
+                    tokio::time::sleep(HEDGE_POLL).await;
+                    continue;
+                }
+                Take::Done => break,
+            };
+            let first = !end.asked;
+            end.asked = true;
+            let started = Instant::now();
             // (Re)establish a connection only when we don't have one —
             // the kept-open one is reused across consecutive chunks.
             let mut t = match conn.take() {
                 Some(t) => t,
                 None => match self.open(ep).await {
                     Ok(t) => {
-                        opened_any = true;
+                        end.opened = true;
+                        queue.opened(li);
                         self.notes().remove(&Self::ep_str(ep));
                         t
                     }
                     Err(e) => {
                         let detail = e.to_string();
-                        results.extend(chunk.iter().map(|&i| fail(i, &detail)));
-                        if !opened_any {
+                        queue.settle(li, chunk.iter().map(|&i| fail(i, &detail)).collect());
+                        if !end.opened {
                             let note = PeerNote::Failed(Instant::now());
                             self.notes().insert(Self::ep_str(ep), note);
                         }
@@ -650,11 +717,11 @@ impl TcpSegmentFetcher {
                     }
                 },
             };
-            let first = results.is_empty();
             let ch: Vec<BlockHash> = chunk.iter().map(|&i| hashes[i]).collect();
-            let (chunk_res, alive) = self.read_chunk(&mut t, &ch, deadline).await;
+            let block_came = || queue.block_came(li);
+            let (chunk_res, alive) = self.read_chunk(&mut t, &ch, deadline, block_came).await;
             let served = chunk_res.iter().any(Result::is_ok);
-            results.extend(chunk.into_iter().zip(chunk_res));
+            queue.settle(li, chunk.into_iter().zip(chunk_res).collect());
             if first {
                 let took = if served {
                     started.elapsed()
@@ -669,20 +736,22 @@ impl TcpSegmentFetcher {
             }
             conn = alive.then_some(t);
         }
-        (opened_any, results)
+        end
     }
 
     /// One chunk over one live connection: one `getdata` for the whole
     /// chunk (≤ `FULL_BLOCK_BATCH`), then a read loop until every hash is
     /// resolved (served, `notfound`, or failed) or the connection ends.
     /// Read timeouts are clamped to what the `deadline` leaves
-    /// (P4-B1-F10 d3). Returns the per-hash results in chunk order, plus
-    /// whether the connection survived for reuse on the next chunk.
+    /// (P4-B1-F10 d3); `block_came` is told of every asked block. Returns
+    /// the per-hash results in chunk order, plus whether the connection
+    /// survived for reuse on the next chunk.
     async fn read_chunk(
         &self,
         t: &mut Transport,
         hashes: &[BlockHash],
         deadline: Option<Instant>,
+        block_came: impl Fn() + Send,
     ) -> (Vec<Result<Block, SyncError>>, bool) {
         let n = hashes.len();
         let mut got: Vec<Option<Block>> = vec![None; n];
@@ -796,6 +865,7 @@ impl TcpSegmentFetcher {
                             for i in 0..n {
                                 if hashes[i] == hh && got[i].is_none() && failed[i].is_none() {
                                     got[i] = Some(block.clone());
+                                    block_came();
                                 }
                             }
                         }
@@ -904,99 +974,214 @@ impl TcpSegmentFetcher {
     }
 }
 
-/// P6-X116: one round's work, shared by its lanes: the pending hashes no
-/// lane has taken yet (input indices), and the peers each was tried on.
+/// P6-X116: one round's work, shared by its lanes, and the peers each hash
+/// was tried on in the rounds before.
 struct RoundQueue<'a> {
-    left: Mutex<Vec<usize>>,
+    work: Mutex<RoundWork>,
     tried: &'a [Vec<usize>],
+    hedge_after: Duration,
+    hedge_unopened: Duration,
+}
+
+#[derive(Default)]
+struct RoundWork {
+    /// The hashes no lane has taken yet (input indices).
+    left: Vec<usize>,
+    /// The hashes asked of a peer and not answered yet.
+    held: Vec<Held>,
+    /// The answers: the lane, the hash, its block or the reason.
+    results: Vec<(usize, usize, Result<Block, SyncError>)>,
+    /// The lanes that opened their peer.
+    opened: Vec<usize>,
+    /// P7-S5: lanes that held a hash another lane asked for later and
+    /// brought first.
+    outrun: Vec<usize>,
+}
+
+/// A hash that is out: the lanes that asked for it, in this order, and when
+/// the last one asked or last brought a block.
+struct Held {
+    i: usize,
+    lanes: Vec<usize>,
+    quiet_since: Instant,
+}
+
+/// What a lane does next.
+enum Take {
+    /// Ask for these.
+    Chunk(Vec<usize>),
+    /// Nothing now; a peer that holds hashes may turn out to be silent.
+    Wait,
+    /// Nothing any more.
+    Done,
 }
 
 impl RoundQueue<'_> {
-    /// Take up to `max` hashes that peer `li` was not asked for yet.
-    fn take(&self, li: usize, max: usize) -> Vec<usize> {
-        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+    fn work(&self) -> MutexGuard<'_, RoundWork> {
+        self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next chunk for peer `li`: hashes nobody has taken and it was not
+    /// asked for yet; none left: hashes whose peers are silent (P7-S5).
+    fn take(&self, li: usize) -> Take {
+        let mut w = self.work();
+        let now = Instant::now();
+        let chunk = take_left(&mut w.left, self.tried, li, FULL_BLOCK_BATCH);
+        if !chunk.is_empty() {
+            w.held.extend(chunk.iter().map(|&i| Held {
+                i,
+                lanes: vec![li],
+                quiet_since: now,
+            }));
+            return Take::Chunk(chunk);
+        }
         let mut chunk = Vec::new();
-        left.retain(|&i| {
-            let take = chunk.len() < max && !self.tried[i].contains(&li);
-            if take {
-                chunk.push(i);
+        let mut wait = false;
+        let RoundWork { held, opened, .. } = &mut *w;
+        for h in held {
+            if h.lanes.len() >= HEDGE_PEERS
+                || h.lanes.contains(&li)
+                || self.tried[h.i].contains(&li)
+            {
+                continue;
             }
-            !take
-        });
-        chunk
+            let patience = match h.lanes.iter().any(|l| opened.contains(l)) {
+                true => self.hedge_after,
+                false => self.hedge_unopened,
+            };
+            if chunk.len() < FULL_BLOCK_BATCH && now - h.quiet_since >= patience {
+                h.lanes.push(li);
+                h.quiet_since = now;
+                chunk.push(h.i);
+            } else {
+                wait = true;
+            }
+        }
+        match (chunk.is_empty(), wait) {
+            (false, _) => Take::Chunk(chunk),
+            (true, true) => Take::Wait,
+            (true, false) => Take::Done,
+        }
+    }
+
+    /// Every hash nobody has taken and peer `li` was not asked for.
+    fn take_rest(&self, li: usize) -> Vec<usize> {
+        take_left(&mut self.work().left, self.tried, li, usize::MAX)
+    }
+
+    fn opened(&self, li: usize) {
+        self.work().opened.push(li);
+    }
+
+    /// Lane `li` got a block it asked for: its peer is not silent.
+    fn block_came(&self, li: usize) {
+        let now = Instant::now();
+        for h in &mut self.work().held {
+            if h.lanes.contains(&li) {
+                h.quiet_since = now;
+            }
+        }
+    }
+
+    /// Lane `li`'s answers for the hashes it took. A hash another lane has
+    /// brought meanwhile is left alone.
+    fn settle(&self, li: usize, answers: Vec<(usize, Result<Block, SyncError>)>) {
+        let mut w = self.work();
+        for (i, r) in answers {
+            if let Some(at) = w.held.iter().position(|h| h.i == i) {
+                if r.is_ok() {
+                    let before = w.held.swap_remove(at).lanes;
+                    let before = before.into_iter().take_while(|&l| l != li);
+                    w.outrun.extend(before);
+                } else {
+                    w.held[at].lanes.retain(|&l| l != li);
+                    if w.held[at].lanes.is_empty() {
+                        w.held.swap_remove(at);
+                    }
+                }
+            } else if w.results.iter().any(|(_, j, r)| *j == i && r.is_ok()) {
+                continue;
+            }
+            w.results.push((li, i, r));
+        }
+    }
+
+    /// Every hash was taken and answered: a lane that still runs has nothing
+    /// to bring.
+    fn answered(&self) -> bool {
+        let w = self.work();
+        w.left.is_empty() && w.held.is_empty()
     }
 }
 
-/// One peer lane's per-round results: whether the lane ever managed to
-/// open the peer, and its per-hash results `(input index, result)`.
-type LaneResults = (bool, Vec<(usize, Result<Block, SyncError>)>);
-/// A finished lane: which peer it was, whether it ever connected, and its
-/// per-hash results.
-type DoneLane = (usize, LaneResults);
+/// Take up to `max` of `left` that peer `li` was not asked for yet.
+fn take_left(left: &mut Vec<usize>, tried: &[Vec<usize>], li: usize, max: usize) -> Vec<usize> {
+    let mut chunk = Vec::new();
+    left.retain(|&i| {
+        let take = chunk.len() < max && !tried[i].contains(&li);
+        if take {
+            chunk.push(i);
+        }
+        !take
+    });
+    chunk
+}
+
+/// How a lane ended: whether it ever opened its peer, and whether it was
+/// given anything to ask for.
+#[derive(Clone, Copy, Default)]
+struct LaneEnd {
+    opened: bool,
+    asked: bool,
+}
 
 /// P6-F014b: join a dynamic set of peer lanes built per round inside the
 /// current task — P6-F014a's lane-join pattern (the dependency allowlist
 /// is closed, so no `futures` crate): one pass per poll walks the lanes,
 /// polls each not-yet-ready lane once, and suspends the coordinator while
-/// ALL of them are in flight — the chunks overlap in time. Lanes yield in
-/// completion order, re-indexed by their lane position.
-pub struct PeerJoin<'a> {
-    futs: Vec<Pin<Box<dyn Future<Output = LaneResults> + Send + 'a>>>,
+/// they are in flight — the chunks overlap in time. P7-S5: it ends when all
+/// lanes did, or when every hash is answered (the lanes that still run are
+/// dropped with their connections); the result holds the ended ones.
+struct PeerJoin<'a> {
+    futs: Vec<Pin<Box<dyn Future<Output = LaneEnd> + Send + 'a>>>,
     lane_of: Vec<usize>,
-    out: Vec<Option<LaneResults>>,
+    out: Vec<Option<LaneEnd>>,
+    queue: &'a RoundQueue<'a>,
 }
 
 impl<'a> PeerJoin<'a> {
     fn new(
-        futs: Vec<Pin<Box<dyn Future<Output = LaneResults> + Send + 'a>>>,
+        futs: Vec<Pin<Box<dyn Future<Output = LaneEnd> + Send + 'a>>>,
         lane_of: Vec<usize>,
+        queue: &'a RoundQueue<'a>,
     ) -> Self {
         let len = futs.len();
         Self {
             futs,
             lane_of,
             out: (0..len).map(|_| None).collect(),
+            queue,
         }
     }
 }
 
-impl<'a> Future for PeerJoin<'a> {
-    type Output = Vec<DoneLane>;
+impl Future for PeerJoin<'_> {
+    type Output = Vec<(usize, LaneEnd)>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut any_pending = false;
-        let mut ready: Vec<(usize, LaneResults)> = Vec::new();
-        for i in 0..self.futs.len() {
-            if self.out[i].is_some() {
-                continue;
-            }
-            match self.futs[i].as_mut().poll(cx) {
-                Poll::Ready(o) => ready.push((i, o)),
-                Poll::Pending => any_pending = true,
+        let this = &mut *self;
+        for (fut, out) in this.futs.iter_mut().zip(&mut this.out) {
+            if out.is_none()
+                && let Poll::Ready(end) = fut.as_mut().poll(cx)
+            {
+                *out = Some(end);
             }
         }
-        for (i, o) in ready {
-            self.out[i] = Some(o);
+        if !this.out.iter().all(Option::is_some) && !this.queue.answered() {
+            return Poll::Pending;
         }
-        if self.out.iter().all(|s| s.is_some()) {
-            let len = self.out.len();
-            let mut done: Vec<DoneLane> = Vec::with_capacity(len);
-            for i in 0..len {
-                // Unreachable in practice — the check above guarantees
-                // every slot is full. If it ever happened, dropping the
-                // lane lets the coordinator retry its hashes.
-                let Some((opened, results)) = self.out[i].take() else {
-                    continue;
-                };
-                done.push((self.lane_of[i], (opened, results)));
-            }
-            Poll::Ready(done)
-        } else if any_pending {
-            Poll::Pending
-        } else {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
+        let ended = this.lane_of.iter().zip(&this.out);
+        Poll::Ready(ended.filter_map(|(&li, end)| Some((li, (*end)?))).collect())
     }
 }
 

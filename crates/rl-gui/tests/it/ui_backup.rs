@@ -251,6 +251,9 @@ fn fake_dialog(vm: &Rc<Mutex<AppVm>>) -> ScriptedDialog {
     d
 }
 
+/// A window that shows the backup card without scrolling (the consolidation
+/// and export cards sit above it).
+const TALL: f32 = 1_400.0;
 /// The Save button (P6-V48).
 const SAVE: &str = "Save wallet file…";
 /// The restore screen's Open button (P6-V48).
@@ -358,7 +361,7 @@ fn a_backup_restores_in_a_fresh_folder_locked_with_the_same_addresses() {
         .expect("current address");
     let balances = format!("{:?}", core_call(&h, |core, _rt| core.snapshot()).balances);
 
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     back_up(&app, &vm, &dialog, &file, PW, None);
@@ -427,7 +430,7 @@ fn the_backup_goes_to_the_file_the_save_dialog_returned() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
 
@@ -478,7 +481,7 @@ fn a_file_that_appears_after_the_dialog_answered_is_kept() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
 
@@ -518,7 +521,7 @@ fn cancel_in_the_save_dialog_writes_nothing_and_says_nothing() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
 
@@ -573,7 +576,7 @@ fn a_confirmed_existing_file_is_replaced_atomically() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
 
@@ -646,7 +649,7 @@ fn the_success_line_names_the_file_only() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
 
@@ -739,7 +742,7 @@ fn restore_opens_the_chosen_file_and_cancel_keeps_the_screen() {
 /// password").
 #[test]
 fn a_save_answer_after_the_lock_is_dropped() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
@@ -787,7 +790,7 @@ fn a_two_step_wallet_needs_the_code() {
     .expect("two-step setup confirms");
     assert!(st.second_factor, "two-step unlock is on");
 
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     pump_until(&vm, "the code box", |v| v.backup().code_shown());
@@ -914,7 +917,7 @@ fn a_watch_only_wallet_backs_up() {
         }))
     })
     .expect("a watch-only wallet restores from the xpub");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     assert!(!says(&app, WATCH_LINE), "the watch-only line is gone");
@@ -952,7 +955,7 @@ fn fill_tools_boxes(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
 /// dialog's file and Core's answer not clearing the boxes.
 #[test]
 fn tools_boxes_are_empty_after_a_refusal() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     fill_tools_boxes(&app, &vm);
@@ -974,7 +977,7 @@ fn tools_boxes_are_empty_after_a_refusal() {
 /// the boxes kept their text after a cancel.
 #[test]
 fn tools_boxes_are_empty_after_a_cancel() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     fill_tools_boxes(&app, &vm);
@@ -998,7 +1001,7 @@ fn tools_boxes_are_empty_after_a_cancel() {
 /// route wipe without the backup boxes.
 #[test]
 fn tools_boxes_are_empty_after_leaving_the_page() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     open_tools(&app, &vm);
     fill_tools_boxes(&app, &vm);
     click(app.as_ref(), &get(&app, "Home", AccessibleRole::ListItem));
@@ -1011,7 +1014,7 @@ fn tools_boxes_are_empty_after_leaving_the_page() {
 /// `clear_secret_globals`, `show_lock` or the Tools route wipe.
 #[test]
 fn tools_boxes_are_empty_after_the_lock() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     open_tools(&app, &vm);
     fill_tools_boxes(&app, &vm);
     vm.lock().expect("vm lock").show_lock();
@@ -1100,21 +1103,16 @@ fn reach(app: &App, label: &str, role: AccessibleRole, (w, h): (f32, f32), steps
     panic!("{label}: not in view at {w}x{h} after {steps} scroll steps");
 }
 
-/// Both screens fit: at 1024x700 every control is in view without
-/// scrolling; at 480x360 every control comes into view by scrolling and is
-/// no wider than the window. Red: a fixed width wider than 480 px.
+/// Both screens fit: at 1024x700 the restore screen's controls are in view
+/// without scrolling, the Tools card's after scrolling; at 480x360 every
+/// control comes into view by scrolling and is no wider than the window. Red:
+/// a fixed width wider than 480 px.
 #[test]
 fn the_backup_screens_fit_both_window_sizes() {
     for (size, steps) in [((1024.0_f32, 700.0_f32), 0), ((480.0, 360.0), 30)] {
         let (app, _vm) = app_at(None, Screen::Tools, size.0, size.1);
-        reach(
-            &app,
-            "Wallet password",
-            AccessibleRole::TextInput,
-            size,
-            steps,
-        );
-        reach(&app, SAVE, AccessibleRole::Button, size, steps);
+        reach(&app, "Wallet password", AccessibleRole::TextInput, size, 30);
+        reach(&app, SAVE, AccessibleRole::Button, size, 30);
         let (app, _vm) = app_at(None, Screen::OnboardingRestoreBackup, size.0, size.1);
         for f in ["Wallet name", "Backup password"] {
             reach(&app, f, AccessibleRole::TextInput, size, steps);
@@ -1168,7 +1166,7 @@ fn a_save_into_the_data_folder_is_refused() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     data_folder_is(&vm, &dir);
     let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
@@ -1282,7 +1280,7 @@ fn a_backup_replace_into_a_linked_wallets_folder_is_refused() {
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     data_folder_is(&vm, &dir);
     vm.lock()
         .expect("vm lock")
@@ -1337,7 +1335,7 @@ fn a_backup_replace_over_a_linked_wallet_file_is_refused() {
 
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
-    let (app, vm) = app_at(Some(&h), Screen::Lock, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Lock, 1024.0, TALL);
     data_folder_is(&vm, &dir);
     vm.lock()
         .expect("vm lock")
@@ -1378,7 +1376,7 @@ fn a_lock_with_the_save_dialog_open_says_so_once_after_the_unlock() {
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
     core_call(&h, |core, rt| rt.block_on(core.lock()));
-    let (app, vm) = app_at(Some(&h), Screen::Lock, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Lock, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     unlock(&app, &vm);
     open_tools(&app, &vm);
@@ -1441,7 +1439,7 @@ fn a_lock_with_the_save_dialog_open_says_so_once_after_the_unlock() {
 /// or a box that keeps its text.
 #[test]
 fn save_says_when_no_file_dialog_can_open() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     let dialog = fake_dialog(&vm);
     dialog.set_available(false);
     open_tools(&app, &vm);
@@ -1491,7 +1489,7 @@ fn x80_home(tag: &str) -> (PathBuf, CoreHandle, Rc<App>, Rc<Mutex<AppVm>>) {
     let dir = scratch(tag);
     let h = core_on(&dir);
     create(&h, "alpha");
-    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, TALL);
     core_call(&h, |_core, _rt| ());
     let _ = vm.lock().expect("vm lock").pump_results();
     assert_eq!(
@@ -1613,7 +1611,7 @@ fn send_again_answers_the_old_backup_question() {
 /// Red: a refusal that hides the card.
 #[test]
 fn a_refused_answer_keeps_the_old_backup_question() {
-    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, TALL);
     let text = x80_ask(&app, &vm, 2);
     assert!(shown(&app, &text, AccessibleRole::Text).is_some());
     {

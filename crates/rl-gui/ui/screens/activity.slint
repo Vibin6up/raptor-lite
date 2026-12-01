@@ -16,8 +16,12 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
+import { KitToggle } from "../components/kit.slint"; // P6-X142: the kind switches
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
+import { KitFocusRing } from "../components/kit.slint"; // P6-X143: the dates drop-down
+import { KitDatePicker } from "../components/kit.slint"; // P6-X143: the custom day wheels
+import { ExportSideRow } from "../components/day-row.slint"; // P6-X143: the From / To rows
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
 /// the badge (TxStatus → BadgeStatus; for `confirmed` the label IS the count,
@@ -47,8 +51,17 @@ export struct ActivityItem {
 export global Activity {
     // The current view's rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityItem]> rows;
-    // The selected chip (0 All, 1 Received, 2 Sent, 3 Futures, 4 Assets).
+    // The selected chip (0 All, 1 Received, 2 Sent).
     in property<int> selected-filter: 0;
+    // P6-X142: the kinds the list keeps, one switch each. A kind this wallet never had
+    // has no switch; without futures and assets there is no switch at all.
+    in-out property<bool> kind-rtm: true;
+    in-out property<bool> kind-futures: true;
+    in-out property<bool> kind-assets: true;
+    in property<bool> has-futures: false;
+    in property<bool> has-assets: false;
+    // A chip, a switch or the dates narrow the list (the empty list says so).
+    in property<bool> narrowed: false;
     // The label search text ("" = none; overrides the chips while non-empty).
     // P6-V01 (Fable 007): the search box is its ONLY writer — the VM never
     // writes it back (a write-back of the committed text replaced newer
@@ -71,14 +84,378 @@ export global Activity {
     in-out property<bool> legend-open: false;
     // The visible row count (test mirror of the model length).
     out property<int> row-count: rows.length;
-    // A chip was pressed (argument = the chip index 0–4).
+    // A chip was pressed (argument = the chip index 0–2).
     callback filter-selected(int);
+    // A switch was pressed (0 RTM, 1 Futures, 2 Assets; on or off).
+    callback kind-toggled(int, bool);
     // The search text changed (argument = the new text, "" clears).
     callback label-changed(string);
     // The user scrolled to the end: load the next 200 rows.
     callback load-more-requested;
     // A row was tapped: its txid (the VM opens the tx detail, P5-B1-3).
     callback row-clicked(string);
+    // P6-X143: the dates drop-down: the current choice (0 "All time",
+    // 1 "Past 7 days", 2 "Past 30 days", 3 "Year to date", 4 "Custom"), its
+    // text and all five texts.
+    in property<int> selected-dates: 0;
+    in property<string> dates-text: "";
+    in property<[string]> dates-options;
+    // The drop-down's list is open, and where (window coordinates: under the
+    // button). `dates-refocus`: how it closed (1 = a key, 2 = the pointer;
+    // 0 = the page went away), for the button's focus.
+    in-out property<bool> dates-open: false;
+    in-out property<length> dates-x: 0px;
+    in-out property<length> dates-y: 0px;
+    in-out property<int> dates-refocus: 0;
+    // "Custom" picked: the two day buttons' words ("First transaction" /
+    // "Today" while a side is still open, the day once it is set) and
+    // which sides are set (the ✕ shows only on a set side).
+    in property<string> from-day: "";
+    in property<string> to-day: "";
+    in property<bool> from-set: false;
+    in property<bool> to-set: false;
+    // The wheels' card open over the list (0 = none, 1 = the From side,
+    // 2 = the To side); the wallet's lock closes it.
+    in property<int> date-picking: 0;
+    // A key opened the card: the month wheel takes the focus then.
+    in property<bool> date-focus-key: false;
+    // The picker's wheels, as the VM reads and writes them (KitToday
+    // bounds them: the genesis to today).
+    in-out property<int> pick-year: 2021;
+    in-out property<int> pick-month: 2;
+    in-out property<int> pick-day: 26;
+    // A drop-down row was picked (0–4).
+    callback dates-picked(int);
+    // A custom day button was pressed (side 1 = From, 2 = To; the second
+    // argument: a key did it).
+    callback day-picked(int, bool);
+    // A side's ✕ was pressed (the side is open again).
+    callback day-cleared(int);
+    // Done on the wheels' card (side 1 = From, 2 = To).
+    callback day-done(int);
+    // Cancel on the wheels' card (its buttons, the backdrop, Escape).
+    callback day-cancelled;
+}
+
+// P6-X143: what the list shows besides plain payments — the three kind
+// switches (RTM, Futures, Assets), shown only when the wallet has had a
+// future or an asset (the VM's `has-*`).
+export component KindSwitches inherits HorizontalLayout {
+    // Closer together, and the last label on two lines, when the page is
+    // narrower than the switches (Greek at 480 px).
+    in property<length> gap: Theme.s4;
+    in property<length> assets-room: 0px;
+    alignment: start;
+
+    if Activity.has-futures || Activity.has-assets: switches-inner := HorizontalLayout {
+        spacing: root.gap;
+
+        rtm-switch := KitToggle {
+            label: "RTM";
+            accessible-label: "RTM" + @tr(" filter");
+            checked <=> Activity.kind-rtm;
+            disabled: Activity.label-active || (Activity.kind-rtm
+                && !(Activity.has-futures && Activity.kind-futures)
+                && !(Activity.has-assets && Activity.kind-assets));
+            changed => {
+                Activity.kind-toggled(0, self.checked);
+            }
+        }
+
+        if Activity.has-futures: futures-switch := KitToggle {
+            label: @tr("Futures");
+            accessible-label: @tr("Futures") + @tr(" filter");
+            checked <=> Activity.kind-futures;
+            disabled: Activity.label-active || (Activity.kind-futures && !Activity.kind-rtm
+                && !(Activity.has-assets && Activity.kind-assets));
+            changed => {
+                Activity.kind-toggled(1, self.checked);
+            }
+        }
+
+        if Activity.has-assets: assets-switch := KitToggle {
+            label: @tr("Assets");
+            accessible-label: @tr("Assets") + @tr(" filter");
+            room: root.assets-room;
+            checked <=> Activity.kind-assets;
+            disabled: Activity.label-active || (Activity.kind-assets && !Activity.kind-rtm
+                && !(Activity.has-futures && Activity.kind-futures));
+            changed => {
+                Activity.kind-toggled(2, self.checked);
+            }
+        }
+    }
+}
+
+// P6-X143: the dates drop-down's button. Its list is the screen's overlay
+// (`dates-menu`), so nothing under the row moves when it opens (the kit
+// select opens inside the page). It stays usable while a label search is
+// active (the dates cut a search too), unlike the chips and switches.
+component DatesSelect inherits FocusScope {
+    height: Theme.s6 + Theme.s2;
+    accessible-role: AccessibleRole.combobox;
+    accessible-label: @tr("Dates");
+    accessible-value: Activity.dates-text;
+    accessible-action-default => {
+        root.open-menu();
+    }
+
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
+    function open-menu() {
+        Activity.dates-x = root.absolute-position.x;
+        Activity.dates-y = root.absolute-position.y + root.height;
+        Activity.dates-refocus = 0;
+        Activity.dates-open = true;
+    }
+    // The list closed: the focus comes back, with the ring after a key.
+    property<bool> opened: Activity.dates-open;
+    changed opened => {
+        if (!root.opened && Activity.dates-refocus != 0) {
+            root.focus();
+            root.keyboard-focus = Activity.dates-refocus == 1;
+        }
+    }
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return || event.text == Key.DownArrow) {
+            AutoLock.activity();
+            root.open-menu();
+            return accept;
+        }
+        return reject;
+    }
+
+    KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+    Rectangle {
+        border-radius: Theme.r-md;
+        background: Theme.surface;
+        border-width: Theme.s1 / 2;
+        border-color: Theme.control-border;
+    }
+    Text {
+        accessible-role: none;
+        x: Theme.s3;
+        y: (root.height - self.height) / 2;
+        width: root.width - Theme.s3 - Theme.s6;
+        text: Activity.dates-text;
+        overflow: elide;
+        color: Theme.text;
+        font-size: Theme.t-body;
+    }
+    Text {
+        accessible-role: none;
+        x: root.width - Theme.s3 - self.width;
+        y: (root.height - self.height) / 2;
+        text: Activity.dates-open ? "▴" : "▾";
+        color: Theme.muted;
+        font-size: Theme.t-body;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
+        clicked => {
+            AutoLock.activity();
+            root.open-menu();
+        }
+    }
+}
+
+// The open list: under the button, slid to stay inside the page.
+component DatesMenu inherits FocusScope {
+    property<int> highlight: Activity.selected-dates;
+    property<length> left: Activity.dates-x - root.absolute-position.x;
+    property<length> top: Activity.dates-y - root.absolute-position.y + Theme.s1;
+
+    init => {
+        self.focus();
+    }
+    function close(how: int) {
+        Activity.dates-refocus = how;
+        Activity.dates-open = false;
+    }
+    function pick(i: int, how: int) {
+        root.close(how);
+        Activity.dates-picked(i);
+    }
+    key-pressed(event) => {
+        if (event.text == Key.DownArrow) {
+            root.highlight = min(root.highlight + 1, Activity.dates-options.length - 1);
+        } else if (event.text == Key.UpArrow) {
+            root.highlight = max(root.highlight - 1, 0);
+        } else if (event.text == Key.Return || event.text == Key.Space) {
+            root.pick(root.highlight, 1);
+        } else if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab) {
+            root.close(1);
+        }
+        return accept;
+    }
+
+    // A press outside closes it.
+    TouchArea {
+        accessible-role: none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.close(2);
+            }
+        }
+    }
+    box := Rectangle {
+        x: max(Theme.s2, min(root.left, root.width - self.width - Theme.s2));
+        y: max(Theme.s2, min(root.top, root.height - self.height - Theme.s2));
+        width: 220px;
+        height: rows.preferred-height + 2 * Theme.s2;
+        border-radius: Theme.r-md;
+        background: Theme.surface;
+        border-width: Theme.s1 / 4;
+        border-color: Theme.border;
+
+        rows := VerticalLayout {
+            x: Theme.s2;
+            y: Theme.s2;
+            width: parent.width - 2 * Theme.s2;
+
+            for option[i] in Activity.dates-options: Rectangle {
+                height: Theme.s6;
+                border-radius: Theme.r-sm;
+                background: touch.has-hover || i == root.highlight ? Theme.bg : transparent;
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: option;
+                accessible-item-selected: i == Activity.selected-dates;
+
+                Text {
+                    accessible-role: none;
+                    x: Theme.s3;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width - 2 * Theme.s3;
+                    text: option;
+                    overflow: elide;
+                    color: i == Activity.selected-dates ? Theme.accent-text : Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: i == Activity.selected-dates ? 600 : 400;
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: none;
+                    clicked => {
+                        root.pick(i, 2);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// P6-X143: the filter row under the title — the direction chips at the
+// left, then the kind switches, the dates drop-down at the right end
+// (180 px). One row when everything fits; the switches drop to a second
+// row when they do not; the drop-down gets a row of its own when it does
+// not fit beside the chips either. No fixed breakpoints: the parts' widths
+// are measured (the texts run 2 times longer in some languages).
+export component FilterRow inherits Rectangle {
+    // The drop-down's width (the card's number).
+    property<length> sel-w: 180px;
+    property<length> chips-w: chip-row.width;
+    // The switches' own widths: a KitToggle is its label and a fixed zone.
+    property<length> zone: Theme.s7 + Theme.s4 + Theme.s2;
+    property<length> others-w: rtm-t.preferred-width + self.zone
+        + (Activity.has-futures ? futures-t.preferred-width + self.zone : 0px);
+    property<length> switches-w: !(Activity.has-futures || Activity.has-assets) ? 0px
+        : self.others-w + (Activity.has-futures ? Theme.s4 : 0px)
+            + (Activity.has-assets ? assets-t.preferred-width + self.zone + Theme.s4 : 0px);
+    property<bool> crowded: self.switches-w > self.width;
+    // The whole row on one line…
+    property<bool> fits-all: self.chips-w + Theme.s4 + self.switches-w
+        + Theme.s4 + self.sel-w <= self.width;
+    // …and the chips with the drop-down beside each other.
+    property<bool> fits-select: self.chips-w + Theme.s3 + self.sel-w <= self.width;
+
+    pure function chip-text-of(i: int) -> string {
+        return i == 0 ? @tr("All") : i == 1 ? @tr("Received") : @tr("Sent");
+    }
+
+    rtm-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: "RTM";
+        font-size: Theme.t-body;
+    }
+    futures-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: @tr("Futures");
+        font-size: Theme.t-body;
+    }
+    assets-t := Text {
+        accessible-role: none;
+        visible: false;
+        text: @tr("Assets");
+        font-size: Theme.t-body;
+    }
+
+    vertical-stretch: 0;
+    VerticalLayout {
+        width: parent.width;
+        spacing: Theme.s3;
+
+        Rectangle {
+            height: Theme.s6 + Theme.s2;
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.s4;
+                cross-axis-alignment: center;
+
+                chip-row := KitChipRow {
+                    options: [chip-text-of(0), chip-text-of(1), chip-text-of(2)];
+                    selected-index: Activity.selected-filter;
+                    label-suffix: @tr(" filter");
+                    // P6-V35 (Fable 062 item 7): a search covers every
+                    // transaction, so the chips do not apply while one is
+                    // active — they dim and take no tap or key until the box
+                    // is cleared.
+                    disabled: Activity.label-active;
+                    opacity: Activity.label-active ? 0.5 : 1.0;
+                    changed(i) => {
+                        Activity.filter-selected(i);
+                    }
+                }
+                if root.fits-all: switches-inline := KindSwitches {}
+            }
+            if root.fits-select: dates-select := DatesSelect {
+                x: parent.width - root.sel-w;
+                width: root.sel-w;
+            }
+        }
+        if !root.fits-all && root.switches-w > 0: HorizontalLayout {
+            alignment: start;
+            switches-second := KindSwitches {
+                gap: root.crowded ? 0px : Theme.s4;
+                assets-room: root.crowded ? root.width - root.others-w : 0px;
+            }
+        }
+        if !root.fits-select: HorizontalLayout {
+            alignment: start;
+            dates-second := DatesSelect {
+                width: root.sel-w;
+            }
+        }
+    }
+
 }
 
 export component ActivityScreen inherits Rectangle {
@@ -101,12 +478,41 @@ export component ActivityScreen inherits Rectangle {
         }
         self.pointer-close = false;
     }
-    background: Theme.bg;
-
-    pure function chip-text-of(i: int) -> string {
-        return i == 0 ? @tr("All") : i == 1 ? @tr("Received") :
-            i == 2 ? @tr("Sent") : i == 3 ? @tr("Futures") : @tr("Assets");
+    // P6-X143: the wheels' card gives the focus back to the day button that
+    // opened it when it closes — the card's destruction strands the focus on
+    // a dead (invisible) scope, where the next key press dies (Escape never
+    // reaches the app's KeyBinding). A key close (Escape, Cancel, Done)
+    // draws the ring; a pointer close (backdrop, Done by click) takes the
+    // focus back WITHOUT the ring, as a pointer press elsewhere would.
+    property<bool> date-pointer-close: false;
+    // Another page: the open list and the wheels' card close.
+    property<bool> shown: root.visible;
+    changed shown => {
+        if (!self.shown) {
+            Activity.dates-open = false;
+            if (Activity.date-picking != 0) {
+                Activity.day-cancelled();
+            }
+        }
     }
+    property<int> date-side-seen: Activity.date-picking;
+    property<int> date-open-side: 0;
+    property<int> date-focus-ask: 0;
+    property<int> date-focus-side: 0;
+    changed date-side-seen => {
+        if (self.date-side-seen != 0) {
+            self.date-open-side = self.date-side-seen;
+            // Each open starts the flag clean, so a later close reads how IT
+            // closed (a stale pointer-close from an earlier Done would
+            // suppress the focus return of a later keyboard close).
+            self.date-pointer-close = false;
+        } else if (self.date-open-side != 0 && root.visible) {
+            self.date-focus-side = self.date-open-side;
+            self.date-focus-ask += 1;
+            self.date-open-side = 0;
+        }
+    }
+    background: Theme.bg;
 
     VerticalLayout {
         width: parent.width;
@@ -180,26 +586,60 @@ export component ActivityScreen inherits Rectangle {
         // overlay at the bottom of this screen (`legend-overlay`, rendered last
         // so it sits above the list).
 
-        // The filter chips (decision 1): received/sent by net_sats sign,
-        // futures by Core::futures txids, assets per held asset.
-        // P6-UI2c: the chips wear the KIT CHIP's shape (chip.slint's KitChip —
-        // the same height `s6`, radius `r-md`, label `t-body` 500, 16 px each
-        // side, never narrower than `control-min-w`) instead of the old second
-        // chip style (24 px pill, caption label, left-padded).
-        // P6-V28 (finding 031): the kit's KitChipRow — one tab stop, the arrow keys move
-        // the filter, Space/Return re-fire it, a click selects (it was a hand-made row no
-        // key could reach). Each chip keeps its accessible name ("All filter").
-        chip-row := KitChipRow {
-            options: [chip-text-of(0), chip-text-of(1), chip-text-of(2), chip-text-of(3), chip-text-of(4)];
-            selected-index: Activity.selected-filter;
-            label-suffix: @tr(" filter");
-            // P6-V35 (Fable 062 item 7): a search covers every transaction, so the
-            // chips do not apply while one is active — they dim and take no tap or
-            // key until the box is cleared.
-            disabled: Activity.label-active;
-            opacity: Activity.label-active ? 0.5 : 1.0;
-            changed(i) => {
-                Activity.filter-selected(i);
+        // P6-X143: the filter row under the title — the direction chips at
+        // the left, then the kind switches (RTM / Futures / Assets, shown
+        // only if the wallet has had one of them), the dates drop-down at
+        // the right end. The parts wrap onto their own rows when they do
+        // not fit (the row measures itself — FilterRow).
+        filter-row := FilterRow {
+            horizontal-stretch: 1;
+        }
+
+        // P6-X143: "Custom" picked — the two days under the row, side by side
+        // as on the export sheet: its name, the day button, and the ✕ that
+        // clears a day.
+        if Activity.selected-dates == 4: days := HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            spacing: Theme.s4;
+            property <length> side-w: min(240px, (filter-row.width - Theme.s4) / 2);
+
+            from-row := ExportSideRow {
+                width: days.side-w;
+                name: @tr("From");
+                text: Activity.from-day;
+                clear-text: @tr("Clear start date");
+                set: Activity.from-set;
+                side: 1;
+                focus-on-init: false;
+                ask: root.date-focus-ask;
+                focus-side: root.date-focus-side;
+                focus-quiet: root.date-pointer-close;
+                pick-pressed(s, k) => {
+                    Activity.day-picked(s, k);
+                }
+                clear-pressed(s, k) => {
+                    Activity.day-cleared(s);
+                }
+            }
+
+            to-row := ExportSideRow {
+                width: days.side-w;
+                name: @tr("To");
+                text: Activity.to-day;
+                clear-text: @tr("Clear end date");
+                set: Activity.to-set;
+                side: 2;
+                focus-on-init: false;
+                ask: root.date-focus-ask;
+                focus-side: root.date-focus-side;
+                focus-quiet: root.date-pointer-close;
+                pick-pressed(s, k) => {
+                    Activity.day-picked(s, k);
+                }
+                clear-pressed(s, k) => {
+                    Activity.day-cleared(s);
+                }
             }
         }
 
@@ -222,7 +662,8 @@ export component ActivityScreen inherits Rectangle {
         // comes first, since neither other line would be true.
         if Activity.rows.length == 0 && !Activity.loading-more: empty-t := Text {
             text: Activity.load-failed ? @tr("Couldn't load activity. Open Activity page again to retry.")
-                : Activity.label-active ? @tr("No transactions match this search") : @tr("No activity yet");
+                : Activity.label-active ? @tr("No transactions match this search")
+                : Activity.narrowed ? @tr("No transactions match these filters") : @tr("No activity yet");
             color: Theme.muted;
             font-size: Theme.t-body;
             // The failure line is the longest: it wraps at 480 px.
@@ -443,13 +884,105 @@ export component ActivityScreen inherits Rectangle {
         }
     }
 
+    // P6-X143: the dates drop-down's open list (over the page).
+    if Activity.dates-open: DatesMenu {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    // P6-X143: the wheels' card over the list — a custom day button opens
+    // it (the export sheet's picker view in the legend overlay's shape): a
+    // dimmed backdrop that closes it, a centred card with the date wheels
+    // and Cancel / Done. Rendered after the legend (topmost).
+    if Activity.date-picking != 0: date-overlay := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: rgba(0, 0, 0, 0.45);
+
+        // A click on the backdrop closes the card without a change.
+        date-dismiss := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: AccessibleRole.button;
+            accessible-label: @tr("Close the date picker");
+            clicked => {
+                root.date-pointer-close = true;
+                Activity.day-cancelled();
+            }
+        }
+
+        date-card := Rectangle {
+            width: min(parent.width - Theme.s4 * 2, Theme.content-max-sheet);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            height: date-body.preferred-height;
+            background: Theme.surface;
+            border-radius: Theme.r-lg;
+            border-color: Theme.border;
+            border-width: Theme.s1 / 2;
+
+            date-body := VerticalLayout {
+                width: parent.width;
+                padding: Theme.s4;
+                spacing: Theme.s3;
+                alignment: start;
+
+                Text {
+                    text: Activity.date-picking == 1 ? @tr("Start date") : @tr("End date");
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    date-picker := KitDatePicker {
+                        year <=> Activity.pick-year;
+                        month <=> Activity.pick-month;
+                        day <=> Activity.pick-day;
+                        // P6-W36: a keyboard press of the day button opens
+                        // the card with the month wheel focused (the arrows
+                        // roll it).
+                        init => {
+                            if (Activity.date-focus-key) {
+                                self.focus-first();
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.s3;
+                    alignment: end;
+                    KitButton {
+                        text: @tr("Cancel");
+                        secondary: true;
+                        clicked => {
+                            // The ring says a key closed it: the focus goes
+                            // back to the day button (date-pointer-close).
+                            root.date-pointer-close = !self.focus-ring-shown;
+                            Activity.day-cancelled();
+                        }
+                    }
+                    KitButton {
+                        text: @tr("Done");
+                        clicked => {
+                            root.date-pointer-close = !self.focus-ring-shown;
+                            Activity.day-done(Activity.date-picking);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // P6-X111-f1: a row badge's sentence while the pointer is on the badge, drawn LAST.
     // The legend card covers the list.
     row-tip := KitRowTip {
         text: self.at-row >= 0 ? Activity.rows[self.at-row].badge-tip : "";
         row-txid: self.at-row >= 0 ? Activity.rows[self.at-row].txid : "";
         rows-top: list.absolute-position.y + list.content-y;
-        covered: Activity.legend-open;
+        covered: Activity.legend-open || Activity.dates-open || Activity.date-picking != 0;
         area-width: root.width;
         area-height: root.height;
     }

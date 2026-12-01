@@ -67,6 +67,12 @@ export component ModeCards inherits HorizontalLayout {
     /// 0 = Private, 1 = Fast (the screen's global).
     in property <int> mode-sel: 1;
     callback mode-selected(m: int);
+    // P6-X145: the keyboard focus goes to the first card — the form's "next
+    // field" after a dump file lands from the dialog (the import screen
+    // asks through this, like the backup screen's Choose box).
+    public function focus-first() {
+        private-key.focus();
+    }
 
     spacing: Theme.s2;
     cross-axis-alignment: stretch;

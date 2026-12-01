@@ -29,10 +29,11 @@ use rl_wallet::ledger::{Ledger, LedgerEvent};
 
 use crate::api::{
     Core, CoreConfig, CoreError, CreateWallet, Draft, RestoreSource, RestoreWallet, SecretString,
-    SendAmount, SendRequest,
+    SendAmount, SendRequest, WordError,
 };
 use crate::broadcast::Broadcaster;
 use crate::lock_state::{LockStatus, ResetKind, SPEND_WINDOW_SECS, SpendProof, test_clock};
+use crate::password_reset::PasswordResetError;
 use crate::second_factor::test_seam;
 use crate::totp::{self, TotpSecret};
 use crate::{Address, Chain, Params};
@@ -1931,5 +1932,298 @@ async fn an_accepted_code_is_not_used_up_when_the_vault_write_fails() {
         .await
         .unwrap();
     assert!(!s.second_factor, "the same code works once the write can");
+    w.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-X140: a forgotten password, reset with the recovery words
+
+const NEW_PASSWORD: &str = "Qw7&rT4!bNx2$";
+
+fn secret(s: &str) -> SecretString {
+    SecretString::new(s.to_string())
+}
+
+async fn reset(w: &Wallet, words: &str, new: &str) -> Result<(), PasswordResetError> {
+    w.core
+        .reset_password_with_words(secret(words), None, secret(new))
+        .await
+}
+
+/// The words set a new password on a locked wallet: the old password is
+/// gone, the new one opens it, and keys, coins and labels are the same. It
+/// stays locked, also over a restart.
+#[tokio::test]
+async fn the_recovery_words_set_a_new_password() {
+    let _g = guard().await;
+    let w = Wallet::new("pwreset").await;
+    let addr = w.core.receive_address(None).await;
+    w.core
+        .set_label(addr.clone(), Some("my label".into()), false)
+        .await
+        .unwrap();
+    let balance = w.core.snapshot().balances;
+    assert!(balance.confirmed_sats >= 100 * RTM);
+    w.core.lock().await;
+    assert!(w.status().words_reset_password);
+
+    reset(&w, &format!("  {}  ", WORDS.to_uppercase()), NEW_PASSWORD)
+        .await
+        .expect_err("the caller normalizes; Core takes the BIP39 form only");
+    reset(&w, WORDS, NEW_PASSWORD).await.unwrap();
+    assert!(!w.status().unlocked, "still locked");
+    assert_eq!(w.core.unlock(pw()).await, Err(CoreError::WrongPassword));
+    let w = w.restart().await;
+    assert_eq!(w.core.unlock(pw()).await, Err(CoreError::WrongPassword));
+    w.core.unlock(secret(NEW_PASSWORD)).await.unwrap();
+    // The unlock itself checks that the new vault's words give the wallet's
+    // own account key; the funded address is still the wallet's.
+    assert!(w.core.receive_address(None).await != addr, "the next one");
+    assert_eq!(w.core.snapshot().balances, balance, "the same coins");
+    let label: String = WalletDb::open(wallet_path(&w.dir))
+        .unwrap()
+        .conn()
+        .query_row("SELECT label FROM address_book", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(label, "my label");
+    let words = w.core.export_words(secret(NEW_PASSWORD)).await.unwrap();
+    assert!(words.join(" ") == WORDS, "the same words");
+    let after = WalletDb::open(wallet_path(&w.dir))
+        .unwrap()
+        .load_vault(NEW_PASSWORD.as_bytes())
+        .unwrap();
+    assert!(after.account_xpub().is_some(), "bound as a new wallet is");
+    assert!(after.second_factor_reset().is_none(), "2FA was not on");
+    let draft = w.draft().await;
+    w.core
+        .confirm(draft.id, secret(NEW_PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(w.sent(), 1, "it sends");
+    w.done().await;
+}
+
+/// Everything that must not change the vault: other words, words that are
+/// none, a weak password, an unlocked wallet, a changed wallet file.
+#[tokio::test]
+async fn a_refused_password_reset_changes_nothing() {
+    let _g = guard().await;
+    let w = Wallet::new("pwresetno").await;
+    let before = vault_nonce(&w.dir);
+    assert!(matches!(
+        reset(&w, WORDS, NEW_PASSWORD).await,
+        Err(PasswordResetError::Core(CoreError::Other(_)))
+    ));
+    w.core.lock().await;
+    let other = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    for (words, want) in [
+        (other, PasswordResetError::NotThisWallet),
+        ("", PasswordResetError::Words(WordError::Count)),
+        (
+            "legal winner thank",
+            PasswordResetError::Words(WordError::Count),
+        ),
+        (
+            &WORDS.replace("yellow", "zoo"),
+            PasswordResetError::Words(WordError::Checksum),
+        ),
+        (
+            &WORDS.replace("wave", "wavy"),
+            PasswordResetError::Words(WordError::Unknown { position: 4 }),
+        ),
+    ] {
+        assert_eq!(reset(&w, words, NEW_PASSWORD).await, Err(want));
+    }
+    assert_eq!(
+        w.core
+            .reset_password_with_words(secret(WORDS), Some(secret("x")), secret(NEW_PASSWORD))
+            .await,
+        Err(PasswordResetError::NotThisWallet),
+        "a passphrase this wallet does not have"
+    );
+    for weak in ["", "short", "Password123!", NAME] {
+        assert!(
+            matches!(
+                reset(&w, WORDS, weak).await,
+                Err(PasswordResetError::Core(CoreError::WeakPassword(_)))
+            ),
+            "{weak:?}"
+        );
+    }
+    // A planted account row (another wallet's): the owner's words no longer
+    // match it, and neither do they overwrite anything.
+    let row = |x: &str| {
+        WalletDb::open(wallet_path(&w.dir))
+            .unwrap()
+            .conn()
+            .execute("UPDATE keys SET xpub = ?1", [x])
+            .unwrap();
+    };
+    let own = vault(&w.dir).account_xpub().unwrap().to_owned();
+    let m = rl_wallet::keys::Mnemonic::from_words(other).unwrap();
+    let kc = rl_wallet::keys::Keychain::from_mnemonic(&m, "", &Params::REGTEST).unwrap();
+    row(&kc.xpub_for_account(0).unwrap().to_string());
+    assert_eq!(
+        reset(&w, WORDS, NEW_PASSWORD).await,
+        Err(PasswordResetError::NotThisWallet)
+    );
+    row(&own);
+    // A vault row that cannot be written.
+    block_writes(&w.dir, "vault");
+    assert!(matches!(
+        reset(&w, WORDS, NEW_PASSWORD).await,
+        Err(PasswordResetError::Core(CoreError::Other(_)))
+    ));
+    unblock_writes(&w.dir, "vault");
+    assert_eq!(vault_nonce(&w.dir), before, "nothing was written");
+    w.core.unlock(pw()).await.unwrap();
+    w.done().await;
+}
+
+/// The reset ends two-step unlock, also while a wrong-code wait runs, and
+/// the Security page can say so.
+#[tokio::test]
+async fn a_password_reset_turns_two_step_unlock_off() {
+    let _g = guard().await;
+    let w = Wallet::new("pwreset2fa").await;
+    let key = enable(&w.core).await;
+    w.core.lock().await;
+    for _ in 0..5 {
+        let _ = w
+            .core
+            .unlock_with_code(pw(), Some(wrong_code(&key)))
+            .await
+            .unwrap_err();
+    }
+    assert!(w.status().code_wait_secs > 0);
+    assert!(plain(&w.dir).enabled);
+    reset(&w, WORDS, NEW_PASSWORD).await.unwrap();
+    let st = w.status();
+    assert!(!st.second_factor && !st.unlocked && st.code_wait_secs == 0);
+    assert_eq!(plain(&w.dir), rl_store::SecondFactorState::default());
+    w.core.unlock(secret(NEW_PASSWORD)).await.unwrap();
+    assert!(matches!(
+        w.status().second_factor_reset,
+        Some((_, ResetKind::Words))
+    ));
+    // It can be turned on again with the new password.
+    let setup = w.core.begin_second_factor_setup().await.unwrap();
+    let key = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    let st = w
+        .core
+        .confirm_second_factor_setup(secret(NEW_PASSWORD), code_now(&key))
+        .await
+        .unwrap();
+    assert!(st.second_factor && st.second_factor_reset.is_none());
+    w.done().await;
+}
+
+/// A wallet with a passphrase needs it: the words alone are another wallet.
+#[tokio::test]
+async fn a_password_reset_needs_the_passphrase_of_a_passphrase_wallet() {
+    let _g = guard().await;
+    let dir = fresh_dir("pwresetpass");
+    let core = Core::start(cfg(&dir)).unwrap();
+    core.restore_wallet(RestoreWallet {
+        name: NAME.into(),
+        password: pw(),
+        source: RestoreSource::Mnemonic {
+            words: WORDS.into(),
+            passphrase: Some(secret("TREZOR")),
+        },
+        birthday: None,
+    })
+    .await
+    .unwrap();
+    settle_first_scan(&dir);
+    let w = Wallet::wire(core, dir);
+    w.core.lock().await;
+    assert_eq!(
+        reset(&w, WORDS, NEW_PASSWORD).await,
+        Err(PasswordResetError::NotThisWallet)
+    );
+    w.core
+        .reset_password_with_words(secret(WORDS), Some(secret("TREZOR")), secret(NEW_PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(w.core.unlock(pw()).await, Err(CoreError::WrongPassword));
+    w.core.unlock(secret(NEW_PASSWORD)).await.unwrap();
+    w.done().await;
+}
+
+/// A watch-only wallet (made from an account key) takes its own words: they
+/// prove more than its file holds. From then on it is their full wallet.
+#[tokio::test]
+async fn a_watch_only_wallet_takes_its_own_words() {
+    let _g = guard().await;
+    let dir = fresh_dir("pwresetxpub");
+    let core = Core::start(cfg(&dir)).unwrap();
+    let xpub = rl_wallet::keys::Keychain::from_mnemonic(
+        &rl_wallet::keys::Mnemonic::from_words(WORDS).unwrap(),
+        "",
+        &Params::REGTEST,
+    )
+    .unwrap()
+    .xpub_for_account(0)
+    .unwrap()
+    .to_string();
+    core.restore_wallet(RestoreWallet {
+        name: NAME.into(),
+        password: pw(),
+        source: RestoreSource::Xpub(xpub),
+        birthday: None,
+    })
+    .await
+    .unwrap();
+    settle_first_scan(&dir);
+    let w = Wallet::wire(core, dir);
+    w.core.lock().await;
+    assert!(w.status().words_reset_password);
+    reset(&w, WORDS, NEW_PASSWORD).await.unwrap();
+    let w = w.restart().await;
+    assert_eq!(w.core.unlock(pw()).await, Err(CoreError::WrongPassword));
+    w.core.unlock(secret(NEW_PASSWORD)).await.unwrap();
+    let words = w.core.export_words(secret(NEW_PASSWORD)).await.unwrap();
+    assert!(words.join(" ") == WORDS, "the words are in it now");
+    w.done().await;
+}
+
+/// Keys the words cannot bring back are never overwritten: a wallet made
+/// from a private key, and one with words AND an imported key.
+#[tokio::test]
+async fn a_wallet_with_imported_keys_is_never_reset() {
+    let _g = guard().await;
+    let w = imported_wallet("pwresetwif").await;
+    w.core.lock().await;
+    assert!(!w.status().words_reset_password);
+    let before = vault_nonce(&w.dir);
+    assert_eq!(
+        reset(&w, WORDS, NEW_PASSWORD).await,
+        Err(PasswordResetError::NotPossible)
+    );
+    assert_eq!(vault_nonce(&w.dir), before);
+    w.done().await;
+
+    let w = Wallet::new("pwresetmixed").await;
+    w.core.lock().await;
+    let wif = rl_primitives::address::wif_encode(&[1u8; 32], true, &Params::REGTEST);
+    {
+        let db = WalletDb::open(wallet_path(&w.dir)).unwrap();
+        let xpub = vault(&w.dir).account_xpub().map(str::to_owned);
+        let mut secrets = VaultSecrets::new(WORDS, "", vec![wif.into_bytes()]);
+        secrets.set_account_xpub(xpub);
+        db.store_vault_with_params(PASSWORD.as_bytes(), &secrets, &LIGHT_KDF)
+            .unwrap();
+    }
+    // The first unlock registers the imported key's address, as for every
+    // wallet that holds one.
+    w.core.unlock(pw()).await.unwrap();
+    w.core.lock().await;
+    assert!(!w.status().words_reset_password);
+    assert_eq!(
+        reset(&w, WORDS, NEW_PASSWORD).await,
+        Err(PasswordResetError::NotPossible)
+    );
+    assert_eq!(vault(&w.dir).imported_wifs().len(), 1, "the key is there");
     w.done().await;
 }

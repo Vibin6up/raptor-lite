@@ -212,9 +212,6 @@ msgstr "Ein Wallet mit diesem Namen ist bereits vorhanden. Wählen Sie einen and
 msgid "About"
 msgstr "Über"
 
-msgid "About the time zone"
-msgstr "Über die Zeitzone"
-
 msgid "About {} left"
 msgstr "Noch etwa {}"
 
@@ -271,6 +268,9 @@ msgstr "Alle Prägungen von GOLD sind bereits verwendet. Es wurde nichts ausgege
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Alle Prägungen von {} wurden bereits durchgeführt. Es wurde nichts ausgegeben."
+
+msgid "All time"
+msgstr "Gesamter Zeitraum"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Alle Verbindungen des Wallets (Peers, Electrum, Preisabfragen, Updates, IPFS) laufen über den Proxy. Ist der Proxy nicht erreichbar, stellt das Wallet keine Verbindungen her."
@@ -482,11 +482,17 @@ msgstr "Blockzeile"
 msgid "Blue"
 msgstr "Blau"
 
+msgid "Brought to you by:"
+msgstr "Entwickelt von:"
+
 msgid "Build future send"
 msgstr "Future-Zahlung erstellen"
 
 msgid "Building…"
 msgstr "Wird erstellt…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Entwickelt mit dem Slint-Toolkit und den Crates secp256k1 und zeroize."
 
 msgid "Button"
 msgstr "Schaltfläche"
@@ -572,6 +578,9 @@ msgstr "Starkes Passwort"
 msgid "Choose a wallet name"
 msgstr "Namen für das Wallet eingeben"
 
+msgid "Choose dump file…"
+msgstr "Dump-Datei wählen…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Wählen Sie eine Adresse aus diesem Wallet"
 
@@ -587,6 +596,9 @@ msgstr "Enddatum löschen"
 msgid "Clear start date"
 msgstr "Startdatum löschen"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Mit „Exportieren“ erhalten Sie eine CSV-Datei im Klartext mit allen Transaktionen dieses Wallets im gewählten Zeitraum."
+
 msgid "Close"
 msgstr "Schließen"
 
@@ -595,6 +607,9 @@ msgstr "Trotzdem schließen"
 
 msgid "Close menu"
 msgstr "Menü schließen"
+
+msgid "Close the date picker"
+msgstr "Datumsauswahl schließen"
 
 msgid "Close the status legend"
 msgstr "Statuslegende schließen"
@@ -622,9 +637,6 @@ msgstr "Coins, die Sie jetzt ausgeben können."
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Coins, die Sie jetzt ausgeben können. Die Zeile mit ≈ zeigt den geschätzten Gegenwert in der gewählten Währung."
-
-msgid "Colour scheme"
-msgstr "Farbschema"
 
 msgid "Combine inputs smaller than"
 msgstr "Eingänge unter diesem Betrag zusammenfassen"
@@ -845,6 +857,9 @@ msgstr "Währung"
 msgid "Current password"
 msgstr "Aktuelles Passwort"
 
+msgid "Current time zone selected"
+msgstr "Aktuell gewählte Zeitzone"
+
 msgid "Custom"
 msgstr "Benutzerdefiniert"
 
@@ -859,6 +874,9 @@ msgstr "Dunkel"
 
 msgid "Data (OP_RETURN)"
 msgstr "Daten (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Zeitraum"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Die Datumsangaben in der Datei richten sich nach dieser Zeitzone. Öffnen Sie zum Ändern Einstellungen → Zeit, aktivieren Sie „Zeitzone manuell einstellen“ und wählen Sie eine Zeitzone aus."
@@ -1055,6 +1073,9 @@ msgstr "Geben Sie Ihr Passwort ein"
 msgid "Enter your password first"
 msgstr "Geben Sie zuerst Ihr Passwort ein"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Geben Sie Ihre Wiederherstellungswörter ein und wählen Sie ein neues Passwort. Ihre Coins, Ihr Verlauf und Ihre Bezeichnungen bleiben unverändert. Früher gespeicherte Sicherungsdateien behalten ihr altes Passwort."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Geben Sie Ihre Wiederherstellungswörter und Ihr Passwort ein. Damit wird die Zwei-Faktor-Authentifizierung (2FA) deaktiviert; das Wallet bleibt gesperrt."
 
@@ -1063,9 +1084,6 @@ msgstr "Geben Sie Ihre Wiederherstellungswörter ein."
 
 msgid "Escape"
 msgstr "Esc"
-
-msgid "Estimating time left"
-msgstr "Verbleibende Zeit wird geschätzt"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Übersteigt den Bestand ({})"
@@ -1169,6 +1187,9 @@ msgstr "Wird abgeschlossen"
 msgid "First transaction"
 msgstr "Erste Transaktion"
 
+msgid "Forgot your password?"
+msgstr "Passwort vergessen?"
+
 msgid "From"
 msgstr "Von"
 
@@ -1186,9 +1207,6 @@ msgstr "Future gesperrt"
 
 msgid "Future unlocked"
 msgstr "Future entsperrt"
-
-msgid "Futures history"
-msgstr "Futures-Verlauf"
 
 msgid "General"
 msgstr "Allgemein"
@@ -1211,9 +1229,6 @@ msgstr "Wörter ausblenden"
 msgid "Hides in {}:{}"
 msgstr "Ausblenden in {}:{}"
 
-msgid "History"
-msgstr "Verlauf"
-
 msgid "Home"
 msgstr "Start"
 
@@ -1225,9 +1240,6 @@ msgstr "Stunden"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Wie oft der Eigentümer prägen kann. Maximale Menge = Menge pro Prägung × Anzahl der Prägungen."
-
-msgid "How to change the time zone"
-msgstr "Zeitzone ändern"
 
 msgid "I don't know"
 msgstr "Ich weiß es nicht"
@@ -1388,8 +1400,8 @@ msgstr "Noch weniger als eine Minute"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Erlaubt dem Eigentümer, diese Einstellungen in einer späteren Version von Raptor Lite zu ändern."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Lizenzen: Raptor Lite steht unter der MIT-Lizenz (siehe LICENSE). Entwickelt mit dem Slint-Toolkit und den Crates secp256k1 und zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Lizenzen: Raptor Lite steht unter der MIT-Lizenz (siehe LICENSE)."
 
 msgid "Light"
 msgstr "Hell"
@@ -1688,6 +1700,9 @@ msgstr "Kein Electrum-Server konfiguriert. Fügen Sie zuerst einen in den Einste
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Kein Electrum-Server festgelegt. Einen in den Einstellungen hinzufügen und erneut versuchen"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Für die Adressen in diesem Wallet wurden keine aktuell gesperrten Future-Transaktionen gefunden"
+
 msgid "No activity yet"
 msgstr "Noch keine Aktivität"
 
@@ -1715,17 +1730,11 @@ msgstr "Keine eingefrorenen Kleinstbeträge"
 msgid "No futures yet"
 msgstr "Noch keine Futures"
 
-msgid "No incoming locks"
-msgstr "Keine eingehenden Sperren"
-
 msgid "No label"
 msgstr "Keine Bezeichnung"
 
 msgid "No matches"
 msgstr "Keine Treffer"
-
-msgid "No outgoing locks"
-msgstr "Keine ausgehenden Sperren"
 
 msgid "No peers"
 msgstr "Keine Peers"
@@ -1747,6 +1756,9 @@ msgstr "Noch keine gespeicherten Adressen"
 
 msgid "No transactions in this range"
 msgstr "Keine Transaktionen in diesem Zeitraum"
+
+msgid "No transactions match these filters"
+msgstr "Keine Transaktionen entsprechen diesen Filtern"
 
 msgid "No transactions match this search"
 msgstr "Keine Transaktionen entsprechen dieser Suche"
@@ -1922,6 +1934,9 @@ msgstr "P2PKH-Testadresse"
 msgid "Page"
 msgstr "Seite"
 
+msgid "Palette"
+msgstr "Farbpalette"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Durchlauf {}: Prüfe erneut auf ausgegebene Coins und neue Adressen"
 
@@ -1942,6 +1957,12 @@ msgstr "Passwort, Wörter und automatische Sperre"
 
 msgid "Passwords do not match"
 msgstr "Passwörter stimmen nicht überein"
+
+msgid "Past 30 days"
+msgstr "Letzte 30 Tage"
+
+msgid "Past 7 days"
+msgstr "Letzte 7 Tage"
 
 msgid "Payment link copied"
 msgstr "Zahlungslink kopiert"
@@ -2008,9 +2029,6 @@ msgstr "RTM-Eingänge {} != Ausgänge {} + Miner-Gebühr {}"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM-Überschuss {} sats in die Gebühr aufgenommen (keine Wechselgeld-Form)"
-
-msgid "RTM wallet by {}"
-msgstr "RTM-Wallet von {}"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-Sicherung"
@@ -2086,6 +2104,12 @@ msgstr "Passwort wiederholen"
 
 msgid "Replace"
 msgstr "Ersetzen"
+
+msgid "Report a problem"
+msgstr "Problem melden"
+
+msgid "Report a problem on GitHub"
+msgstr "Problem auf GitHub melden"
 
 msgid "Requesting address…"
 msgstr "Adresse wird angefordert…"
@@ -2170,9 +2194,6 @@ msgstr "Eigentümeradresse verwenden"
 
 msgid "Save"
 msgstr "Speichern"
-
-msgid "Save services"
-msgstr "Diensteinstellungen speichern"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Speichern Sie den Zurücksetzungscode und aktivieren Sie dann „Ich habe den Code gesichert“."
@@ -2273,6 +2294,9 @@ msgstr "Sende 1 von {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Wenn Sie erneut mit Priorität senden, werden dieselben Coins verwendet. Daher kann höchstens eine der beiden Transaktionen bestätigt werden."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Zum Senden von Assets benötigen Sie RTM für die Transaktionsgebühr. Wenn Sie Ihr gesamtes RTM-Guthaben senden, ohne vorher Ihre Assets zu senden, müssen Sie wieder RTM an dieses Wallet senden, um die Assets später zu übertragen."
+
 msgid "Sending disabled"
 msgstr "Senden deaktiviert"
 
@@ -2318,14 +2342,14 @@ msgstr "Dienst"
 msgid "Services"
 msgstr "Dienste"
 
-msgid "Services saved"
-msgstr "Dienste gespeichert"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Legen Sie eine Blockanzahl, eine Wartezeit oder beides fest. Wenn Sie beides festlegen, wird die Zahlung entsperrt, sobald eine der beiden Bedingungen erfüllt ist."
 
 msgid "Set it up"
 msgstr "Einrichten"
+
+msgid "Set new password"
+msgstr "Neues Passwort festlegen"
 
 msgid "Set up now"
 msgstr "Jetzt einrichten"
@@ -2399,8 +2423,8 @@ msgstr "Smartnode-Belohnung"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Einige Transaktionen wurden noch nicht gesendet. Trotzdem schließen?"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Quellcode und Versionen: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Quellcode und Versionen:"
 
 msgid "Special (asset) fee"
 msgstr "Sondergebühr (Asset)"
@@ -2494,6 +2518,9 @@ msgstr "Synchronisierung: {} %"
 
 msgid "System time zone"
 msgstr "Systemzeitzone"
+
+msgid "Text files"
+msgstr "Textdateien"
 
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Diese Adresse ist für ein anderes Raptoreum-Netzwerk. Prüfen Sie sie und versuchen Sie es erneut"
@@ -2590,9 +2617,6 @@ msgstr "Die Gebühr wird von diesem Betrag abgezogen. Insgesamt geht genau diese
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Die Gebühr ist für das Netzwerk zu niedrig. Wählen Sie eine höhere Gebühr"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Die Datei enthält Ihren Transaktionsverlauf als Klartext."
 
 msgid "The future lock is too long"
 msgstr "Die Future-Sperre ist zu lang"
@@ -2698,6 +2722,9 @@ msgstr "Das Passwort muss einen Großbuchstaben enthalten."
 
 msgid "The password needs at least 12 characters."
 msgstr "Das Passwort muss mindestens 12 Zeichen lang sein."
+
+msgid "The password was not changed. Try again."
+msgstr "Das Passwort wurde nicht geändert. Versuchen Sie es erneut."
 
 msgid "The password you use now"
 msgstr "Das Passwort, das Sie derzeit verwenden"
@@ -2813,6 +2840,9 @@ msgstr "Die Coins des Wallets haben sich während der Prüfung geändert. Es wur
 msgid "Theme"
 msgstr "Design"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Diese Wörter gehören nicht zu diesem Wallet. Falls es eine Passphrase hat, geben Sie diese ebenfalls ein."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Über diese Adresse wird das Asset verwaltet. Sie wird zum Signieren jeder Prägung benötigt und muss deshalb in diesem Wallet bleiben."
 
@@ -2821,6 +2851,9 @@ msgstr "Diese Adresse ist bereits als {} gespeichert. Soll der Eintrag ersetzt w
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Diese Adresse wurde importiert, daher können Ihre Wiederherstellungswörter sie nicht wiederherstellen. Bewahren Sie den importierten privaten Schlüssel auf: Ohne ihn kann niemand dieses Asset prägen."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Damit wird auch die Zwei-Faktor-Authentifizierung (2FA) deaktiviert."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Diese Sicherung enthält 1 unbestätigte Zahlung vom {}. Die Zahlung wurde möglicherweise bereits verworfen. Vielleicht haben Sie seitdem erneut bezahlt. Zahlung erneut senden?"
@@ -2954,6 +2987,9 @@ msgstr "Dieses Wallet enthält einen importierten privaten Schlüssel. Neue Adre
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Dieses Wallet enthält nur importierte private Schlüssel. Es hat daher keine eigenen Schlüssel, aus denen es neue Adressen ableiten kann. Sie können weiterhin Zahlungen an die oben angezeigte Adresse empfangen."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Dieses Wallet enthält importierte private Schlüssel. Diese Schlüssel lassen sich mit den Wiederherstellungswörtern nicht wiederherstellen. Daher lässt sich das Passwort des Wallets nicht zurücksetzen. Im Benutzerhandbuch steht, wie Sie Ihre Coins mit dem privaten Schlüssel, der Dump-Datei oder einer Sicherungsdatei zurückbekommen."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Dieses Wallet enthält keine Wiederherstellungswörter. Es wurde mit einem Schlüssel wiederhergestellt"
 
@@ -2971,9 +3007,6 @@ msgstr "Zeitformat"
 
 msgid "Time zone"
 msgstr "Zeitzone"
-
-msgid "Time zone: "
-msgstr "Zeitzone: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Tipp – Einige zufällig gewählte Wörter mit einem Großbuchstaben, einer Ziffer und einem Sonderzeichen ergeben ein starkes Passwort, das sich leicht eingeben lässt."
@@ -3395,6 +3428,9 @@ msgstr "Falsches Passwort. Versuchen Sie es in {} erneut."
 msgid "Year"
 msgstr "Jahr"
 
+msgid "Year to date"
+msgstr "Seit Jahresbeginn"
+
 msgid "Yesterday"
 msgstr "Gestern"
 
@@ -3422,9 +3458,6 @@ msgstr "Ihre Adressen"
 msgid "Your answer was not saved. Try again."
 msgstr "Ihre Antwort wurde nicht gespeichert. Versuchen Sie es erneut."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Ihre Assets verbleiben in diesem Wallet. Wenn Sie sie ebenfalls übertragen möchten, senden Sie zuerst die Assets und danach Ihre RTM. Für die Gebühr der Asset-Zahlung benötigen Sie RTM."
-
 msgid "Your code"
 msgstr "Ihr Code"
 
@@ -3433,6 +3466,12 @@ msgstr "Ihre erste Adresse"
 
 msgid "Your import left some items behind"
 msgstr "Einige Elemente wurden nicht importiert"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Ihr neues Passwort ist festgelegt und die Zwei-Faktor-Authentifizierung (2FA) ist deaktiviert. Entsperren Sie das Wallet mit dem neuen Passwort."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Ihr neues Passwort ist festgelegt. Entsperren Sie das Wallet damit."
 
 msgid "Your password"
 msgstr "Ihr Passwort"

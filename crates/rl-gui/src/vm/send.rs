@@ -1484,7 +1484,7 @@ const CREATE_FEE_WARNING_PREFIX: &str = "creating this asset costs ";
 /// names every coin, for the command line ("sweep left one asset coin in
 /// place on R… — spend it with `asset send`"): a wallet with fifty of them
 /// had fifty bars on the sheet.
-const LEFT_ASSETS: &str = "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee.";
+const LEFT_ASSETS: &str = "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later.";
 const LEFT_FROZEN: &str = "Frozen coins stay in this wallet.";
 const LEFT_MATURING: &str = "Maturing coins stay in this wallet.";
 const LEFT_FUTURES: &str = "Coins locked in futures stay in this wallet.";

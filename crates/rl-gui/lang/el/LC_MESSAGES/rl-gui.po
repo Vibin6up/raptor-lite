@@ -212,9 +212,6 @@ msgstr "Υπάρχει ήδη πορτοφόλι με αυτό το όνομα. 
 msgid "About"
 msgstr "Σχετικά"
 
-msgid "About the time zone"
-msgstr "Σχετικά με τη ζώνη ώρας"
-
 msgid "About {} left"
 msgstr "Περίπου {} ακόμη"
 
@@ -268,6 +265,9 @@ msgstr "Όλες οι εκδόσεις του GOLD έχουν ήδη εξαντ�
 
 msgid "All mints of {} are already used. Nothing was spent."
 msgstr "Όλες οι εκδόσεις του {} έχουν ήδη εξαντληθεί. Δεν ξοδεύτηκε τίποτα."
+
+msgid "All time"
+msgstr "Όλο το διάστημα"
 
 msgid "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect."
 msgstr "Όλες οι συνδέσεις του πορτοφολιού (ομότιμοι κόμβοι, Electrum, τιμές, ενημερώσεις, IPFS) περνούν από τον διακομιστή μεσολάβησης. Αν ο διακομιστής μεσολάβησης είναι εκτός λειτουργίας, το πορτοφόλι δεν συνδέεται."
@@ -447,7 +447,7 @@ msgid "Back up first:"
 msgstr "Κάντε πρώτα αντίγραφο ασφαλείας:"
 
 msgid "Back up the wallet file"
-msgstr "Δημιουργία αντιγράφου ασφαλείας του αρχείου πορτοφολιού"
+msgstr "Αντίγραφο ασφαλείας αρχείου πορτοφολιού"
 
 msgid "Back up the wallet file (encrypted)"
 msgstr "Δημιουργία κρυπτογραφημένου αντιγράφου ασφαλείας του αρχείου πορτοφολιού"
@@ -497,11 +497,17 @@ msgstr "Γραμμή μπλοκ"
 msgid "Blue"
 msgstr "Μπλε"
 
+msgid "Brought to you by:"
+msgstr "Ανάπτυξη από:"
+
 msgid "Build future send"
 msgstr "Δημιουργία πληρωμής Future"
 
 msgid "Building…"
 msgstr "Δημιουργία…"
+
+msgid "Built on the Slint toolkit, the secp256k1 and zeroize crates."
+msgstr "Βασίζεται στην εργαλειοθήκη Slint και στα πακέτα secp256k1 και zeroize."
 
 msgid "Button"
 msgstr "Κουμπί"
@@ -590,6 +596,9 @@ msgstr "Ισχυρός κωδικός"
 msgid "Choose a wallet name"
 msgstr "Επιλέξτε όνομα πορτοφολιού"
 
+msgid "Choose dump file…"
+msgstr "Επιλογή αρχείου dump…"
+
 msgid "Choose one of this wallet's own addresses"
 msgstr "Επιλέξτε μία από τις διευθύνσεις αυτού του πορτοφολιού"
 
@@ -605,6 +614,9 @@ msgstr "Αφαίρεση ημερομηνίας λήξης"
 msgid "Clear start date"
 msgstr "Αφαίρεση ημερομηνίας έναρξης"
 
+msgid "Clicking export will provide you with a plain text CSV file of all transactions held in this wallet during the selected timeframe."
+msgstr "Η εξαγωγή δημιουργεί ένα αρχείο CSV απλού κειμένου με όλες τις συναλλαγές αυτού του πορτοφολιού για το επιλεγμένο διάστημα."
+
 msgid "Close"
 msgstr "Κλείσιμο"
 
@@ -613,6 +625,9 @@ msgstr "Κλείσιμο παρ’ όλα αυτά"
 
 msgid "Close menu"
 msgstr "Κλείσιμο μενού"
+
+msgid "Close the date picker"
+msgstr "Κλείσιμο του επιλογέα ημερομηνίας"
 
 msgid "Close the status legend"
 msgstr "Κλείσιμο υπομνήματος καταστάσεων"
@@ -643,9 +658,6 @@ msgstr "Νομίσματα που μπορείτε να ξοδέψετε τώρ�
 
 msgid "Coins you can spend now. The ≈ line is an estimate in your chosen currency."
 msgstr "Νομίσματα που μπορείτε να ξοδέψετε τώρα. Η γραμμή με το σύμβολο ≈ δείχνει την εκτιμώμενη αξία στο νόμισμα που έχετε επιλέξει."
-
-msgid "Colour scheme"
-msgstr "Χρωματικός συνδυασμός"
 
 msgid "Combine inputs smaller than"
 msgstr "Συγχώνευση εισόδων μικρότερων από"
@@ -866,6 +878,9 @@ msgstr "Νόμισμα"
 msgid "Current password"
 msgstr "Τρέχων κωδικός πρόσβασης"
 
+msgid "Current time zone selected"
+msgstr "Επιλεγμένη ζώνη ώρας"
+
 msgid "Custom"
 msgstr "Προσαρμοσμένη"
 
@@ -880,6 +895,9 @@ msgstr "Σκοτεινό"
 
 msgid "Data (OP_RETURN)"
 msgstr "Δεδομένα (OP_RETURN)"
+
+msgid "Dates"
+msgstr "Διάστημα"
 
 msgid "Dates in the file use this time zone. To change it, open Settings → Time, turn on Manually adjust time zone, and pick a zone."
 msgstr "Οι ημερομηνίες του αρχείου εμφανίζονται σε αυτή τη ζώνη ώρας. Για να την αλλάξετε, ανοίξτε Ρυθμίσεις → Ώρα, ενεργοποιήστε την επιλογή «Χειροκίνητη ρύθμιση ζώνης ώρας» και επιλέξτε ζώνη ώρας."
@@ -1079,14 +1097,14 @@ msgstr "Εισαγάγετε τον κωδικό πρόσβασής σας"
 msgid "Enter your password first"
 msgstr "Εισάγετε πρώτα τον κωδικό πρόσβασής σας"
 
+msgid "Enter your recovery words and choose a new password. Your coins, history and labels stay as they are. Backup files you saved before keep their old password."
+msgstr "Εισαγάγετε τις λέξεις ανάκτησης και επιλέξτε νέο κωδικό πρόσβασης. Τα νομίσματα, το ιστορικό και οι ετικέτες σας παραμένουν ως έχουν. Κάθε αρχείο αντιγράφου ασφαλείας που αποθηκεύσατε παλαιότερα διατηρεί τον δικό του κωδικό πρόσβασης."
+
 msgid "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked."
 msgstr "Εισαγάγετε τις λέξεις ανάκτησης και τον κωδικό πρόσβασής σας. Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) απενεργοποιείται, ενώ το πορτοφόλι παραμένει κλειδωμένο."
 
 msgid "Enter your recovery words."
 msgstr "Εισάγετε τις λέξεις ανάκτησης."
-
-msgid "Estimating time left"
-msgstr "Υπολογισμός χρόνου που απομένει"
 
 msgid "Exceeds the held amount ({})"
 msgstr "Υπερβαίνει το ποσό που κατέχει το πορτοφόλι ({})"
@@ -1196,6 +1214,9 @@ msgstr "Ολοκλήρωση"
 msgid "First transaction"
 msgstr "Πρώτη συναλλαγή"
 
+msgid "Forgot your password?"
+msgstr "Ξεχάσατε τον κωδικό σας;"
+
 msgid "From"
 msgstr "Από"
 
@@ -1216,9 +1237,6 @@ msgstr "Ξεκλειδωμένη πληρωμή Future"
 
 msgid "Futures"
 msgstr "Πληρωμές Future"
-
-msgid "Futures history"
-msgstr "Ιστορικό πληρωμών Future"
 
 msgid "General"
 msgstr "Γενικά"
@@ -1241,9 +1259,6 @@ msgstr "Απόκρυψη λέξεων"
 msgid "Hides in {}:{}"
 msgstr "Απόκρυψη σε {}:{}"
 
-msgid "History"
-msgstr "Ιστορικό"
-
 msgid "Home"
 msgstr "Αρχική"
 
@@ -1255,9 +1270,6 @@ msgstr "Ώρες"
 
 msgid "How many times the owner can mint. Maximum supply = amount per mint × number of mints."
 msgstr "Πόσες φορές μπορεί να εκδώσει token ο ιδιοκτήτης. Μέγιστη προσφορά = ποσότητα ανά έκδοση × αριθμός εκδόσεων."
-
-msgid "How to change the time zone"
-msgstr "Πώς να αλλάξετε τη ζώνη ώρας"
 
 msgid "I don't know"
 msgstr "Δεν ξέρω"
@@ -1430,8 +1442,8 @@ msgstr "Απομένει λιγότερο από ένα λεπτό"
 msgid "Lets the owner change these settings in a later version of Raptor Lite."
 msgstr "Επιτρέπει στον ιδιοκτήτη να αλλάξει αυτές τις ρυθμίσεις σε μια μεταγενέστερη έκδοση του Raptor Lite."
 
-msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates."
-msgstr "Άδειες: Το Raptor Lite διατίθεται με άδεια MIT (βλ. LICENSE). Βασίζεται στην εργαλειοθήκη Slint και στα πακέτα secp256k1 και zeroize."
+msgid "Licenses: Raptor Lite is MIT-licensed (see LICENSE)."
+msgstr "Άδειες: Το Raptor Lite διατίθεται με άδεια MIT (βλ. LICENSE)."
 
 msgid "Light"
 msgstr "Φωτεινό"
@@ -1530,7 +1542,7 @@ msgid "Lost your authenticator"
 msgstr "Χάσατε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας;"
 
 msgid "Lost your authenticator?"
-msgstr "Χάσατε την πρόσβαση στην εφαρμογή ελέγχου ταυτότητας;"
+msgstr "Χάσατε την εφαρμογή ελέγχου ταυτότητας;"
 
 msgid "Make this a Future"
 msgstr "Αποστολή ως πληρωμή Future"
@@ -1739,6 +1751,9 @@ msgstr "Δεν έχει οριστεί διακομιστής Electrum. Προσ
 msgid "No Electrum server is set. Add one in Settings, then try again"
 msgstr "Δεν έχει οριστεί διακομιστής Electrum. Προσθέστε έναν στις Ρυθμίσεις και δοκιμάστε ξανά"
 
+msgid "No actively locked futures transactions detected for the addresses in this wallet"
+msgstr "Δεν βρέθηκαν κλειδωμένες πληρωμές Future για τις διευθύνσεις αυτού του πορτοφολιού"
+
 msgid "No activity yet"
 msgstr "Δεν υπάρχει δραστηριότητα ακόμα"
 
@@ -1766,17 +1781,11 @@ msgstr "Δεν υπάρχει παγωμένη σκόνη"
 msgid "No futures yet"
 msgstr "Δεν υπάρχουν ακόμη πληρωμές Future"
 
-msgid "No incoming locks"
-msgstr "Κανένα εισερχόμενο κλείδωμα"
-
 msgid "No label"
 msgstr "Χωρίς ετικέτα"
 
 msgid "No matches"
 msgstr "Κανένα αποτέλεσμα"
-
-msgid "No outgoing locks"
-msgstr "Κανένα εξερχόμενο κλείδωμα"
 
 msgid "No peers"
 msgstr "Κανένας ομότιμος κόμβος"
@@ -1798,6 +1807,9 @@ msgstr "Δεν υπάρχουν αποθηκευμένες διευθύνσει�
 
 msgid "No transactions in this range"
 msgstr "Δεν υπάρχουν συναλλαγές σε αυτό το διάστημα"
+
+msgid "No transactions match these filters"
+msgstr "Καμία συναλλαγή δεν πληροί τα κριτήρια των φίλτρων"
 
 msgid "No transactions match this search"
 msgstr "Καμία συναλλαγή δεν ταιριάζει με αυτή την αναζήτηση"
@@ -1985,11 +1997,14 @@ msgstr "Δοκιμαστική διεύθυνση P2PKH"
 msgid "Page"
 msgstr "Σελίδα"
 
+msgid "Palette"
+msgstr "Παλέτα χρωμάτων"
+
 msgid "Pass {}: checking again for spent coins and new addresses"
 msgstr "Γύρος {}: νέος έλεγχος για νομίσματα που έχουν ξοδευτεί και για νέες διευθύνσεις"
 
 msgid "Passphrase (optional)"
-msgstr "Φράση πρόσβασης (προαιρετική)"
+msgstr "Φράση πρόσβασης (προαιρ.)"
 
 msgid "Password"
 msgstr "Κωδικός πρόσβασης"
@@ -2008,6 +2023,12 @@ msgstr "Κωδικός πρόσβασης, λέξεις ανάκτησης κα�
 
 msgid "Passwords do not match"
 msgstr "Οι κωδικοί πρόσβασης δεν ταιριάζουν"
+
+msgid "Past 30 days"
+msgstr "Τελευταίες 30 ημέρες"
+
+msgid "Past 7 days"
+msgstr "Τελευταίες 7 ημέρες"
 
 msgid "Payment link copied"
 msgstr "Ο σύνδεσμος πληρωμής αντιγράφηκε"
@@ -2074,9 +2095,6 @@ msgstr "Είσοδοι RTM {} != έξοδοι {} + προμήθεια εξόρυ
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "Το πλεόνασμα των {} sats σε RTM προστέθηκε στην προμήθεια (χωρίς έξοδο για ρέστα)"
-
-msgid "RTM wallet by {}"
-msgstr "Πορτοφόλι RTM από {}"
 
 msgid "Raptor Lite backup"
 msgstr "Αντίγραφο ασφαλείας Raptor Lite"
@@ -2148,10 +2166,16 @@ msgid "Repeat the new password"
 msgstr "Επαναλάβετε τον νέο κωδικό πρόσβασης"
 
 msgid "Repeat the password"
-msgstr "Επαναλάβετε τον κωδικό πρόσβασης"
+msgstr "Επανάληψη κωδικού"
 
 msgid "Replace"
 msgstr "Αντικατάσταση"
+
+msgid "Report a problem"
+msgstr "Αναφορά προβλήματος"
+
+msgid "Report a problem on GitHub"
+msgstr "Αναφορά προβλήματος στο GitHub"
 
 msgid "Requesting address…"
 msgstr "Αίτημα για διεύθυνση…"
@@ -2233,9 +2257,6 @@ msgstr "Διεύθυνση ιδιοκτήτη"
 
 msgid "Save"
 msgstr "Αποθήκευση"
-
-msgid "Save services"
-msgstr "Αποθήκευση ρυθμίσεων υπηρεσιών"
 
 msgid "Save the reset code, then switch on \"I have saved this\"."
 msgstr "Αποθηκεύστε τον κωδικό επαναφοράς και έπειτα ενεργοποιήστε την επιλογή «Το έχω αποθηκεύσει»."
@@ -2336,6 +2357,9 @@ msgstr "Αποστολή 1 από {}…"
 msgid "Sending again at Priority spends the same coins, so only one of the two can ever go through."
 msgstr "Η νέα αποστολή με Προτεραιότητα χρησιμοποιεί τα ίδια νομίσματα. Μόνο μία από τις δύο συναλλαγές μπορεί να επιβεβαιωθεί."
 
+msgid "Sending assets requires RTM for the transaction fee. If you send all your RTM without sending your assets first, you will have to send RTM back to this wallet to move them later."
+msgstr "Για να στείλετε περιουσιακά στοιχεία, χρειάζεστε RTM για την προμήθεια της συναλλαγής. Αν στείλετε όλα τα RTM σας χωρίς να στείλετε πρώτα τα περιουσιακά σας στοιχεία, θα πρέπει να στείλετε ξανά RTM σε αυτό το πορτοφόλι για να μεταφέρετε τα περιουσιακά στοιχεία αργότερα."
+
 msgid "Sending disabled"
 msgstr "Η αποστολή είναι απενεργοποιημένη"
 
@@ -2387,14 +2411,14 @@ msgstr "Υπηρεσία"
 msgid "Services"
 msgstr "Υπηρεσίες"
 
-msgid "Services saved"
-msgstr "Οι ρυθμίσεις υπηρεσιών αποθηκεύτηκαν"
-
 msgid "Set blocks, a time, or both. With both, it unlocks at whichever comes first."
 msgstr "Ορίστε αριθμό μπλοκ, χρονική διάρκεια ή και τα δύο. Αν ορίσετε και τα δύο, η πληρωμή ξεκλειδώνει μόλις εκπληρωθεί η πρώτη από τις δύο προϋποθέσεις."
 
 msgid "Set it up"
 msgstr "Ρύθμιση"
+
+msgid "Set new password"
+msgstr "Ορισμός νέου κωδικού"
 
 msgid "Set up now"
 msgstr "Ρύθμιση τώρα"
@@ -2468,8 +2492,8 @@ msgstr "Ανταμοιβή smartnode"
 msgid "Some transactions have not been sent yet. Close anyway?"
 msgstr "Ορισμένες συναλλαγές δεν έχουν σταλεί ακόμα. Θέλετε να κλείσετε παρ’ όλα αυτά;"
 
-msgid "Source and releases: github.com/Vibin6up/raptor-lite"
-msgstr "Πηγαίος κώδικας και εκδόσεις: github.com/Vibin6up/raptor-lite"
+msgid "Source and releases:"
+msgstr "Πηγαίος κώδικας και εκδόσεις:"
 
 msgid "Special (asset) fee"
 msgstr "Ειδική προμήθεια (περιουσιακό στοιχείο)"
@@ -2567,6 +2591,9 @@ msgstr "Σύστημα"
 msgid "System time zone"
 msgstr "Ζώνη ώρας συστήματος"
 
+msgid "Text files"
+msgstr "Αρχεία κειμένου"
+
 msgid "That address is for a different Raptoreum network. Check it and try again"
 msgstr "Αυτή η διεύθυνση είναι για διαφορετικό δίκτυο Raptoreum. Ελέγξτε την και δοκιμάστε ξανά"
 
@@ -2662,9 +2689,6 @@ msgstr "Η προμήθεια αφαιρείται από αυτό το ποσό
 
 msgid "The fee is too low for the network. Choose a higher fee"
 msgstr "Η προμήθεια είναι πολύ χαμηλή για το δίκτυο. Επιλέξτε υψηλότερη προμήθεια"
-
-msgid "The file holds your transaction history in plain text."
-msgstr "Το αρχείο περιέχει το ιστορικό των συναλλαγών σας σε απλό κείμενο."
 
 msgid "The future lock is too long"
 msgstr "Η διάρκεια κλειδώματος της πληρωμής Future είναι υπερβολικά μεγάλη"
@@ -2771,6 +2795,9 @@ msgstr "Ο κωδικός πρόσβασης πρέπει να περιέχει 
 msgid "The password needs at least 12 characters."
 msgstr "Ο κωδικός πρόσβασης πρέπει να έχει τουλάχιστον 12 χαρακτήρες."
 
+msgid "The password was not changed. Try again."
+msgstr "Ο κωδικός πρόσβασης δεν άλλαξε. Δοκιμάστε ξανά."
+
 msgid "The password you use now"
 msgstr "Ο κωδικός πρόσβασης που χρησιμοποιείτε τώρα"
 
@@ -2817,7 +2844,7 @@ msgid "The wallet already exists. You can show its words again in Settings → S
 msgstr "Το πορτοφόλι έχει ήδη δημιουργηθεί. Μπορείτε να εμφανίσετε ξανά τις λέξεις του στις Ρυθμίσεις → Ασφάλεια, χρησιμοποιώντας τον κωδικό πρόσβασής σας."
 
 msgid "The wallet could not be started"
-msgstr "Δεν ήταν δυνατή η εκκίνηση του πορτοφολιού"
+msgstr "Αδυναμία εκκίνησης του πορτοφολιού"
 
 msgid "The wallet could not be started."
 msgstr "Δεν ήταν δυνατή η εκκίνηση του πορτοφολιού."
@@ -2885,6 +2912,9 @@ msgstr "Τα νομίσματα του πορτοφολιού άλλαξαν ό�
 msgid "Theme"
 msgstr "Θέμα"
 
+msgid "These words do not belong to this wallet. If it has a passphrase, enter that too."
+msgstr "Αυτές οι λέξεις δεν ανήκουν σε αυτό το πορτοφόλι. Αν έχει φράση πρόσβασης, εισαγάγετε και αυτήν."
+
 msgid "This address controls the asset and signs every mint, so it must stay in this wallet."
 msgstr "Αυτή η διεύθυνση ελέγχει το περιουσιακό στοιχείο και υπογράφει κάθε έκδοση, οπότε πρέπει να παραμείνει σε αυτό το πορτοφόλι."
 
@@ -2893,6 +2923,9 @@ msgstr "Αυτή η διεύθυνση είναι ήδη αποθηκευμέν�
 
 msgid "This address was imported, so your recovery phrase can't restore it. Keep the private key you imported: without it, no one can mint this asset."
 msgstr "Η διεύθυνση αυτή έχει εισαχθεί στο πορτοφόλι, γι’ αυτό η φράση ανάκτησης δεν μπορεί να την επαναφέρει. Φυλάξτε το ιδιωτικό κλειδί που εισαγάγατε. Χωρίς αυτό, κανείς δεν μπορεί να εκδώσει μονάδες αυτού του περιουσιακού στοιχείου."
+
+msgid "This also turns Two-Factor Authentication (2FA) off."
+msgstr "Έτσι απενεργοποιείται και ο έλεγχος ταυτότητας δύο παραγόντων (2FA)."
 
 msgid "This backup has 1 unconfirmed payment from {}. It may have been dropped already, and you may have paid again since. Send it again?"
 msgstr "Το αντίγραφο ασφαλείας περιέχει 1 ανεπιβεβαίωτη πληρωμή από {}. Η πληρωμή μπορεί να έχει ήδη αφαιρεθεί από τις εκκρεμείς συναλλαγές του δικτύου και μπορεί να έχετε ξαναπληρώσει στο μεταξύ. Θέλετε να τη στείλετε ξανά;"
@@ -3026,6 +3059,9 @@ msgstr "Αυτό το πορτοφόλι περιέχει ένα ιδιωτικ�
 msgid "This wallet holds imported private keys only, so it has no keys of its own to make new addresses from. You can keep receiving to the address above."
 msgstr "Αυτό το πορτοφόλι περιέχει μόνο εισαγόμενα ιδιωτικά κλειδιά, οπότε δεν έχει δικά του κλειδιά από τα οποία να δημιουργήσει νέες διευθύνσεις. Μπορείτε να συνεχίσετε να λαμβάνετε πληρωμές στην παραπάνω διεύθυνση."
 
+msgid "This wallet holds imported private keys. Recovery words can't bring those back, so its password can't be reset. The user guide says how to get your coins back from the private key, the dump file or a backup file."
+msgstr "Αυτό το πορτοφόλι περιέχει ιδιωτικά κλειδιά που έχουν εισαχθεί. Αυτά τα κλειδιά δεν μπορούν να ανακτηθούν με τις λέξεις ανάκτησης, επομένως δεν είναι δυνατή η επαναφορά του κωδικού πρόσβασης. Ο οδηγός χρήσης εξηγεί πώς να ανακτήσετε τα νομίσματά σας με το ιδιωτικό κλειδί, το αρχείο dump ή ένα αρχείο αντιγράφου ασφαλείας."
+
 msgid "This wallet holds no words — it was restored from a key"
 msgstr "Αυτό το πορτοφόλι δεν περιέχει λέξεις ανάκτησης — επαναφέρθηκε από κλειδί"
 
@@ -3043,9 +3079,6 @@ msgstr "Μορφή ώρας"
 
 msgid "Time zone"
 msgstr "Ζώνη ώρας"
-
-msgid "Time zone: "
-msgstr "Ζώνη ώρας: "
 
 msgid "Tip: a few random words with a capital, a number and a symbol are strong and easy to type."
 msgstr "Συμβουλή: Μερικές τυχαίες λέξεις μαζί με ένα κεφαλαίο γράμμα, ένα ψηφίο και ένα σύμβολο σχηματίζουν έναν ισχυρό κωδικό πρόσβασης που πληκτρολογείται εύκολα."
@@ -3180,7 +3213,7 @@ msgid "Two-Factor Authentication (2FA)"
 msgstr "Έλεγχος ταυτότητας δύο παραγόντων (2FA)"
 
 msgid "Two-Factor Authentication (2FA) is off."
-msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος."
+msgstr "Ο έλεγχος ταυτότητας 2FA είναι ανενεργός."
 
 msgid "Two-Factor Authentication (2FA) is off. Unlock with your password."
 msgstr "Ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος. Ξεκλειδώστε το πορτοφόλι με τον κωδικό πρόσβασής σας."
@@ -3312,7 +3345,7 @@ msgid "Using a new address for each payment keeps your payments harder to link."
 msgstr "Η χρήση νέας διεύθυνσης για κάθε πληρωμή δυσκολεύει τη συσχέτιση των πληρωμών σας μεταξύ τους."
 
 msgid "Vault password"
-msgstr "Κωδικός πρόσβασης θησαυροφυλακίου"
+msgstr "Κωδικός θησαυροφυλακίου"
 
 msgid "Verified"
 msgstr "Επαληθευμένο"
@@ -3470,6 +3503,9 @@ msgstr "Λάθος κωδικός πρόσβασης. Δοκιμάστε ξαν�
 msgid "Year"
 msgstr "Έτος"
 
+msgid "Year to date"
+msgstr "Από την αρχή του έτους"
+
 msgid "Yesterday"
 msgstr "Χθες"
 
@@ -3497,9 +3533,6 @@ msgstr "Οι διευθύνσεις σας"
 msgid "Your answer was not saved. Try again."
 msgstr "Η απάντησή σας δεν αποθηκεύτηκε. Δοκιμάστε ξανά."
 
-msgid "Your assets stay in this wallet. To move them too, send them before your RTM, because sending them needs RTM for the fee."
-msgstr "Τα περιουσιακά σας στοιχεία παραμένουν σε αυτό το πορτοφόλι. Για να μεταφέρετε και αυτά, στείλτε τα πριν στείλετε τα RTM σας, καθώς η αποστολή τους απαιτεί RTM για την προμήθεια."
-
 msgid "Your code"
 msgstr "Ο κωδικός σας"
 
@@ -3508,6 +3541,12 @@ msgstr "Η πρώτη σας διεύθυνση"
 
 msgid "Your import left some items behind"
 msgstr "Ορισμένα στοιχεία δεν εισήχθησαν"
+
+msgid "Your new password is set and Two-Factor Authentication (2FA) is off. Unlock with the new password."
+msgstr "Ο νέος κωδικός πρόσβασης ορίστηκε και ο έλεγχος ταυτότητας δύο παραγόντων (2FA) είναι απενεργοποιημένος. Ξεκλειδώστε το πορτοφόλι με τον νέο κωδικό."
+
+msgid "Your new password is set. Unlock with it."
+msgstr "Ο νέος κωδικός πρόσβασης ορίστηκε. Ξεκλειδώστε το πορτοφόλι με αυτόν."
 
 msgid "Your password"
 msgstr "Ο κωδικός πρόσβασής σας"
@@ -3972,7 +4011,7 @@ msgid "waiting for confirmation time"
 msgstr "αναμονή για την ώρα επιβεβαίωσης"
 
 msgid "watch-only — can see balances, cannot send"
-msgstr "μόνο για παρακολούθηση — εμφανίζει υπόλοιπα, δεν επιτρέπει αποστολές"
+msgstr "μόνο παρακολούθηση — προβολή υπολοίπων, χωρίς αποστολή"
 
 msgid "word {}"
 msgstr "λέξη {}"

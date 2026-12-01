@@ -70,6 +70,10 @@ pub struct LockStatus {
     pub second_factor: bool,
     /// Which "Lost your authenticator?" form applies (a hint while locked).
     pub reset_kind: ResetKind,
+    /// P6-X140: the recovery words can set a new password (the wallet has
+    /// its own words and holds no imported key). A hint for the lock screen;
+    /// Core checks again.
+    pub words_reset_password: bool,
     /// Seconds until a code may be tried again (0 = now). Readable while
     /// locked: the wrong-code counter is saved on disk.
     pub code_wait_secs: u64,
@@ -92,6 +96,7 @@ impl Default for LockStatus {
             unlocked: false,
             second_factor: false,
             reset_kind: ResetKind::Words,
+            words_reset_password: false,
             code_wait_secs: 0,
             ask_again: true,
             spend_secs_left: None,
@@ -305,6 +310,8 @@ impl CoreRuntime {
             unlocked,
             second_factor,
             reset_kind,
+            // An unreadable file: the form opens and Core says what is wrong.
+            words_reset_password: self.words_reset_password().unwrap_or(true),
             code_wait_secs: plain
                 .wait_until
                 .saturating_sub(now().wall)

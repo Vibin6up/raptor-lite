@@ -1,7 +1,7 @@
 //! P6-X39: Home's fiat line follows the wallet's currency, and holds `≈ —`
 //! (with a hover tip) while no price is available, through the real
 //! controls: the Settings rail item, the currency chips, the "Show RTM
-//! prices" switch + "Save services", the Home rail item and a pointer hover.
+//! prices" switch, the Home rail item and a pointer hover.
 //!
 //! Before: a currency change never looked the price up again (the 5-minute
 //! gate kept the old currency's figure), and a lookup that failed hid the
@@ -546,11 +546,9 @@ fn e_lookups_off_hides_the_line_and_on_brings_it_back() {
             on
         );
         let asked = prices.lock().expect("prices lock").asked;
-        by_label(&app, "Save services", AccessibleRole::Button)
-            .mock_single_click(PointerEventButton::Left);
         pump_until(&app, &vm, "the save lands", |_, v| {
             let s = v.settings().services();
-            s.load_state() == LoadState::Loaded && !s.save_in_flight()
+            !s.save_in_flight() && !s.unsaved()
         });
         go(&app, &vm, "Home", Screen::Home);
         if on {
@@ -950,11 +948,9 @@ fn j_lookups_off_makes_no_request_however_long_home_is_shown() {
     by_label(&app, "Show RTM prices", AccessibleRole::Switch)
         .mock_single_click(PointerEventButton::Left);
     pump();
-    by_label(&app, "Save services", AccessibleRole::Button)
-        .mock_single_click(PointerEventButton::Left);
     pump_until(&app, &vm, "the save lands", |_, v| {
         let s = v.settings().services();
-        s.load_state() == LoadState::Loaded && !s.save_in_flight()
+        !s.save_in_flight() && !s.unsaved()
     });
     go(&app, &vm, "Home", Screen::Home);
     pump_until(&app, &vm, "off: the line goes", |app, _| {
@@ -981,7 +977,7 @@ fn j_lookups_off_makes_no_request_however_long_home_is_shown() {
 /// the EUR figure. Red without the fix: the save writes the currency loaded
 /// when Settings opened (USD) and Home shows "$" under a EUR chip.
 #[test]
-fn k_save_services_keeps_a_currency_picked_in_the_same_visit() {
+fn k_a_services_save_keeps_a_currency_picked_in_the_same_visit() {
     let (handle, dir) = real_core("same-visit");
     let _stop = StopOnDrop::new(&handle);
     let prices = prices(&[("usd", 0.0042), ("eur", 0.0039)]);
@@ -997,17 +993,15 @@ fn k_save_services_keeps_a_currency_picked_in_the_same_visit() {
     by_label(&app, "Check for updates", AccessibleRole::Switch)
         .mock_single_click(PointerEventButton::Left);
     pump();
-    by_label(&app, "Save services", AccessibleRole::Button)
-        .mock_single_click(PointerEventButton::Left);
     pump_until(&app, &vm, "the save lands", |_, v| {
         let s = v.settings().services();
-        s.load_state() == LoadState::Loaded && !s.save_in_flight()
+        !s.save_in_flight() && !s.unsaved()
     });
     settle(&app, &vm);
     assert_eq!(
         persisted_currency(&handle),
         "eur",
-        "Save services kept the picked currency"
+        "the services save kept the picked currency"
     );
     go(&app, &vm, "Home", Screen::Home);
     wait_for_line(&app, &vm, "≈ €0.00", "Home shows the EUR figure");

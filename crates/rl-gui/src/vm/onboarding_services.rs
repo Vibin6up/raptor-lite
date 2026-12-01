@@ -234,10 +234,8 @@ impl OnboardingServicesVm {
     }
 
     /// P6-X39 (review C3): the Settings screen's currency chip saved `code`
-    /// during this visit. The loaded snapshot follows it, so a later "Save
-    /// services" (a read-modify-write over that snapshot) writes the picked
-    /// currency — before, it wrote the one loaded when the screen opened and
-    /// silently undid the pick. A load still on its way gets it on landing.
+    /// during this visit: the loaded snapshot follows it. A load still on its
+    /// way gets it on landing.
     pub fn note_currency_saved(&mut self, code: &str) {
         self.saved_currency = Some(code.to_owned());
         if let Some(base) = self.base.as_mut() {
@@ -292,6 +290,36 @@ impl OnboardingServicesVm {
                 ipfs_gateway: base.services.ipfs_gateway.clone(),
             },
         })
+    }
+
+    /// Settings saves each change at once (onboarding saves once and
+    /// leaves): what was saved is the base, and the next change saves again.
+    pub fn keep_saved(&mut self, sent: &Settings) {
+        self.saved = false;
+        if let Some(base) = self.base.as_mut() {
+            base.services.fiat_price = sent.services.fiat_price;
+            base.services.update_check = sent.services.update_check;
+            base.services.ipfs_previews = sent.services.ipfs_previews;
+        }
+    }
+
+    /// A choice shown differs from the wallet's.
+    #[must_use]
+    pub fn unsaved(&self) -> bool {
+        self.base.as_ref().is_some_and(|b| {
+            b.services.fiat_price != self.fiat_price
+                || b.services.update_check != self.update_check
+                || b.services.ipfs_previews != self.ipfs_sel.into_persisted()
+        })
+    }
+
+    /// Show the wallet's choices again (a save failed).
+    pub fn revert(&mut self) {
+        if let Some(b) = self.base.as_ref() {
+            self.fiat_price = b.services.fiat_price;
+            self.update_check = b.services.update_check;
+            self.ipfs_sel = IpfsSel::from_persisted(b.services.ipfs_previews);
+        }
     }
 
     /// The `Core::set_settings` result: success arms `saved` (Done routes

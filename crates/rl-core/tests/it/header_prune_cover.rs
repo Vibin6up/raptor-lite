@@ -29,7 +29,7 @@
 //! 1. **Restore → prune → two more rounds: nothing below the keep
 //!    floor is fetched again.** A wallet restored with birthday
 //!    2026-06-15 (its cover: checkpoint 1,360,000, the newest at or
-//!    below B − 1 day) scans on a store based at 1,460,000: the header
+//!    below B − 1 day) scans on a store based at 1,480,000: the header
 //!    pass fetches the 100k headers down to the cover, the scan books a
 //!    coin at 1,400,000 and completes, the prune drops the 40k headers
 //!    below the keep floor (the coin pins the floor at 1,400,000), and
@@ -78,7 +78,7 @@ use rl_spv::store::{RECORD_SIZE, Store};
 use rusqlite::params;
 
 /// The embedded mainnet checkpoint heights (`checkpoints_mainnet.json`,
-/// 152 rows) — the table the live side's `base_at` resolves a cover
+/// 154 rows) — the table the live side's `base_at` resolves a cover
 /// against.
 const CP_HEIGHTS: &[u64] = &[
     0, 5145, 10000, 20000, 30000, 35000, 40000, 50000, 60000, 61900, 70000, 80000, 90000, 100000,
@@ -94,7 +94,7 @@ const CP_HEIGHTS: &[u64] = &[
     1150000, 1160000, 1170000, 1180000, 1190000, 1200000, 1210000, 1220000, 1230000, 1240000,
     1250000, 1260000, 1270000, 1280000, 1290000, 1300000, 1310000, 1320000, 1330000, 1340000,
     1350000, 1352257, 1360000, 1370000, 1380000, 1390000, 1400000, 1410000, 1420000, 1430000,
-    1440000, 1450000, 1460000,
+    1440000, 1450000, 1460000, 1470000, 1480000,
 ];
 
 /// `LiveNet::base_at` (Fable 016, cover form): the newest checkpoint at
@@ -116,11 +116,11 @@ const DEEP: u64 = 1_352_257;
 /// 1,370,000 @ 1,782,089,549 straddle the cutoff).
 const COVER: u64 = 1_360_000;
 /// The synthetic chain's tip (and the scripted side's tip).
-const TIP: u64 = 1_460_100;
-/// The OLD store's base — the newest embedded checkpoint (1,460,000 @
-/// 1,793,114,230): a machine that has never held a store older than
+const TIP: u64 = 1_480_100;
+/// The OLD store's base — the newest embedded checkpoint (1,480,000 @
+/// 1,795,563,843): a machine that has never held a store older than
 /// that.
-const OLD_BASE: u64 = 1_460_000;
+const OLD_BASE: u64 = 1_480_000;
 /// The coin's mined height: a mainnet checkpoint row that pins the
 /// prune's keep floor (the wallet's lowest confirming block) below the
 /// store's old base.
@@ -581,7 +581,7 @@ fn the_prune_stays_done_across_pump_rounds() {
     let hashes = full_hashes();
     let full_dat = build_full_dat(&dir, &hashes);
     // The machine's existing store: based at the newest checkpoint, so
-    // it covers NOTHING below 1,460,000.
+    // it covers NOTHING below 1,480,000.
     make_store(&chain_dir, OLD_BASE, &full_dat);
 
     // A wallet whose earliest activity is 2026-06-15 — older than the
