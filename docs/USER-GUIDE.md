@@ -146,8 +146,8 @@ takes three steps.
 
 ![Create a wallet](../reports/p5-shots/onboarding-create-light-1024x700.png)
 
-1. **Name and password.** Give the wallet a **Wallet name** (1–64 characters; no `/`, `\` or a
-   leading `.`), choose a **Vault password** and type it again in **Repeat the password**, then
+1. **Name and password.** Give the wallet a **Wallet name** (1–64 characters;
+   none of `< > : " / \ | ? *`, no `.` at the start, no space or `.` at the end), choose a **Vault password** and type it again in **Repeat the password**, then
    press **Create wallet**. The password unlocks the keys; you enter it to unlock the app,
    and to open sending when the 5-minute sending window is closed (see [Send](#send)).
 
@@ -602,7 +602,7 @@ allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
 Under Available, Home's balance card shows three smaller amounts, left to right:
 **Locked (futures)**, coins held in a future until its block or time trigger passes;
 **Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
-they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
+they are 101 blocks old, about 3½ hours (point at the line to read why); and **Pending**,
 payments that are not in a block yet. Each shows 0.00 RTM when it is empty (at the default two
 **Decimal places**), and in a narrow window
 the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
@@ -707,7 +707,9 @@ rl-cli asset mint <ID>
 
 ## Address book
 
-The **Address book** keeps named contacts.
+The **Address book** has two groups. **Addresses I send to** holds your named contacts, each marked
+**Contact** and with a **Send** button. **My addresses** lists this wallet's own receiving addresses,
+each marked **Mine**; **Show more** loads more of them.
 
 ![Address book](../reports/p5-shots/address-book-light-1024x700.png)
 
@@ -720,10 +722,10 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 ## Tools
 
-**Tools** sits in the navigation above Settings. It holds the tools you need now and then: first
-**Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)), then
-**Export transactions** and **Input consolidation**. Two more sections show up only when the
-wallet holds such coins: **Smartnode collateral** and **Dust**.
+**Tools** sits in the navigation above Settings. It holds the tools you need now and then:
+**Input consolidation**, **Export transactions** and **Back up the wallet file (encrypted)** (see
+[Back up and restore](#back-up-and-restore)). Two more sections show up only when the wallet holds
+such coins: **Smartnode collateral** and **Dust**.
 
 ### Export transactions
 
@@ -780,12 +782,11 @@ the wallet.
   second press until it is paid. If the wallet file was changed outside Raptor Lite, the address
   list and **Unused address** show the same message as Receive (see [Receive](#receive)).
 - The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
-- Under the form, a summary from the wallet's own plan. A plan of one transaction reads, for
-  example, "Combines 500 inputs (each under 200 RTM) into 1 output, in 1 transaction. Fee
-  Estimate: 0.00074046 RTM." A plan of several reads "Combines 1,500 inputs (each under 200 RTM) into 1
-  output, repeatedly in 3 transactions. Fee Estimate: 0.00222138 RTM." *Each under* is the
-  threshold from the box above, and it follows the box as you change it. Each transaction
-  makes one output. The line describes this run only (the inputs, transactions and fee of one
+- Under the form, a summary from the wallet's own plan. A run of one transaction reads, for
+  example, "This run: 1 transaction, combining 500 inputs into one output. Fee Estimate:
+  0.00074046 RTM." A run of several reads "This run: 5 transactions, each combining up to 487
+  inputs into one output. Fee Estimate: 0.0036 RTM.", with "Run again after they confirm to
+  combine those." while more than one run is needed. Each transaction makes one output. The line describes this run only (the inputs, transactions and fee of one
   round; see *One run, one round* below). The inputs left as they are come
   after it: "12 inputs are worth less than the fee to move them, so they stay.", "3 inputs are
   not confirmed yet.", "2 inputs are left for the next run." When nothing can be combined the line reads "Nothing to
@@ -793,7 +794,7 @@ the wallet.
   confirmed yet, wait for the next block.
 
 Press **Input Consolidation** to review the plan. The review sheet,
-**Review input consolidation**, shows this run's inputs, transactions and fee,
+**Review input consolidation**, shows this run's inputs, **Total in** (the value of those inputs), transactions and fee,
 the destination (under **To**: its label, or **Your first address** or **Unused address**,
 then the full address), and the total leaving your wallet, which is the fees only. It
 asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
@@ -1372,7 +1373,7 @@ Commands:
 | Command | What it does |
 |---|---|
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
-| `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
+| `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`, `--name`, `--birthday <YYYY-MM>` (skips the blocks before that month), `--fast` and `--electrum` (see `restore --help`). |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
 | `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. It exits before the password is read. Keep the file private. `--json`. |
 | `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup whose password-check part of the header is damaged fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
@@ -1388,7 +1389,7 @@ Commands:
 | `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
-| `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
+| `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee), `--allow-high-fee` (accepts a fee over 1 RTM for this run). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
 | `consolidate --below <SATS>` | Input consolidation: combine the inputs in a block (one confirmation or more) worth less than SATS into a few large ones (inputs worth less than the fee to move them stay, and one run makes at most 100 transactions), paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (what this run sends: its transactions, inputs and fee; the destination) and sends nothing. With `--yes` it signs and sends that one round and ends; it waits for no block. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When one run cannot finish the job (some of the new outputs are still under SATS), the plan says so. Then, and also after a one-round run while inputs under SATS are still unconfirmed, a run that sent at least one transaction (also a stopped or partly refused one) ends with the line `Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.` (with `--json`, the end object's `"warning"`; `null` otherwise): wait for its transactions to confirm, run `sync`, then run the command again. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (this run's fees over 1 RTM), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end; in the plan object, this run's transactions, inputs and fee are `rounds[0]`, while `total_fee_sats` and `result_coins` count every round of the plan, the later runs included). Run `sync` first so the plan sees every input. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
