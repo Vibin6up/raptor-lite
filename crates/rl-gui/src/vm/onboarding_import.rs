@@ -598,7 +598,7 @@ impl OnboardingImportVm {
     /// editable), clears its error and bumps the focus sequence (the screen
     /// moves the focus to the form's next field); a cancel changes nothing;
     /// a path inside the app's data folder is refused like the backup form
-    /// refuses its Save target ([`file_dialog::IN_DATA_FOLDER`]) — the field
+    /// refuses its Save target (`IN_DATA_FOLDER`) — the field
     /// keeps its text and gets that sentence. Returns the path to fill the
     /// field with (the caller writes it into the field's global).
     pub fn import_file_chosen(
