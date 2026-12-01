@@ -348,7 +348,11 @@ pub fn unreadable_source_sentence(source: &RestoreSource) -> Cow<'static, str> {
     match source {
         RestoreSource::Wif(_) => crate::i18n::tr(IMPORT_WIF_BAD),
         RestoreSource::Xpub(_) => crate::i18n::tr(IMPORT_EXTENDED_KEY_BAD),
-        RestoreSource::DumpFile(_) => crate::i18n::tr(IMPORT_DUMP_FILE_BAD),
+        // P7-W2: the wallet.dat answers the dump file's text — no new GUI
+        // text (its form is W3).
+        RestoreSource::DumpFile(_) | RestoreSource::WalletDat { .. } => {
+            crate::i18n::tr(IMPORT_DUMP_FILE_BAD)
+        }
         // Words are judged by check_words on the restore screen, not here.
         RestoreSource::Mnemonic { .. } => crate::i18n::tr("Enter a valid 12 or 24 word phrase"),
     }

@@ -297,6 +297,27 @@ pub fn parse_wallet_dat(
     Ok(parse_records(&file.records, params, password, on_progress)?.0)
 }
 
+/// Does this `wallet.dat` need a password? (P7-W2: the restore arm asks
+/// BEFORE the import runs, so a caller that has no password can refuse a
+/// crypted file with the honest "it needs a password" instead of burning
+/// the KDF rounds and surfacing "wrong password" — the importer treats an
+/// empty password as just another wrong one.)
+///
+/// Same test the importer applies (the `encrypted` classification in
+/// `parse_records`): a well-formed `mkey`, `ckey` or `chdchain` record.
+/// The bdb structure is read (bounds-checked, no KDF) — a file that is
+/// not a Berkeley DB 4.8 environment fails here with the same typed
+/// error the import would fail with, so the arm never reads twice.
+pub fn wallet_dat_is_encrypted(bytes: &[u8]) -> Result<bool, ImportError> {
+    let file = read_main(bytes)?;
+    Ok(file.records.iter().any(|(k, _)| {
+        matches!(
+            split_type(k),
+            Some((t, _)) if t == "mkey" || t == "ckey" || t == "chdchain"
+        )
+    }))
+}
+
 /// The full `wallet.dat` import (plain AND encrypted wallets): parse, then
 /// run the shared ingest half of every importer. The birthday's time set
 /// is every keymeta time above 1 (1 = unknown, as Core); a `bestblock`
@@ -556,8 +577,11 @@ pub(crate) fn parse_records(
                 Some(p) if p.len() == 32 => p,
                 _ => continue,
             };
-            let master: [u8; 32] = match blob.as_slice().try_into() {
-                Ok(m) => m,
+            // P7-W1-R (review): the candidate rides `Zeroizing` from the
+            // decryption on — wiped on the `continue` paths as well, not
+            // only when it is chosen.
+            let master: Zeroizing<[u8; 32]> = match blob.as_slice().try_into() {
+                Ok(m) => Zeroizing::new(m),
                 Err(_) => continue,
             };
             // And THAT master — not the KDF key — must open the stored
@@ -569,7 +593,7 @@ pub(crate) fn parse_records(
             {
                 continue;
             }
-            chosen = Some(Zeroizing::new(master));
+            chosen = Some(master);
             break;
         }
         Some(chosen.ok_or(ImportError::WrongPassword)?)
@@ -2510,6 +2534,50 @@ mod tests {
         assert_eq!(
             parse_wallet_dat(&bytes, &P, "", |_| true).unwrap_err(),
             ImportError::WrongPassword
+        );
+    }
+
+    #[test]
+    fn wallet_dat_is_encrypted_judges_both_fixtures_and_the_garbage() {
+        // Plain fixture: no crypted material — the password is never
+        // consulted for it (module docs).
+        assert!(!wallet_dat_is_encrypted(&fixture_bytes()).expect("plain reads"));
+        // Encrypted fixture: `mkey` + `ckey` + `chdchain` — the same
+        // three types the importer's `encrypted` classification counts.
+        assert!(wallet_dat_is_encrypted(&fixture_encrypted_bytes()).expect("crypted reads"));
+        // A file that is not a Berkeley DB environment: the typed bdb
+        // error — the same one the import would return, so the restore
+        // arm never reads a second time to learn it. (Sized past the
+        // minimum so the magic check, not the length check, refuses.)
+        assert_eq!(
+            wallet_dat_is_encrypted(&vec![0u8; 8192]).unwrap_err(),
+            ImportError::BdbFile {
+                detail: "not a Berkeley DB 4.8 btree environment (magic, version, encryption or meta type)"
+                    .to_string()
+            }
+        );
+        // A truncated file (card P7-W2 test list): the reader's bounds
+        // check fails before any record is read.
+        let plain = fixture_bytes();
+        assert_eq!(
+            wallet_dat_is_encrypted(&plain[..plain.len() - 7]).unwrap_err(),
+            ImportError::BdbFile {
+                detail: "truncated file, or a page or item runs past the end".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn truncated_fixture_is_a_typed_error_not_a_panic() {
+        // The import path on a truncated file: the same typed bdb error
+        // the pre-check gets — the reader refuses it before the record
+        // pass (no partial parse, no panic).
+        let plain = fixture_bytes();
+        assert_eq!(
+            import_wallet_dat(&plain[..plain.len() - 7], &P, "", |_| true).unwrap_err(),
+            ImportError::BdbFile {
+                detail: "truncated file, or a page or item runs past the end".to_string()
+            }
         );
     }
 

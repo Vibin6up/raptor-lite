@@ -40,5 +40,5 @@ pub use dumpwallet::{
     KeyMarker, LineCounts, LineKind, import_dump, parse_dump, parse_dumpwallet,
 };
 pub use errors::ImportError;
-pub use wallet_dat::{import_wallet_dat, parse_wallet_dat};
+pub use wallet_dat::{import_wallet_dat, parse_wallet_dat, wallet_dat_is_encrypted};
 pub use wif::{WifImport, decode_wif, import_wif, import_wif_on_date};

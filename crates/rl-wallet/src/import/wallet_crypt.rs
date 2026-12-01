@@ -96,7 +96,10 @@ pub(crate) fn derive_master_key(
     if iterations == 0 || iterations > MAX_KDF_ROUNDS {
         return Err(ImportError::BadKdfIterations { iterations });
     }
-    let mut acc = Vec::with_capacity(password.len() + 8);
+    // P7-W1-R (review): the accumulator (password || salt) rides
+    // `Zeroizing` with its capacity reserved — wiped on every return, the
+    // loop and the error path included.
+    let mut acc = Zeroizing::new(Vec::with_capacity(password.len() + 8));
     acc.extend_from_slice(password);
     acc.extend_from_slice(salt);
     let mut buf = Zeroizing::new(sha512(&acc));

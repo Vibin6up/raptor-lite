@@ -1,0 +1,11 @@
+# P7-W2: the core and the command line restore from a Core wallet.dat (v1.1, KEY).
+crates/rl-wallet/src/import/wallet_dat.rs
+crates/rl-wallet/src/import/wallet_crypt.rs
+crates/rl-wallet/src/import/mod.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/core.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/messages.rs
+.cards/P7-W2.*
+RETRY-NOTES-P7-W2.md
