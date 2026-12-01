@@ -18,6 +18,10 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitDatePicker, KitFocusRing, KitIconButton } from "../components/kit.slint";
 import { KitHoverTip, KitHoverZone } from "../components/hover-tip.slint";
+// P6-X143: the From / To day sides moved to the shared components (the
+// Activity screen's custom dates use them too); this sheet binds their
+// callbacks to the same ExportFocus / ToolsExport logic they sat on before.
+import { ExportDayButton, ExportSideRow } from "../components/day-row.slint";
 
 /// The export's view state (the VM writes; the card and the sheet read).
 export global ToolsExport {
@@ -73,166 +77,6 @@ export global ExportFocus {
     in-out property<int> side: 1;
     // The card's button opened the sheet and gets the focus back when it closes.
     in-out property<bool> return-pending: false;
-}
-
-/// A side's day button: the day (or the default) left-aligned in an outlined box;
-/// its accessible name says which side ("From: First transaction").
-component ExportDayButton inherits FocusScope {
-    in property<string> text;
-    in property<string> accessible-text;
-    in property<bool> disabled: false;
-    // `keyboard`: Space / Return or the accessible action pressed it (not the pointer).
-    callback clicked(keyboard: bool);
-
-    height: Theme.control-h;
-    enabled: !root.disabled;
-    // P6-W36 (delta review a5 G1 F9, a5 N1 F4): the focusable node is the button for an
-    // assistive tool — its role, name and default action (the same guarded press as a
-    // key) sit here, not on the TouchArea under it.
-    accessible-role: button;
-    accessible-label: root.accessible-text;
-    accessible-enabled: !root.disabled;
-    accessible-action-default => {
-        if (!root.disabled) {
-            root.clicked(true);
-        }
-    }
-
-    property<bool> keyboard-focus: false;
-    focus-gained(reason) => {
-        root.keyboard-focus = reason != FocusReason.pointer-click;
-    }
-    focus-lost(reason) => {
-        root.keyboard-focus = false;
-    }
-    // P6-W36: the focus without the ring (a pointer press moved it here).
-    public function focus-quiet() {
-        root.focus();
-        root.keyboard-focus = false;
-    }
-    key-pressed(event) => {
-        if (root.disabled) {
-            return reject;
-        }
-        if (event.text == Key.Space || event.text == Key.Return) {
-            root.clicked(true);
-            return accept;
-        }
-        return reject;
-    }
-
-    KitFocusRing {
-        shown: root.has-focus && root.keyboard-focus;
-        target-width: root.width;
-        target-height: root.height;
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Theme.r-md;
-        background: Theme.bg;
-        border-width: Theme.s1 / 4;
-        border-color: Theme.control-border;
-    }
-
-    Text {
-        accessible-role: none;
-        x: Theme.s3;
-        y: (root.height - self.height) / 2;
-        width: root.width - 2 * Theme.s3;
-        text: root.text;
-        overflow: elide;
-        color: root.disabled ? Theme.muted : Theme.text;
-        font-size: Theme.t-body;
-    }
-
-    TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: !root.disabled;
-        accessible-role: none;
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) {
-                root.keyboard-focus = false;
-            }
-        }
-        clicked => {
-            root.clicked(false);
-        }
-    }
-}
-
-/// One side of the range: its name, under it its day button and its clear button.
-component ExportSideRow inherits VerticalLayout {
-    in property<string> name;
-    in property<string> text;
-    in property<string> clear-text;
-    in property<bool> set;
-    in property<int> side;
-    // P6-W36: the sheet's focus ask (app.slint's focus join, through tools.slint).
-    in property<int> ask;
-    spacing: Theme.s1;
-    alignment: start;
-
-    // P6-W36 (delta review a5 F5): the range view is made again on opening and after
-    // the picker view; the side in play (From on opening, else the side picked) gives
-    // its day button the focus after a keyboard move.
-    function take-focus() {
-        if (ExportFocus.side == root.side && ExportFocus.keyboard) {
-            day.focus();
-        }
-    }
-    init => {
-        root.take-focus();
-    }
-    property<int> asked: root.ask;
-    changed asked => {
-        root.take-focus();
-    }
-
-    Text {
-        accessible-role: none;
-        text: root.name;
-        color: Theme.muted;
-        font-size: Theme.t-caption;
-    }
-    HorizontalLayout {
-        spacing: Theme.s2;
-        height: Theme.control-h;
-
-        day := ExportDayButton {
-            horizontal-stretch: 1;
-            text: root.text;
-            accessible-text: root.name + ": " + root.text;
-            disabled: ToolsExport.busy;
-            clicked(keyboard) => {
-                ExportFocus.keyboard = keyboard;
-                ExportFocus.side = root.side;
-                ToolsExport.pick-pressed(root.side);
-            }
-        }
-        if root.set: KitIconButton {
-            icon: "✕";
-            accessible-text: root.clear-text;
-            tooltip: root.clear-text;
-            tooltip-end: true;
-            disabled: ToolsExport.busy;
-            clicked => {
-                // P6-W36: the ✕ goes with its date, and a focus it holds would go
-                // with it: the side's day button takes it (its ring only after a key).
-                let held = self.has-focus;
-                ExportFocus.keyboard = self.focus-ring-shown;
-                ExportFocus.side = root.side;
-                ToolsExport.clear-pressed(root.side);
-                if (ExportFocus.keyboard) {
-                    day.focus();
-                } else if (held) {
-                    day.focus-quiet();
-                }
-            }
-        }
-    }
 }
 
 /// The section card (second in the Tools column; its own bottom gap).
@@ -413,7 +257,21 @@ export component ToolsExportSheet inherits FocusScope {
                             clear-text: @tr("Clear start date");
                             set: ToolsExport.from-set;
                             side: 1;
+                            disabled: ToolsExport.busy;
                             ask: root.ask;
+                            // P6-X143: the shared row's focus ask: a key press
+                            // (the old ExportFocus read inside the component).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
                         }
                         ExportSideRow {
                             width: (range-card.width - 2 * Theme.s5 - Theme.s4) / 2;
@@ -422,7 +280,20 @@ export component ToolsExportSheet inherits FocusScope {
                             clear-text: @tr("Clear end date");
                             set: ToolsExport.to-set;
                             side: 2;
+                            disabled: ToolsExport.busy;
                             ask: root.ask;
+                            // P6-X143: the shared row's focus ask (as the From row).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
                         }
                     }
                     if !range-card.wide: VerticalLayout {
@@ -434,7 +305,20 @@ export component ToolsExportSheet inherits FocusScope {
                             clear-text: @tr("Clear start date");
                             set: ToolsExport.from-set;
                             side: 1;
+                            disabled: ToolsExport.busy;
                             ask: root.ask;
+                            // P6-X143: the shared row's focus ask (as the wide rows).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
                         }
                         ExportSideRow {
                             name: @tr("To");
@@ -442,7 +326,20 @@ export component ToolsExportSheet inherits FocusScope {
                             clear-text: @tr("Clear end date");
                             set: ToolsExport.to-set;
                             side: 2;
+                            disabled: ToolsExport.busy;
                             ask: root.ask;
+                            // P6-X143: the shared row's focus ask (as the wide rows).
+                            focus-side: ExportFocus.keyboard ? ExportFocus.side : 0;
+                            pick-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.pick-pressed(side);
+                            }
+                            clear-pressed(side, keyboard) => {
+                                ExportFocus.keyboard = keyboard;
+                                ExportFocus.side = side;
+                                ToolsExport.clear-pressed(side);
+                            }
                         }
                     }
                     facts := Rectangle {

@@ -569,6 +569,13 @@ filterable and paged. A row is titled by its label, or by its direction (**Recei
 Activity or change the filter; when nothing could be loaded, the list reads "Couldn't load
 activity. Open Activity page again to retry."
 
+Under the title, the **All**, **Received** and **Sent** chips show every payment, the ones in and
+the ones out. If the wallet has had a future or an asset, three switches join them — **RTM**,
+**Futures** and **Assets** — and the last switch left on cannot go off. The **Dates** drop-down
+narrows the list by time: All time, Past 7 days, Past 30 days, Year to date, or **Custom**, which
+adds **From** and **To** day buttons; a day left open reads First transaction or Today, and a day
+after the other takes its place so both sides read the same day.
+
 Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.

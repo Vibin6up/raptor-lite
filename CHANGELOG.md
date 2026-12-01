@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Activity filters by kind (RTM, futures, assets) and by date.
 - **25 languages** beside English, picked on the welcome screen or in Settings. They are machine-translated and
   machine-checked; a text without a translation stays English.
 - A menu on every transaction row (right-click or the Menu key): details, copy the id, the address or the amount, edit

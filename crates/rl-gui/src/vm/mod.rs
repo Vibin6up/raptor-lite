@@ -2030,6 +2030,10 @@ impl AppVm {
         // P6-V26: the close warning, the Tools review sheet and the
         // destination list close first (each like its own Cancel).
         // P6-V46: the export sheet's picker view, then the sheet.
+        // P6-X143: the activity's wheels' card, before the export's.
+        if self.activity_escape() {
+            return;
+        }
         if self.export_escape() {
             return;
         }
@@ -3436,6 +3440,12 @@ impl AppVm {
                     self.sections.lock.dirty = true;
                     self.lock.apply_lock();
                     self.show_lock();
+                    // P6-X143: the activity's wheels' card closes with the
+                    // lock.
+                    if self.activity.picking() != 0 {
+                        self.activity.set_picking(0);
+                        self.sync_activity();
+                    }
                 }
                 VmResult::Create(res) => {
                     self.sections.onboarding_create.dirty = true;
@@ -4840,6 +4850,118 @@ impl AppVm {
     fn apply_activity_dates(&mut self, dates: activity::Dates) {
         let range = dates.range(&*self.export_zone(), home::unix_now());
         self.activity.set_dates(dates, range);
+    }
+
+    /// The dates list's search line changed (P6-X143): only the options the
+    /// open list shows change (the choice applies when a row is picked).
+    pub fn on_activity_dates_search(&mut self, q: String) {
+        self.note_activity();
+        self.activity.set_dates_search(&q);
+        self.sync_activity();
+    }
+
+    /// A custom day button, or its ✕ (P6-X143): both open the wheels' card
+    /// on their side (the ✕ re-opens it, the export sheet's word for the
+    /// same action).
+    pub fn on_activity_day(&mut self, side: i32, keyboard: bool) {
+        self.note_activity();
+        self.open_activity_date_picker(side, keyboard);
+    }
+
+    /// Open the wheels' card on one side (1 = From, 2 = To): the wheels start
+    /// where the side stands — From at its day, else the oldest loaded row,
+    /// else the genesis; To at its day, else today — clamped to the export's
+    /// bounds (the genesis to today).
+    fn open_activity_date_picker(&mut self, side: i32, keyboard: bool) {
+        if !(1..=2).contains(&side)
+            || !matches!(self.activity.dates(), activity::Dates::Custom { .. })
+        {
+            return;
+        }
+        let now = home::unix_now();
+        let zone = self.export_zone();
+        let today = zone.local_day(now);
+        let (from, to) = match self.activity.dates() {
+            activity::Dates::Custom { from, to } => (from, to),
+            _ => (None, None),
+        };
+        let day = match side {
+            1 => from
+                .or_else(|| self.activity.oldest_timestamp().map(|t| zone.local_day(t)))
+                .unwrap_or(date_pick::GENESIS_DAY),
+            _ => to.unwrap_or(today),
+        }
+        .clamp_to(date_pick::GENESIS_DAY, today.max(date_pick::GENESIS_DAY));
+        let g = self.app.global::<ActivityGlobal>();
+        g.set_pick_year(day.year);
+        g.set_pick_month(day.month);
+        g.set_pick_day(day.day);
+        self.activity.set_picking(u8::try_from(side).unwrap_or(1));
+        self.activity.set_date_focus_key(keyboard);
+        self.sync_activity();
+    }
+
+    /// Done on the wheels' card (P6-X143): the side takes the rolled day; a
+    /// day past the other's makes the other take the same one (both then
+    /// show it), and the choice narrows to the pair.
+    pub fn on_activity_day_done(&mut self, side: i32) {
+        self.note_activity();
+        if self.activity.picking() != u8::try_from(side).unwrap_or(0) {
+            return;
+        }
+        let zone = self.export_zone();
+        let today = zone.local_day(home::unix_now());
+        let g = self.app.global::<ActivityGlobal>();
+        let day = date_pick::Ymd {
+            year: g.get_pick_year(),
+            month: g.get_pick_month(),
+            day: g.get_pick_day(),
+        }
+        .clamp_to(date_pick::GENESIS_DAY, today.max(date_pick::GENESIS_DAY));
+        let (mut from, mut to) = match self.activity.dates() {
+            activity::Dates::Custom { from, to } => (from, to),
+            _ => (None, None),
+        };
+        match side {
+            1 => {
+                from = Some(day);
+                if to.is_some_and(|t| day > t) {
+                    to = Some(day);
+                }
+            }
+            _ => {
+                to = Some(day);
+                if from.is_some_and(|f| day < f) {
+                    from = Some(day);
+                }
+            }
+        }
+        self.activity.set_picking(0);
+        self.activity.set_date_focus_key(false);
+        self.apply_activity_dates(activity::Dates::Custom { from, to });
+        self.ask_first_pages();
+    }
+
+    /// Cancel on the wheels' card (its buttons, the backdrop, Escape): it
+    /// closes without a change.
+    pub fn on_activity_day_cancelled(&mut self) {
+        self.note_activity();
+        if self.activity.picking() != 0 {
+            self.activity.set_picking(0);
+            self.activity.set_date_focus_key(false);
+            self.sync_activity();
+        }
+    }
+
+    /// Escape on the Activity screen (P6-X143): an open wheels' card closes
+    /// first (like the export sheet's picker view).
+    fn activity_escape(&mut self) -> bool {
+        if self.router.current() == Screen::Activity && self.activity.picking() != 0 {
+            self.on_activity_day_cancelled();
+            true
+        } else {
+            false
+        }
     }
 
     /// "See all" on the Futures or Assets page (P6-X142): Activity with only
@@ -9181,6 +9303,35 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_label_changed(move |q| {
         with_vm(&v, |vm| vm.on_activity_label(q.to_string()));
+    });
+    // P6-X143: the dates drop-down (the choice and the list's search line)
+    // and the two custom day buttons / their card.
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_dates_picked(move |i| {
+        with_vm(&v, |vm| vm.on_activity_dates(activity::Dates::from_ui(i)));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_dates_search_edited(move |q| {
+            with_vm(&v, |vm| vm.on_activity_dates_search(q.to_string()));
+        });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_day_picked(move |side, keyboard| {
+            with_vm(&v, |vm| vm.on_activity_day(side, keyboard));
+        });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>()
+        .on_day_cleared(move |side, keyboard| {
+            with_vm(&v, |vm| vm.on_activity_day(side, keyboard));
+        });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_day_done(move |side| {
+        with_vm(&v, |vm| vm.on_activity_day_done(side));
+    });
+    let v = vm.clone();
+    app.global::<ActivityGlobal>().on_day_cancelled(move || {
+        with_vm(&v, |vm| vm.on_activity_day_cancelled());
     });
     let v = vm.clone();
     app.global::<ActivityGlobal>()

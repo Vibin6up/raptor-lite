@@ -130,6 +130,16 @@ pub enum Dates {
     },
 }
 
+/// The drop-down's option texts in `discriminant` order (P6-X143) — the
+/// list the screen's `KitSelect` shows, filtered by its search line.
+pub const DATES_OPTIONS: [&str; 5] = [
+    "All time",
+    "Past 7 days",
+    "Past 30 days",
+    "Year to date",
+    "Custom",
+];
+
 impl Dates {
     /// The drop-down's order.
     #[must_use]
@@ -342,6 +352,15 @@ pub struct ActivityVm {
     /// The date drop-down's choice, and that choice as Unix seconds.
     dates: Dates,
     range: TsRange,
+    /// The dates list's search line (empty = all options shown). The box is
+    /// its only writer — `sync_to_global` never writes it back (P6-V01 rule).
+    dates_search: String,
+    /// The wheels' card open over the list (0 = none, 1 = the From side,
+    /// 2 = the To side); the wallet's lock closes it.
+    picking: u8,
+    /// Whether a key (not the pointer) opened the card — the month wheel
+    /// takes the focus then (the P6-W36 rule).
+    date_focus_key: bool,
     /// The committed label search text ("" = none; overrides the chips while
     /// non-empty). Kept in step with Core's substring search (Fable 020 item
     /// 2): the view filters loaded rows the same way `queries::history` does.
@@ -623,6 +642,75 @@ impl ActivityVm {
     /// Only assets are on (a future switch that is not shown does not count).
     fn only_assets(&self) -> bool {
         self.kinds.assets && !self.kinds.rtm && !(self.kinds.futures && self.had_futures)
+    }
+
+    /// The wheels' card side (0 = closed, 1 = the From side, 2 = the To
+    /// side).
+    #[must_use]
+    pub const fn picking(&self) -> u8 {
+        self.picking
+    }
+
+    /// Open / close the wheels' card over the list (1 = the From side,
+    /// 2 = the To side, 0 = closed — the wallet's lock and Escape close it).
+    pub const fn set_picking(&mut self, side: u8) {
+        self.picking = side;
+    }
+
+    /// Whether a key (not the pointer) opened the card: the month wheel
+    /// takes the focus then (the P6-W36 rule).
+    #[must_use]
+    pub const fn date_focus_key(&self) -> bool {
+        self.date_focus_key
+    }
+
+    /// Remember how the card was opened.
+    pub const fn set_date_focus_key(&mut self, keyboard: bool) {
+        self.date_focus_key = keyboard;
+    }
+
+    /// The dates list's search line (the box is its only writer).
+    pub fn set_dates_search(&mut self, q: &str) {
+        self.dates_search = q.to_owned();
+    }
+
+    /// The options the open list shows: [`DATES_OPTIONS`] filtered by the
+    /// search line (a case-insensitive substring, the label search's rule;
+    /// an empty line shows them all).
+    #[must_use]
+    pub fn dates_options(&self) -> Vec<String> {
+        let needle = self.dates_search.to_lowercase();
+        DATES_OPTIONS
+            .iter()
+            .map(|o| crate::i18n::tr(o).into_owned())
+            .filter(|o| needle.is_empty() || o.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    /// The drop-down button's text (the current choice).
+    #[must_use]
+    pub fn dates_text(&self) -> String {
+        let d = usize::try_from(self.dates().discriminant()).unwrap_or(0);
+        crate::i18n::tr(DATES_OPTIONS[d.min(DATES_OPTIONS.len() - 1)]).into_owned()
+    }
+
+    /// The current choice's position inside the filtered list (`-1` when
+    /// the search hid it).
+    #[must_use]
+    pub fn dates_current_index(&self) -> i32 {
+        let text = self.dates_text();
+        self.dates_options()
+            .iter()
+            .position(|o| *o == text)
+            .and_then(|p| i32::try_from(p).ok())
+            .unwrap_or(-1)
+    }
+
+    /// The oldest loaded row's timestamp (the From wheel's default day when
+    /// no day is set yet — "First transaction").
+    #[must_use]
+    pub fn oldest_timestamp(&self) -> Option<i64> {
+        self.rows.iter().map(|r| r.summary.timestamp).min()
     }
 
     /// Whether the dates and the switches keep this transaction (a search
@@ -1435,6 +1523,39 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
         .map(|l| SharedString::from(crate::i18n::tr(l).into_owned()))
         .collect();
     g.set_legend_lines(ModelRc::from(legend_lines.as_slice()));
+    // P6-X143: the dates drop-down and the two custom days. The search
+    // line is never written back (the box is its only writer, like the
+    // label box above).
+    g.set_selected_dates(vm.dates().discriminant());
+    g.set_dates_text(SharedString::from(vm.dates_text()));
+    g.set_dates_current_index(vm.dates_current_index());
+    let options: Vec<SharedString> = vm
+        .dates_options()
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+    g.set_dates_options(ModelRc::from(options.as_slice()));
+    let (from_word, to_word, from_set, to_set) = match vm.dates() {
+        Dates::Custom { from, to } => (
+            from.map_or_else(
+                || crate::i18n::tr(super::export::FIRST_TRANSACTION).into_owned(),
+                super::export::day_text,
+            ),
+            to.map_or_else(
+                || crate::i18n::tr(super::export::TODAY).into_owned(),
+                super::export::day_text,
+            ),
+            from.is_some(),
+            to.is_some(),
+        ),
+        _ => (String::new(), String::new(), false, false),
+    };
+    g.set_from_day(SharedString::from(from_word));
+    g.set_to_day(SharedString::from(to_word));
+    g.set_from_set(from_set);
+    g.set_to_set(to_set);
+    g.set_date_picking(i32::from(vm.picking()));
+    g.set_date_focus_key(vm.date_focus_key());
 }
 
 #[cfg(test)]
