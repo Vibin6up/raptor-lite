@@ -41,6 +41,11 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 argon2 = { version = "0.6" }
 chacha20poly1305 = { version = "0.11" }
 zeroize = { version = "1.9" }
+# P7-W1c (card-named): AES-256-CBC over Core's encrypted wallet.dat records
+# (crypter.cpp). Pure Rust block cipher (no new C code); already in
+# Cargo.lock through chacha20poly1305. The `zeroize` feature wipes the
+# expanded key schedule on drop (card secret rule).
+aes = { version = "0.9.3", features = ["zeroize"] }
 thiserror = { version = "2" }
 tracing = { version = "0.1" }
 serde = { version = "1" }

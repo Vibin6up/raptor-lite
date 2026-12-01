@@ -17,6 +17,10 @@ rand = { workspace = true }
 # P6-W1 (P3 Fable F3): Zeroizing returns for Mnemonic::words/seed and the
 # dumpwallet secret buffers (already-allowed workspace dep, no new feature).
 zeroize = { workspace = true }
+# P7-W1c (card-named): AES-256-CBC block cipher for Core's encrypted
+# wallet.dat records (crypter.cpp); CBC + PKCS#7 by hand over it. The
+# `zeroize` feature wipes the expanded key schedule on drop.
+aes = { version = "0.9.3", features = ["zeroize"] }
 
 # Vector tests parse test-vectors/keys/*.json (see tests/keys_vectors.rs);
 # ledger tests reach through Ledger::db() to seed addresses (see

@@ -5838,6 +5838,7 @@ dependencies = [
 name = "rl-wallet"
 version = "1.0.0-rc.2"
 dependencies = [
+ "aes",
  "bip39",
  "bitcoin",
  "proptest",

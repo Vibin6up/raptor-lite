@@ -1,0 +1,6 @@
+# P7-W1a: read a Core wallet.dat, part 1: the Berkeley DB file (rl-wallet only).
+crates/rl-wallet/src/import/bdb.rs
+crates/rl-wallet/src/import/mod.rs
+crates/rl-wallet/tests/data/wallet-regtest-plain.dat
+RETRY-NOTES-p7-w1a-bdb.md
+.cards/P7-W1a.*

@@ -42,7 +42,7 @@ use rl_core::spv::FastRestoreStatus;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
 use rl_gui::vm::file_dialog::{NO_DIALOG, ScriptedDialog};
-use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
+use rl_gui::vm::onboarding_import::{OnboardingImportVm, Source, Step};
 use rl_gui::vm::onboarding_restore::{Mode, ScanContext};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
@@ -258,7 +258,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let mut ivm = OnboardingImportVm::new();
         ivm.source_selected(0);
         let req = ivm
-            .begin_import("n", PASSWORD, PASSWORD, "/tmp/dump.txt", "", "")
+            .begin_import("n", PASSWORD, PASSWORD, "/tmp/dump.txt", "", "", "")
             .expect("the dump form is ready");
         assert!(
             matches!(&req.source, RestoreSource::DumpFile(p) if p == Path::new("/tmp/dump.txt")),
@@ -267,7 +267,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let mut ivm = OnboardingImportVm::new();
         ivm.source_selected(1);
         let req = ivm
-            .begin_import("n", PASSWORD, PASSWORD, "", "k-some-wif", "")
+            .begin_import("n", PASSWORD, PASSWORD, "", "k-some-wif", "", "")
             .expect("the WIF form is ready");
         assert!(
             matches!(&req.source, RestoreSource::Wif(w) if w == "k-some-wif"),
@@ -276,7 +276,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let mut ivm = OnboardingImportVm::new();
         ivm.source_selected(2);
         let req = ivm
-            .begin_import("n", PASSWORD, PASSWORD, "", "", "tpub-some-xpub")
+            .begin_import("n", PASSWORD, PASSWORD, "", "", "tpub-some-xpub", "")
             .expect("the xpub form is ready");
         assert!(
             matches!(&req.source, RestoreSource::Xpub(x) if x == "tpub-some-xpub"),
@@ -830,11 +830,13 @@ fn import_form_at(source: i32) -> Rc<rl_gui::App> {
         flush();
     }
     if source != 0 {
-        // The row's `clicked` fires `source-selected(n)`; the wiring runs the
-        // VM update + sync, exactly the UI path.
+        // The row's `clicked` fires `source-selected(n)`; the wiring runs
+        // the VM update + sync, exactly the UI path.
         let row = match source {
             1 => "WIF",
             2 => "xpub",
+            // P7-W3: the fourth row (its title is the accessible label).
+            3 => "Core wallet file",
             _ => unreachable!(),
         };
         ElementHandle::find_by_accessible_label(app.as_ref(), row)
@@ -1136,7 +1138,7 @@ fn importing(mode: i32) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
         let i = v.onboarding_import_mut();
         i.mode_selected(mode);
         i.source_selected(1);
-        i.begin_import("imp", PASSWORD, PASSWORD, "", "Kabc", "")
+        i.begin_import("imp", PASSWORD, PASSWORD, "", "Kabc", "", "")
             .expect("submit");
         let _ = i.apply_import(Ok(rl_core::api::WalletInfo {
             name: "imp".to_owned(),
@@ -1678,12 +1680,19 @@ fn import_form_with_vm(
         let row = match source {
             1 => "WIF",
             2 => "xpub",
+            // P7-W3: the fourth row (its title is the accessible label).
+            3 => "Core wallet file",
             _ => unreachable!(),
         };
-        ElementHandle::find_by_accessible_label(app.as_ref(), row)
-            .next()
-            .expect("the source row")
-            .mock_single_click(PointerEventButton::Left);
+        // At 480×360 the lower rows sit below the fold — scroll the row
+        // into view first (a no-op where it already renders).
+        ui_focus::wheel_to(
+            app.as_ref(),
+            "OnboardingImportScreen::steps-scroll",
+            row,
+            -24.0,
+        )
+        .mock_single_click(PointerEventButton::Left);
         for _ in 0..10 {
             flush();
         }
@@ -1942,6 +1951,467 @@ fn choose_dump_button_is_inside_the_window_at_480() {
     );
 }
 
+// ── P7-W3: the Core wallet file (the fourth source) ────────────────────────
+
+/// P7-W3: the welcome screen's "Restore from a Core wallet file" button
+/// opens the import form on THAT source (the fourth row selected), exactly
+/// as the other import buttons open theirs.
+#[test]
+fn welcome_wallet_file_button_opens_the_form_on_that_source() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingWelcome,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    for _ in 0..10 {
+        flush();
+    }
+    press_btn(&app, "Restore from a Core wallet file");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "the button opens the import form"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").onboarding_import().source_sel(),
+        Source::WalletDat,
+        "the form opens on the wallet file's row"
+    );
+    // A fresh form: nothing typed from another source.
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert_eq!(g.get_dump_path().as_str(), "", "the file row is empty");
+    assert_eq!(
+        g.get_dat_password().as_str(),
+        "",
+        "the password box is empty"
+    );
+}
+
+/// P7-W3: with the wallet file picked the shared file row (its label now
+/// "wallet.dat file path"), the close-Core line, the "Choose wallet file…"
+/// button and the file's own password field (masked, with its toggle) are
+/// there — and the month row is not (the file brings its own dates).
+#[test]
+fn import_form_source3_shows_the_wallet_file_fields_and_not_the_month_row() {
+    let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
+    // The password field is below the 1024×900 fold with the fourth row in;
+    // scroll it into view (the file row, the line and the button ride above it).
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Raptoreum Core password",
+        -24.0,
+    );
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    find("wallet.dat file path"); // the shared file row, the wallet's label
+    find("Choose wallet file…"); // the button follows the source
+    find("Raptoreum Core password"); // the file's own password
+    find("Toggle wallet password visibility"); // its Show / Hide
+    assert!(
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::dat-warn-t")
+            .next()
+            .is_some(),
+        "the close-Core line shows for this source"
+    );
+    assert_month_row(&app, false); // the file brings its dates
+    assert_eq!(
+        vm.lock().expect("vm lock").onboarding_import().source_sel(),
+        Source::WalletDat
+    );
+    assert!(
+        !app.global::<rl_gui::OnboardingImport>().get_dat_revealed(),
+        "the password is masked by default"
+    );
+}
+
+/// P7-W3: the close-Core line is for the wallet file ONLY — the dump's
+/// form (and the key sources') have no such line.
+#[test]
+fn import_form_source0_has_no_wallet_file_warning_line() {
+    let (app, _vm) = import_form_with_vm(0, 1024.0, 900.0);
+    assert!(
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::dat-warn-t")
+            .next()
+            .is_none(),
+        "the close-Core line is only for the wallet file"
+    );
+}
+
+/// P7-W3: the file's password wipes when the source changes (the WIF's
+/// way): the box clears, masks again, and the row leaves the form.
+#[test]
+fn switching_the_source_clears_the_wallet_file_password_and_hides_the_row() {
+    let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Raptoreum Core password",
+        -24.0,
+    );
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    find("Raptoreum Core password").set_accessible_value("C0re#pass");
+    flush();
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dat_password()
+            .as_str(),
+        "C0re#pass",
+        "the typed password reaches the global"
+    );
+    ui_focus::wheel_to(&app, "OnboardingImportScreen::steps-scroll", "WIF", -24.0)
+        .mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert_eq!(
+        g.get_dat_password().as_str(),
+        "",
+        "the box is wiped on the source change"
+    );
+    assert!(!g.get_dat_revealed(), "and masked again");
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Raptoreum Core password")
+            .next()
+            .is_none(),
+        "the row is gone"
+    );
+}
+
+/// P7-W3: leaving the form wipes the password (the WIF's way) and coming
+/// back through the welcome button shows it empty.
+#[test]
+fn leaving_the_form_and_coming_back_shows_the_password_empty() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingWelcome,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::OnboardingImport);
+    for _ in 0..10 {
+        flush();
+    }
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    find("Core wallet file").mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Raptoreum Core password",
+        -24.0,
+    );
+    find("Raptoreum Core password").set_accessible_value("C0re#pass");
+    flush();
+    let g = || app.global::<rl_gui::OnboardingImport>();
+    assert_eq!(g().get_dat_password().as_str(), "C0re#pass");
+
+    // Leave (Escape = the form's Back). The window Escape and the Back
+    // control both fire `AppVm::escape`; the test drives that handler
+    // directly — after a programmatic Flickable scroll the testing backend
+    // keeps the scroll grab, so a dispatched key never reaches the
+    // window's KeyBinding (a backend quirk; the handler is the shared path).
+    vm.lock().expect("vm lock").escape();
+    for _ in 0..10 {
+        flush();
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "leaving the form"
+    );
+    assert_eq!(
+        g().get_dat_password().as_str(),
+        "",
+        "the box is wiped on the leave"
+    );
+
+    // Come back through the welcome button: the box is empty.
+    press_btn(&app, "Restore from a Core wallet file");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "back on the form"
+    );
+    assert_eq!(g().get_dat_password().as_str(), "", "the box shows empty");
+}
+
+/// P7-W3: a wrong password lands red at the password field, with the focus
+/// on it — the file path stays (driven through the VM: no node needed).
+#[test]
+fn wrong_password_lands_red_at_the_field_with_focus_and_the_file_kept() {
+    let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Raptoreum Core password",
+        -24.0,
+    );
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    find("wallet.dat file path").set_accessible_value("/tmp/wallet.dat");
+    find("Raptoreum Core password").set_accessible_value("bad");
+    flush();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.onboarding_import_mut()
+            .begin_import("imp", PASSWORD, PASSWORD, "/tmp/wallet.dat", "", "", "bad")
+            .expect("ready");
+        // Core's refusal arrives over the app's result channel, exactly as
+        // in the running app (the arm marks the section dirty; the pump
+        // syncs it).
+        v.results_sender()
+            .send(vm::VmResult::Import(Err(rl_core::api::CoreError::Other(
+                "wallet.dat: wrong password for the master key".to_string(),
+            ))))
+            .expect("result channel");
+        assert!(v.pump_results(), "the error result is applied");
+    }
+    for _ in 0..10 {
+        flush();
+    }
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert!(
+        !g.get_dat_password_error().as_str().is_empty(),
+        "red at the password field (the core's sentence)"
+    );
+    assert_eq!(g.get_dat_pw_focus_seq(), 1, "the focus sequence bumps");
+    assert_eq!(
+        g.get_dump_path().as_str(),
+        "/tmp/wallet.dat",
+        "the file path stays"
+    );
+    assert_eq!(
+        ui_focus::focused_box(&app).as_deref(),
+        Some("Raptoreum Core password"),
+        "the focus is on the password field"
+    );
+}
+
+/// P7-W3: a damaged / not-a-wallet-file refusal lands red at the FILE row
+/// with the core's sentence — the password field stays clean (no node
+/// needed: the refusal is driven through the VM).
+#[test]
+fn damaged_file_lands_red_at_the_file_row() {
+    let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    find("wallet.dat file path").set_accessible_value("/tmp/wallet.dat");
+    flush();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.onboarding_import_mut()
+            .begin_import("imp", PASSWORD, PASSWORD, "/tmp/wallet.dat", "", "", "")
+            .expect("ready");
+        // Core's refusal arrives over the app's result channel (the arm
+        // marks the section dirty; the pump syncs it).
+        v.results_sender()
+            .send(vm::VmResult::Import(Err(rl_core::api::CoreError::Other(
+                "wallet.dat: the file could not be read (it is not a wallet file)".to_string(),
+            ))))
+            .expect("result channel");
+        assert!(v.pump_results(), "the error result is applied");
+    }
+    for _ in 0..10 {
+        flush();
+    }
+    let g = app.global::<rl_gui::OnboardingImport>();
+    assert!(
+        !g.get_source_error().as_str().is_empty(),
+        "red at the file row (the core's sentence)"
+    );
+    assert_eq!(g.get_source_focus_seq(), 1, "the focus sequence bumps");
+    assert_eq!(
+        g.get_dat_password_error().as_str(),
+        "",
+        "the password field stays clean"
+    );
+    find("wallet.dat file path"); // the row is still there
+}
+
+/// P7-W3: the keyboard order under the shared file row is the field, then
+/// the "Choose wallet file…" button, then the file's password, its Show
+/// toggle, then the form's next field (the first mode card) — one Tab each.
+#[test]
+fn wallet_file_tab_order_field_button_password_toggle_next_field() {
+    let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
+    // Scroll so one viewport holds the whole walk: the file field and the
+    // button ride above the password, "Private" is the form's next field.
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Private",
+        -24.0,
+    );
+
+    let field = ui_focus::control(app.as_ref(), "wallet.dat file path");
+    click(app.as_ref(), &field);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the field");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&field)),
+        "the click focuses the field"
+    );
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the button");
+    let btn = ui_focus::control(app.as_ref(), "Choose wallet file…");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&btn)),
+        "one Tab press lands on the button"
+    );
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the password");
+    // The field itself (the `dat-pw-field` id is the row's layout; the input
+    // renders under its accessible label).
+    let pw = ui_focus::control(app.as_ref(), "Raptoreum Core password");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&pw)),
+        "one more Tab press lands on the password field"
+    );
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the toggle");
+    let toggle = ui_focus::control(app.as_ref(), "Toggle wallet password visibility");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&toggle)),
+        "one more Tab press lands on the Show toggle"
+    );
+    press_key(app.as_ref(), Key::Tab);
+    ui_focus::pump();
+    let ring = ui_focus::one_ring(app.as_ref(), "the next field");
+    let card = ui_focus::control(app.as_ref(), "Private");
+    assert!(
+        ring.marks(&ui_focus::Bx::of(&card)),
+        "one more Tab press lands on the form's next field"
+    );
+}
+
+/// P7-W3: at 480×360 (the smallest supported window) every control of the
+/// wallet file form is reachable by scrolling, and the bar's buttons are
+/// inside the window before and after.
+#[test]
+fn import_form_source3_at_480x360_every_control_is_reachable() {
+    let (app, _vm) = import_form_with_vm(3, 480.0, 360.0);
+    let steps =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    let bar_inside = || {
+        for label in ["Cancel", "Import wallet"] {
+            let btn = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role() != Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("the {label} button of the import bar"));
+            let b = ui_focus::Bx::of(&btn);
+            assert!(
+                b.y >= 0.0 && b.y + b.h <= 360.0,
+                "the {label} button (y {y:.1}, h {h:.1}) is outside the 360 px window",
+                y = b.y,
+                h = b.h
+            );
+            assert!(
+                b.x >= 0.0 && b.x + b.w <= 480.0,
+                "the {label} button (x {x:.1}, w {w:.1}) sticks out of the 480 px window",
+                x = b.x,
+                w = b.w
+            );
+        }
+    };
+    bar_inside();
+    let want = [
+        "Dump file",
+        "WIF",
+        "xpub",
+        "Core wallet file",
+        "wallet.dat file path",
+        "Choose wallet file…",
+        "Raptoreum Core password",
+        "Private",
+    ];
+    // The form opened with the source row scrolled into view (the helper's
+    // pick): back to the top first — the sweep below is one downward pass.
+    for _ in 0..80 {
+        steps.scroll(0.0, 24.0);
+        for _ in 0..10 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
+        }
+        if ElementHandle::find_by_accessible_label(app.as_ref(), "Dump file")
+            .next()
+            .is_some()
+        {
+            break;
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for _ in 0..48 {
+        for label in &want {
+            if !seen.contains(label)
+                && ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                    .next()
+                    .is_some()
+            {
+                seen.push(*label);
+            }
+        }
+        steps.scroll(0.0, -24.0);
+        // Past the wheel's 180 ms glide (the `wheel_to` settle).
+        for _ in 0..10 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
+        }
+    }
+    for label in &want {
+        assert!(
+            seen.contains(label),
+            "{label:?} is not reachable by scrolling at 480×360"
+        );
+    }
+    bar_inside();
+}
+
 // ── P7-S3: the month picker on the import form ───────────────────────────────
 
 /// P7-S3: the restore form's month picker row ("When was it created?") is
@@ -1964,6 +2434,16 @@ fn import_month_row_present_for_wif_source() {
 #[test]
 fn import_month_row_present_for_xpub_source() {
     let (app, _vm) = import_form_with_vm(2, 1024.0, 900.0);
+    // P7-W3: the fourth source row makes the form taller than the 1024×900
+    // fold (the base's three rows left the picker ~72 px inside it), so the
+    // picker is reached by scrolling — the form's Flickable, as at 480×360.
+    // ("Private" is the mode card below it: its label is the dynamic month.)
+    ui_focus::wheel_to(
+        &app,
+        "OnboardingImportScreen::steps-scroll",
+        "Private",
+        -24.0,
+    );
     assert_month_row(&app, true);
 }
 

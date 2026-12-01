@@ -30,7 +30,7 @@ use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::network::{Chain, Params};
 use rl_primitives::tx::RawTx;
 use rl_store::{StoreError, VaultSecrets, WalletDb};
-use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
+use rl_wallet::import::{self, ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{
     GapPolicy, ImportedAccount, KeyError, Keychain, MAX_DERIVATION_INDEX, Mnemonic, WatchOnly,
 };
@@ -45,6 +45,12 @@ use crate::events::EventBus;
 
 /// The only account in v0 (BIP44 account 0).
 pub(crate) const DEFAULT_ACCOUNT: u32 = 0;
+
+/// P7-W2: the largest `wallet.dat` the restore reads — 512 MB, refused by
+/// its declared size BEFORE anything is read (a sparse file trips it
+/// without a single byte of disk). A real Core wallet is kilobytes; the
+/// cap is against a crafted or half-written file, not against real ones.
+pub(crate) const MAX_WALLET_DAT_BYTES: u64 = 512 * 1024 * 1024;
 /// Pseudo-account for imported (non-HD) keys (P4-B5-F1): their `addresses`
 /// rows sit under this account, chain 0, with the key's vault position as
 /// `derivation_index`. Far above any real BIP44 account, so every reader
@@ -362,11 +368,11 @@ impl CoreRuntime {
     // ------------------------------------------------------------------
     // restore (api.rs row 509)
 
-    /// Restore a wallet from any of the four [`RestoreSource`] variants. The
-    /// variant alone decides the source type — no content sniffing:
-    /// words → B2's mnemonic seed; xpub → B2's watch-only; dumpwallet/WIF →
-    /// B3's importers, whose results (labels / birthday / scan ranges) this
-    /// card writes to B1's store.
+    /// Restore a wallet from any of the five [`RestoreSource`] variants.
+    /// The variant alone decides the source type — no content sniffing:
+    /// words → B2's mnemonic seed; xpub → B2's watch-only; dumpwallet /
+    /// `wallet.dat` / WIF → B3's importers, whose results (labels /
+    /// birthday / scan ranges) this card writes to B1's store.
     pub(crate) fn restore_wallet(&mut self, req: &RestoreWallet) -> Result<WalletInfo, CoreError> {
         if self.db.is_some() {
             return Err(CoreError::Other(
@@ -441,63 +447,116 @@ impl CoreRuntime {
                 // Zeroizing — wiped when this arm exits.
                 let bytes = Zeroizing::new(read);
                 let res = import_dump(&bytes, &self.params).map_err(map_import)?;
-
-                // Re-encode the imported WIFs for the vault (deterministic:
-                // same key bytes + compression flag + network → same WIF).
-                let wifs: Vec<Vec<u8>> = res
-                    .imported
-                    .keys()
-                    .map(|k| wif_encode(&k.bytes(), k.is_compressed(), &self.params).into_bytes())
-                    .collect();
-                let (mn, pass) = res
-                    .hd
-                    .as_ref()
-                    .map(|h| {
-                        (
-                            h.mnemonic.words().as_str().as_bytes().to_vec(),
-                            h.passphrase.as_str().as_bytes().to_vec(),
+                self.finish_file_restore(req, res)
+            }
+            RestoreSource::WalletDat { path, password } => {
+                // P7-W2: a Core `wallet.dat` — the BDB file itself, plain
+                // or encrypted. Item 4 finding, as found: there is no
+                // cancel mechanism to wire — `restore_wallet` runs the
+                // import INLINE in the caller's task (this fn), exactly
+                // where the dump import runs (the arm above, ~line 443),
+                // and neither rl-core, rl-cli nor rl-gui carries a cancel
+                // token or a blocking lane (grep `cancel|spawn_blocking`:
+                // none). The importer's progress callback reports and
+                // never cancels (`|_| true`); the seconds-long key
+                // derivation runs here, where the dump import runs. A
+                // refused or failed import leaves no wallet file: the
+                // importer runs BEFORE `open_restored_db`, and every
+                // failure after it discards the files (see
+                // `finish_file_restore`).
+                //
+                // Item 3: the file is judged by its SIZE before anything
+                // is read (a sparse file is refused by its declared
+                // length, nothing is touched on disk), then read whole —
+                // CAPPED at the limit + 1 — into a Zeroizing buffer,
+                // wiped when the arm exits. P7-W3: `symlink_metadata` (the
+                // link itself, never its target) and a regular-file
+                // check: a FIFO would hang the read forever and `/dev/zero`
+                // (or a link to it) has length 0 but fills the memory, so
+                // anything that isn't a regular file is refused at once
+                // — the link's own type refuses it too (no link is
+                // followed). The typed sentences carry no path (no user
+                // name can reach a log).
+                let meta = std::fs::symlink_metadata(path).map_err(|_| {
+                    CoreError::Other("wallet.dat: the file could not be found".to_string())
+                })?;
+                if meta.is_dir() {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the path is a folder, not a wallet file".to_string(),
+                    ));
+                }
+                if !meta.file_type().is_file() {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the path isn't a file".to_string(),
+                    ));
+                }
+                if meta.len() > MAX_WALLET_DAT_BYTES {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                            .to_string(),
+                    ));
+                }
+                let mut f = std::fs::File::open(path).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        CoreError::Other(
+                            "wallet.dat: the file could not be read (no permission)".to_string(),
                         )
-                    })
-                    .unwrap_or_default();
-                let mut secrets = VaultSecrets::new(mn, pass, wifs);
-
-                let (db, db_path) = self.open_restored_db(&req.name)?;
-                let r = persist_dump_restore(
-                    &db,
-                    req.password.as_bytes(),
+                    } else {
+                        CoreError::Other("wallet.dat: the file could not be read".to_string())
+                    }
+                })?;
+                // A file that GROWS past the limit after the check above
+                // is refused too: the read is capped, and a cap-exceeding
+                // result comes back as the same too-large sentence.
+                let mut limited = std::io::Read::take(&mut f, MAX_WALLET_DAT_BYTES + 1);
+                let mut read = Vec::new();
+                std::io::Read::read_to_end(&mut limited, &mut read).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        CoreError::Other(
+                            "wallet.dat: the file could not be read (no permission)".to_string(),
+                        )
+                    } else {
+                        CoreError::Other("wallet.dat: the file could not be read".to_string())
+                    }
+                })?;
+                if read.len() > MAX_WALLET_DAT_BYTES as usize {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                            .to_string(),
+                    ));
+                }
+                let bytes = Zeroizing::new(read);
+                // The file's OWN passphrase (Core's lock on it) — NOT the
+                // new wallet's vault password, which arrives in
+                // `req.password`. An encrypted file with none is refused
+                // BEFORE the KDF rounds: the importer treats an empty
+                // password as just another wrong one, so "it needs a
+                // password" has to come from here (the pre-check reads the
+                // file's structure only — no key material, no KDF).
+                let pw = password.as_ref().cloned();
+                if pw.is_none() && import::wallet_dat_is_encrypted(&bytes).map_err(map_import)? {
+                    return Err(CoreError::Other(
+                        "wallet.dat: the file is locked and a password is needed to open it"
+                            .to_string(),
+                    ));
+                }
+                // The importer's typed errors map one to one through
+                // `map_import` (wrong password; not a wallet file; damaged
+                // or not fully written while Core has it open; unsupported
+                // kinds — see the pinned test in core.rs).
+                let res = import::import_wallet_dat(
+                    &bytes,
                     &self.params,
-                    &res,
-                    &mut secrets,
-                );
-                if let Err(e) = r {
-                    discard_wallet_files(&db_path);
-                    return Err(e);
-                }
-                if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
-                    discard_wallet_files(&db_path);
-                    return Err(e);
-                }
-                // The importer's own birthday (derived from the file's
-                // account timestamps) stands unless the request carries an
-                // explicit one, which takes precedence (decision 4).
-                write_restore_birthday(&db, &db_path, req.birthday)?;
-
-                // Rebuild the keychain from the restored HD section (B3
-                // already cross-checked mnemonic ↔ seed ↔ xprv ↔ xpub).
-                let keychain = res
-                    .hd
-                    .as_ref()
-                    .map(|h| {
-                        Keychain::from_mnemonic(&h.mnemonic, h.passphrase.as_str(), &self.params)
-                            .map_err(map_key)
-                    })
-                    .transpose()?;
-                self.activate(db, &req.name, keychain, Some(res.imported), secrets)?;
-                let mut info = self.wallet_info(&req.name, None)?;
-                // Fable F6 / card P3-H10 decision 2: surface the restore
-                // warning lines (missing accounts, un-restored P2SH
-                // scripts) in the CLI result.
-                info.warnings = res.warnings;
+                    pw.as_ref().map(|p| p.as_str()).unwrap_or(""),
+                    |_| true,
+                )
+                .map_err(map_import)?;
+                let mut info = self.finish_file_restore(req, res)?;
+                // Always carried for this source (card P7-W2): the
+                // imported wallet and Core's own wallet diverge from now
+                // on.
+                info.warnings
+                    .push(crate::api::WALLET_DAT_ONE_WALLET_WARNING.to_string());
                 Ok(info)
             }
             RestoreSource::Wif(wif) => {
@@ -524,6 +583,80 @@ impl CoreRuntime {
                 self.wallet_info(&req.name, None)
             }
         }
+    }
+
+    /// P7-W2: the tail shared by the dump-file and the `wallet.dat`
+    /// restores — both run a B3 importer on the file content and then the
+    /// SAME persistence, which this helper factors out of the dump arm so
+    /// the two sources share it (no copy): re-encode the imported WIFs,
+    /// persist the vault payload + labels + scan ranges + birthday,
+    /// rebuild the keychain from the HD section, activate, and report —
+    /// the importer's warning lines included. The file was parsed BEFORE
+    /// any file was created (in the arm that called), so a failed persist
+    /// discards the files and the store ends up untouched: a refused,
+    /// failed or cancelled import leaves no wallet file.
+    fn finish_file_restore(
+        &mut self,
+        req: &RestoreWallet,
+        res: import::ImportResult,
+    ) -> Result<WalletInfo, CoreError> {
+        // Re-encode the imported WIFs for the vault (deterministic:
+        // same key bytes + compression flag + network → same WIF).
+        let wifs: Vec<Vec<u8>> = res
+            .imported
+            .keys()
+            .map(|k| wif_encode(&k.bytes(), k.is_compressed(), &self.params).into_bytes())
+            .collect();
+        let (mn, pass) = res
+            .hd
+            .as_ref()
+            .map(|h| {
+                (
+                    h.mnemonic.words().as_str().as_bytes().to_vec(),
+                    h.passphrase.as_str().as_bytes().to_vec(),
+                )
+            })
+            .unwrap_or_default();
+        let mut secrets = VaultSecrets::new(mn, pass, wifs);
+
+        let (db, db_path) = self.open_restored_db(&req.name)?;
+        let r = persist_dump_restore(
+            &db,
+            req.password.as_bytes(),
+            &self.params,
+            &res,
+            &mut secrets,
+        );
+        if let Err(e) = r {
+            discard_wallet_files(&db_path);
+            return Err(e);
+        }
+        if let Err(e) = persist_scan_from(&db, self.cfg.network, true) {
+            discard_wallet_files(&db_path);
+            return Err(e);
+        }
+        // The importer's own birthday (derived from the file's account
+        // timestamps) stands unless the request carries an explicit one,
+        // which takes precedence (decision 4).
+        write_restore_birthday(&db, &db_path, req.birthday)?;
+
+        // Rebuild the keychain from the restored HD section (B3 already
+        // cross-checked mnemonic ↔ seed ↔ xprv ↔ xpub).
+        let keychain = res
+            .hd
+            .as_ref()
+            .map(|h| {
+                Keychain::from_mnemonic(&h.mnemonic, h.passphrase.as_str(), &self.params)
+                    .map_err(map_key)
+            })
+            .transpose()?;
+        self.activate(db, &req.name, keychain, Some(res.imported), secrets)?;
+        let mut info = self.wallet_info(&req.name, None)?;
+        // Fable F6 / card P3-H10 decision 2: surface the restore warning
+        // lines (missing accounts, un-restored P2SH scripts) in the CLI
+        // result.
+        info.warnings = res.warnings;
+        Ok(info)
     }
 
     // ------------------------------------------------------------------
@@ -2239,11 +2372,13 @@ fn now_unix_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{CreateWallet, RestoreSource, RestoreWallet, SecretString};
+    use crate::api::{
+        CreateWallet, RestoreSource, RestoreWallet, SecretString, WALLET_DAT_ONE_WALLET_WARNING,
+    };
     use crate::core::{shutdown, start, test_reset, with_runtime};
     use rl_primitives::network::{Chain, Params};
     use rl_store::testing::temp_dir;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// BIP39 vector #1 (published test vector, not a live seed).
     const M12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -2711,6 +2846,537 @@ mod tests {
 
         shutdown();
         test_reset();
+    }
+
+    // ── P7-W2: restoring from a Core `wallet.dat` file ────────────────
+
+    /// The committed encrypted fixture's throwaway password (a test
+    /// password from the W1c card, not a real secret — it exists only in
+    /// the test).
+    const FIXTURE_DAT_PW: &str = "w1c-regtest-throwaway-2026";
+
+    /// The two committed fixtures — the same files the rl-wallet importer
+    /// tests read (plain from the W1b card, encrypted from W1c; both real
+    /// Core regtest `wallet.dat`s).
+    fn wallet_dat_fixture(name: &str) -> PathBuf {
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rl-wallet/tests/data/"
+        ))
+        .join(name)
+    }
+
+    /// The addresses the file's own keys hold (self-consistent: each key's
+    /// stored address derives from the key itself — the W1b/W1c importer
+    /// tests pin exactly that).
+    fn fixture_addresses(name: &str, password: &str) -> BTreeSet<String> {
+        let bytes = std::fs::read(wallet_dat_fixture(name)).expect("fixture reads");
+        let file = rl_wallet::import::parse_wallet_dat(
+            &bytes,
+            &Params::for_chain(Chain::Regtest),
+            password,
+            |_| true,
+        )
+        .expect("fixture parses");
+        file.keys.iter().map(|k| k.address.clone()).collect()
+    }
+
+    /// What the restored wallet REACHES: every derived index below the
+    /// restored counters (both chains, account 0) plus every imported
+    /// key's address — the union a dump restore of this file would give.
+    fn restored_addresses(rt: &CoreRuntime) -> BTreeSet<String> {
+        let params = &rt.params;
+        let mut out = BTreeSet::new();
+        if let Some(w) = rt.watch_only.as_ref() {
+            let wo = WatchOnly::from_xpub(&w.root().to_string(), 0, params).expect("wo");
+            let db = rt.db.as_ref().expect("db");
+            let count = |side: &str| -> u32 {
+                db.settings_get(&format!("counter/0/{side}"))
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            for i in 0..count("external") {
+                out.insert(wo.address(false, i, params).expect("addr"));
+            }
+            for i in 0..count("internal") {
+                out.insert(wo.address(true, i, params).expect("addr"));
+            }
+        }
+        if let Some(imp) = rt.imported.as_ref() {
+            for k in imp.keys() {
+                out.insert(k.address(params).expect("addr"));
+            }
+        }
+        out
+    }
+
+    fn encrypted_dat_req(name: &str, password: Option<&str>) -> RestoreWallet {
+        RestoreWallet {
+            name: name.to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: wallet_dat_fixture("wallet-regtest-encrypted.dat"),
+                password: password.map(pw),
+            },
+            birthday: None,
+        }
+    }
+
+    #[test]
+    fn restore_wallet_dat_encrypted_reaches_the_script_addresses() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-enc");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let req = encrypted_dat_req("w1c", Some(FIXTURE_DAT_PW));
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        with_runtime(|rt| {
+            let want = fixture_addresses("wallet-regtest-encrypted.dat", FIXTURE_DAT_PW);
+            let got = restored_addresses(rt);
+            assert!(!want.is_empty(), "the fixture has keys");
+            assert!(
+                want.is_subset(&got),
+                "every file address is reachable; missing {:?}",
+                want.difference(&got)
+            );
+            // The fixture is not HD (the importer carries its keys as
+            // imported WIFs, no keychain and no counters): the restored
+            // wallet's reachable addresses are EXACTLY the file's own —
+            // the same addresses a `dumpwallet` restore of the file would
+            // import, no more and no less.
+            assert_eq!(
+                got, want,
+                "the restore reaches exactly the file's addresses"
+            );
+            Ok(())
+        })
+        .expect("check");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_plain_reaches_the_file_addresses_and_ignores_a_password() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-plain");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "w1b".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: wallet_dat_fixture("wallet-regtest-plain.dat"),
+                // A password on a PLAIN file is ignored — Core ignores it
+                // too: without a ckey row there is no lock to unlock, so
+                // nothing ever reads the value.
+                password: Some(pw("an-irrelevant-file-password")),
+            },
+            birthday: None,
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        with_runtime(|rt| {
+            let want = fixture_addresses("wallet-regtest-plain.dat", "");
+            let got = restored_addresses(rt);
+            assert!(!want.is_empty(), "the fixture has keys");
+            assert!(
+                want.is_subset(&got),
+                "every file address is reachable; missing {:?}",
+                want.difference(&got)
+            );
+            // Same non-HD shape as the encrypted fixture: the reachable
+            // addresses are exactly the file's own.
+            assert_eq!(
+                got, want,
+                "the restore reaches exactly the file's addresses"
+            );
+            Ok(())
+        })
+        .expect("check");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_reopens_with_the_new_password() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-reopen");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.restore_wallet(&encrypted_dat_req("reopen", Some(FIXTURE_DAT_PW))))
+            .expect("restore");
+        // The NEW (vault) password opens the restored wallet...
+        with_runtime(|rt| {
+            rt.unlock(TEST_PW.as_bytes())
+                .expect("the new password opens it");
+            rt.lock();
+            // ...and the Core file's OWN password does not.
+            assert_eq!(
+                rt.unlock(FIXTURE_DAT_PW.as_bytes()),
+                Err(CoreError::WrongPassword)
+            );
+            Ok(())
+        })
+        .expect("check");
+        shutdown();
+        test_reset();
+        // After a restart the wallet is found again and opens with the new
+        // password (not the file's).
+        start(cfg(dir, Chain::Regtest)).expect("restart");
+        with_runtime(|rt| {
+            rt.unlock(TEST_PW.as_bytes())
+                .expect("the new password reopens it");
+            Ok(())
+        })
+        .expect("check");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_wrong_core_password_is_typed_and_leaves_no_wallet_file() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-wrongpw");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let req = encrypted_dat_req("wrong", Some("definitely-not-the-file-password"));
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+        assert_eq!(
+            err,
+            CoreError::Other("wallet.dat: wrong password".to_string()),
+            "typed wrong password"
+        );
+        // The import failed before the persist step — the wallet FILE is
+        // never written (nothing openable is left behind).
+        assert!(
+            !dir.join("wallets").join("wrong.sqlite").exists(),
+            "no wallet file on a wrong password"
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_encrypted_without_password_is_typed_and_leaves_no_wallet_file() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-nopw");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let req = encrypted_dat_req("nopw", None);
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+        assert_eq!(
+            err,
+            CoreError::Other(
+                "wallet.dat: the file is locked and a password is needed to open it".to_string()
+            )
+        );
+        assert!(
+            !dir.join("wallets").join("nopw.sqlite").exists(),
+            "no wallet file when the password is missing"
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_truncated_file_is_typed_and_leaves_no_wallet_file() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-trunc");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        // Cut the encrypted fixture mid-page (a torn write): the importer
+        // cannot read it, and the wallet file is never written.
+        let bytes =
+            std::fs::read(wallet_dat_fixture("wallet-regtest-encrypted.dat")).expect("read");
+        let truncated = dir.join("cut.dat");
+        std::fs::write(&truncated, &bytes[..bytes.len() - 128]).expect("write");
+        let req = RestoreWallet {
+            name: "cut".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: truncated,
+                password: Some(pw(FIXTURE_DAT_PW)),
+            },
+            birthday: None,
+        };
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+        // The importer's BDB reader hits the torn end: the typed
+        // "wallet.dat file: …" sentence (the importer's own detail), not a
+        // panic.
+        match &err {
+            CoreError::Other(m) => assert!(
+                m.starts_with("wallet.dat file: "),
+                "a cut file is the importer's typed file error, got {m}"
+            ),
+            other => panic!("expected the importer's typed file error, got {other:?}"),
+        }
+        assert!(
+            !dir.join("wallets").join("cut.sqlite").exists(),
+            "no wallet file on a truncated input"
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_folder_is_a_typed_file_error() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-folder");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "folder".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: dir, // the data directory itself — a folder
+                password: None,
+            },
+            birthday: None,
+        };
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+        assert_eq!(
+            err,
+            CoreError::Other("wallet.dat: the path is a folder, not a wallet file".to_string())
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn restore_wallet_dat_fifo_and_dev_zero_link_are_refused_at_once() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-fifo");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        // A FIFO has length 0 and would HANG the read forever; a link to
+        // /dev/zero has length 0 too and would FILL the memory. Both are
+        // refused by the regular-file check — at once, before any read —
+        // and no wallet file is written.
+        let fifo = dir.join("pipe.dat");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "the fifo is created");
+        let zero_link = dir.join("zero.dat");
+        std::os::unix::fs::symlink("/dev/zero", &zero_link).expect("link");
+        for (name, path) in [("fifo", fifo), ("zero link", zero_link)] {
+            let req = RestoreWallet {
+                name: "nonfile".to_string(),
+                password: pw(TEST_PW),
+                source: RestoreSource::WalletDat {
+                    path,
+                    password: None,
+                },
+                birthday: None,
+            };
+            let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+            assert_eq!(
+                err,
+                CoreError::Other("wallet.dat: the path isn't a file".to_string()),
+                "the {name} is refused at once"
+            );
+        }
+        assert!(
+            !dir.join("wallets").join("nonfile.sqlite").exists(),
+            "no wallet file after a refused non-file"
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_missing_file_is_a_typed_error() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-missing");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "missing".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: dir.join("no-such-file.dat"),
+                password: None,
+            },
+            birthday: None,
+        };
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+        assert_eq!(
+            err,
+            CoreError::Other("wallet.dat: the file could not be found".to_string())
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn restore_wallet_dat_non_utf8_path_passes_through_and_names_nothing() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let _g = guard();
+        let dir = new_dir("w2-dat-osstr");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        // A file name that is not valid UTF-8 arrives as an OsStr (the api
+        // takes PathBuf) and passes through untouched — the typed error
+        // carries no part of the name (no user name in logs).
+        let weird = dir.join(OsStr::from_bytes(b"wei\xc3\x28rd.dat"));
+        let req = RestoreWallet {
+            name: "osstr".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: weird,
+                password: None,
+            },
+            birthday: None,
+        };
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("typed error");
+        assert_eq!(
+            err,
+            CoreError::Other("wallet.dat: the file could not be found".to_string()),
+            "non-UTF-8 paths reach the file lookup"
+        );
+        assert!(
+            !err.to_string().contains("wei"),
+            "the error names no part of the path"
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_over_half_gigabyte_is_refused_by_size_without_reading() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-huge");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        // A SPARSE file: one byte past the 512 MiB cap as declared size,
+        // zero bytes on disk. The size check refuses before any read —
+        // the import never sees it, and no wallet file is written.
+        let huge = dir.join("huge.dat");
+        let f = std::fs::File::create(&huge).expect("create");
+        f.set_len(MAX_WALLET_DAT_BYTES + 1).expect("set len");
+        let req = RestoreWallet {
+            name: "huge".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::WalletDat {
+                path: huge,
+                password: None,
+            },
+            birthday: None,
+        };
+        let err = with_runtime(|rt| rt.restore_wallet(&req)).expect_err("refused by size");
+        assert_eq!(
+            err,
+            CoreError::Other(
+                "wallet.dat: the file is larger than 512 MB and is refused without reading it"
+                    .to_string()
+            )
+        );
+        assert!(!dir.join("wallets").join("huge.sqlite").exists());
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_labels_and_birthday_arrive() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-labels");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.restore_wallet(&encrypted_dat_req("labels", Some(FIXTURE_DAT_PW))))
+            .expect("restore");
+        with_runtime(|rt| {
+            // The label(s) the file carried arrive in the address book as
+            // `own` rows on the file's own addresses (an import label
+            // names the wallet's own address, never a contact).
+            let book = address_book(rt);
+            let file_addrs = fixture_addresses("wallet-regtest-encrypted.dat", FIXTURE_DAT_PW);
+            let own_labeled: Vec<_> = book
+                .iter()
+                .filter(|(_, (l, k))| k == "own" && !l.is_empty())
+                .collect();
+            assert!(!own_labeled.is_empty(), "a label arrived: {book:?}");
+            for (a, _) in &own_labeled {
+                assert!(
+                    file_addrs.contains(a.as_str()),
+                    "the labeled address is the file's: {a}"
+                );
+            }
+            // The file's earliest key time minus a day becomes the restored
+            // birthday (the shared persist writes it).
+            let db = rt.db.as_ref().expect("db");
+            let b = db
+                .settings_get("birthday")
+                .expect("get")
+                .expect("the birthday arrives")
+                .parse::<i64>()
+                .expect("unix seconds");
+            assert!(b > 0, "a positive birthday, got {b}");
+            Ok(())
+        })
+        .expect("check");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_result_carries_the_one_wallet_warning() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-warn");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let info =
+            with_runtime(|rt| rt.restore_wallet(&encrypted_dat_req("warn", Some(FIXTURE_DAT_PW))))
+                .expect("restore");
+        assert!(
+            info.warnings
+                .iter()
+                .any(|w| w == WALLET_DAT_ONE_WALLET_WARNING),
+            "the one-wallet warning rides the result: {:?}",
+            info.warnings
+        );
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn restore_wallet_dat_secrets_never_land_on_disk_or_in_errors() {
+        let _g = guard();
+        let dir = new_dir("w2-dat-secret");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.restore_wallet(&encrypted_dat_req("secret", Some(FIXTURE_DAT_PW))))
+            .expect("restore");
+        shutdown();
+        test_reset();
+        // The vault password (TEST_PW) and the Core file password
+        // (FIXTURE_DAT_PW) appear NOWHERE in the store's bytes.
+        let mut found = Vec::new();
+        let mut stack = vec![dir.as_path().to_owned()];
+        while let Some(p) = stack.pop() {
+            let md = match std::fs::metadata(&p) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if md.is_dir() {
+                stack.extend(
+                    std::fs::read_dir(&p)
+                        .expect("read dir")
+                        .flatten()
+                        .map(|e| e.path()),
+                );
+            } else {
+                let bytes = std::fs::read(&p).expect("read");
+                let hay = String::from_utf8_lossy(&bytes);
+                for secret in [TEST_PW, FIXTURE_DAT_PW] {
+                    if hay.contains(secret) {
+                        found.push(format!("{p:?} contains a password"));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:?}");
+        // And neither password appears in the typed error texts.
+        for msg in [
+            "wallet.dat: wrong password",
+            "wallet.dat: the file is locked and a password is needed to open it",
+            "wallet.dat: the path is a folder, not a wallet file",
+            "wallet.dat: the file could not be found",
+            "wallet.dat: the file is larger than 512 MB and is refused without reading it",
+        ] {
+            assert!(!msg.contains(TEST_PW));
+            assert!(!msg.contains(FIXTURE_DAT_PW));
+        }
     }
 
     #[test]

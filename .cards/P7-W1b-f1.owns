@@ -1,0 +1,12 @@
+# P7-W1b-f1: the six findings on the wallet.dat importer (F1 overflow, F2 name/purpose prefixes, F3 birthday, F4 locator version, F5 0xFF arm, F6 Zeroizing scalars).
+# Superset: this branch also carries P7-W1a and P7-W1b; the owned-check
+# diffs the whole branch vs main, so their files are declared here too.
+crates/rl-wallet/src/import/wallet_dat.rs
+crates/rl-wallet/src/import/errors.rs
+crates/rl-wallet/src/import/dumpwallet.rs
+crates/rl-wallet/src/import/mod.rs
+crates/rl-wallet/src/import/bdb.rs
+crates/rl-wallet/tests/data/wallet-regtest-plain.dat
+.cards/P7-W1a.*
+.cards/P7-W1b.*
+.cards/P7-W1b-f1.*

@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the label, open the explorer.
 - The Futures page shows the five newest futures you received or sent, and says when none is locked.
 - The welcome screen has **Import a dump file** beside **Import a private key**.
+- **Restore from a Core wallet file**: the import form takes Raptoreum Core's `wallet.dat`,
+  plain or encrypted with its own password.
 - Choose the dump file with the system's file dialog.
 - The import form asks when a private key or an xpub was created, so the scan can start there instead of at the first
   block.

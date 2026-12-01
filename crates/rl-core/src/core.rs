@@ -320,9 +320,10 @@ fn import_error_beginnings_are_pinned() {
     // P6-X127: the GUI maps each `ImportError` beginning to a fixed sentence
     // (never the raw text, which could hold the pasted input). Pin every
     // variant's beginning here so a changed `Display` in rl-wallet breaks
-    // this test.
+    // this test. P7-W2: every variant — the dump-file ten plus the
+    // wallet.dat fourteen — is listed, one to one.
     use rl_wallet::import::ImportError;
-    let cases: [(ImportError, &str); 10] = [
+    let cases: [(ImportError, &str); 24] = [
         (ImportError::InvalidUtf8 { offset: 10 }, "dump file is not"),
         (
             ImportError::MalformedLine {
@@ -381,6 +382,61 @@ fn import_error_beginnings_are_pinned() {
         (
             ImportError::ScriptAddressMismatch { line: 6 },
             "script address mismatch at line ",
+        ),
+        (
+            ImportError::BdbFile {
+                detail: "truncated file, or a page or item runs past the end".into(),
+            },
+            "wallet.dat file: ",
+        ),
+        (
+            ImportError::MalformedRecord { rtype: "key" },
+            "wallet.dat record of type",
+        ),
+        (ImportError::WrongPassword, "wallet.dat: wrong password"),
+        (
+            ImportError::DuplicateMkey { id: 7 },
+            "wallet.dat carries two master-key records",
+        ),
+        (
+            ImportError::UnsupportedMethod { method: 1 },
+            "wallet.dat master-key record uses unsupported derivation method",
+        ),
+        (
+            ImportError::BadKdfIterations { iterations: 0 },
+            "wallet.dat master-key record has an unusable iteration count",
+        ),
+        (ImportError::Cancelled, "wallet.dat import cancelled"),
+        (
+            ImportError::MixedKeyCkey,
+            "wallet.dat carries both plain key and ckey records",
+        ),
+        (
+            ImportError::Wkey,
+            "wallet.dat carries an unsupported wkey record",
+        ),
+        (
+            ImportError::TooNew {
+                minversion: 130_000,
+                latest: 120_200,
+            },
+            "wallet.dat requires features newer than this build",
+        ),
+        (
+            ImportError::KeyCorrupt,
+            "wallet.dat key record carries a corrupt private key",
+        ),
+        (
+            ImportError::KeyPubkeyMismatch,
+            "wallet.dat key record: derived public key does not match",
+        ),
+        (
+            ImportError::KeyHashMismatch,
+            "wallet.dat key record: stored hash does not match",
+        ),
+        (
+            ImportError::HdCorrupt,
+            "wallet.dat hdchain record is damaged",
         ),
     ];
     for (e, beginning) in cases {
