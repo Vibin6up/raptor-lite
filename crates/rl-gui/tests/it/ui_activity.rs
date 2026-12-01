@@ -111,15 +111,6 @@ fn coin(asset_id: &str, name: &str) -> AssetBalance {
 }
 
 /// The app on Activity with the VM wired (node-less: no `Core`).
-/// Set the Activity label search box (click-rule 2: direct writes to a
-/// Slint global are only allowed inside the allowlisted helper modules —
-/// this one serves the ui_futures "see all" test, whose file is outside
-/// the allowlist).
-pub fn activity_label_query(app: &Rc<rl_gui::App>, query: &str) {
-    app.global::<rl_gui::Activity>()
-        .set_label_query(query.into());
-}
-
 fn app_on_activity() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
@@ -2684,9 +2675,9 @@ fn activity_dates_past7_narrows_the_query_and_the_empty_list_says_so() {
 
 /// Pick "Custom", open the From side, roll the month wheel back a month with
 /// the keyboard, Done: the button shows the day and the query carries it.
-/// The ✕ reopens the same side; Escape closes the card without a change.
+/// Escape closes the card without a change; the ✕ clears the day.
 #[test]
-fn activity_dates_custom_picks_from_with_the_wheel_then_reopens_and_escapes() {
+fn activity_dates_custom_picks_from_with_the_wheel_escapes_and_clears() {
     let (app, vm) = app_on_activity();
     vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
     // Today rolls to the real date — otherwise the wheels are pinned to the
@@ -2764,15 +2755,16 @@ fn activity_dates_custom_picks_from_with_the_wheel_then_reopens_and_escapes() {
         "the row is newer than the From day"
     );
 
-    // The ✕ reopens the same side.
-    click(&app, "Open the start date");
-    settle();
+    // "Custom" picked again keeps the day.
+    pick_dates_option(&app, "Custom");
     assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Start date")
-            .next()
-            .is_some(),
-        "the ✕ reopens the card"
+        box_of(&app, &format!("From: {shown}")).is_some(),
+        "the day is kept"
     );
+
+    // The day's button opens the card on it.
+    click(&app, &format!("From: {shown}"));
+    settle();
     assert_eq!(
         vm.lock().expect("vm lock").activity().picking(),
         1,
@@ -2797,6 +2789,56 @@ fn activity_dates_custom_picks_from_with_the_wheel_then_reopens_and_escapes() {
         box_of(&app, &format!("From: {shown}")).is_some(),
         "the day is kept"
     );
+
+    // The ✕ clears the day: no card, the side is open again.
+    click(&app, "Clear start date");
+    settle();
+    assert_eq!(vm.lock().expect("vm lock").activity().picking(), 0);
+    assert!(
+        box_of(&app, "From: First transaction").is_some(),
+        "the side is open again"
+    );
+    let q = vm
+        .lock()
+        .expect("vm lock")
+        .activity()
+        .page_query(&None::<rl_gui::vm::activity::AssetRef>, None);
+    assert_eq!(q.from, None, "no bound is left");
+}
+
+/// Rows of a searched list stand for their own choice, not for their place
+/// in the whole list, and the next open shows every choice again.
+#[test]
+fn activity_dates_a_searched_row_picks_its_own_choice() {
+    let (app, vm) = app_on_activity();
+    click(&app, "Dates");
+    settle();
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search Dates")
+        .next()
+        .expect("the list's search line");
+    search.set_accessible_value("year");
+    settle();
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().dates_options(),
+        ["Year to date"]
+    );
+    click(&app, "Year to date");
+    settle();
+    assert_eq!(
+        vm.lock()
+            .expect("vm lock")
+            .activity()
+            .dates()
+            .discriminant(),
+        3,
+        "the row's own choice"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().dates_options().len(),
+        5,
+        "the search line is empty again"
+    );
+    assert_eq!(activity(&app).get_dates_search().as_str(), "");
 }
 
 /// From after To: the side just set wins, and both buttons show the same

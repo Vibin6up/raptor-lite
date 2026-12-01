@@ -103,9 +103,9 @@ export global Activity {
     in property<string> dates-text: "";
     in property<[string]> dates-options;
     in property<int> dates-current-index: -1;
-    // The dates list's search line ("" = all options): the box is its
-    // only writer — the VM never writes it back (the label-query rule).
-    // P6-X143: a KindSwitches reports its laid-out width here, so the
+    // The dates list's search line ("" = all options): the box writes it, a
+    // picked row empties it (the VM).
+    // A KindSwitches reports its laid-out width here, so the
     // FilterRow compares it with the page width (a component instance's
     // own preferred-width reads 0 in 1.18.1; its allocated width is the
     // measured one).
@@ -135,8 +135,8 @@ export global Activity {
     // A custom day button was pressed (side 1 = From, 2 = To; the second
     // argument: a key did it).
     callback day-picked(int, bool);
-    // A side's ✕ was pressed (it re-opens the card on that side).
-    callback day-cleared(int, bool);
+    // A side's ✕ was pressed (the side is open again).
+    callback day-cleared(int);
     // Done on the wheels' card (side 1 = From, 2 = To).
     callback day-done(int);
     // Cancel on the wheels' card (its buttons, the backdrop, Escape).
@@ -414,17 +414,19 @@ export component ActivityScreen inherits Rectangle {
             horizontal-stretch: 1;
         }
 
-        // P6-X143: "Custom" picked — the two days under the row, each the
-        // export sheet's side row (its name, the day button, and the ✕ that
-        // opens it again once a day is set).
-        if Activity.selected-dates == 4: VerticalLayout {
-            width: parent.width;
-            spacing: Theme.s2;
+        // P6-X143: "Custom" picked — the two days under the row, side by side
+        // as on the export sheet: its name, the day button, and the ✕ that
+        // clears a day.
+        if Activity.selected-dates == 4: days := HorizontalLayout {
+            alignment: start;
+            spacing: Theme.s4;
+            property <length> side-w: min(240px, (filter-row.width - Theme.s4) / 2);
 
             from-row := ExportSideRow {
+                width: days.side-w;
                 name: @tr("From");
                 text: Activity.from-day;
-                clear-text: @tr("Open the start date");
+                clear-text: @tr("Clear start date");
                 set: Activity.from-set;
                 side: 1;
                 focus-on-init: false;
@@ -435,14 +437,15 @@ export component ActivityScreen inherits Rectangle {
                     Activity.day-picked(s, k);
                 }
                 clear-pressed(s, k) => {
-                    Activity.day-cleared(s, k);
+                    Activity.day-cleared(s);
                 }
             }
 
             to-row := ExportSideRow {
+                width: days.side-w;
                 name: @tr("To");
                 text: Activity.to-day;
-                clear-text: @tr("Open the end date");
+                clear-text: @tr("Clear end date");
                 set: Activity.to-set;
                 side: 2;
                 focus-on-init: false;
@@ -453,7 +456,7 @@ export component ActivityScreen inherits Rectangle {
                     Activity.day-picked(s, k);
                 }
                 clear-pressed(s, k) => {
-                    Activity.day-cleared(s, k);
+                    Activity.day-cleared(s);
                 }
             }
         }

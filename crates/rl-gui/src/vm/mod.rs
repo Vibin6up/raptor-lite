@@ -4860,12 +4860,35 @@ impl AppVm {
         self.sync_activity();
     }
 
-    /// A custom day button, or its ✕ (P6-X143): both open the wheels' card
-    /// on their side (the ✕ re-opens it, the export sheet's word for the
-    /// same action).
+    /// A row of the dates list was picked (P6-X143).
+    pub fn on_activity_dates_picked(&mut self, index: i32) {
+        match self.activity.pick_dates(index) {
+            Some(dates) => self.on_activity_dates(dates),
+            None => {
+                self.note_activity();
+                self.sync_activity();
+            }
+        }
+    }
+
+    /// A custom day button (P6-X143): the wheels' card opens on its side.
     pub fn on_activity_day(&mut self, side: i32, keyboard: bool) {
         self.note_activity();
         self.open_activity_date_picker(side, keyboard);
+    }
+
+    /// The ✕ beside a custom day (P6-X143): the side is open again, as in
+    /// the export sheet.
+    pub fn on_activity_day_cleared(&mut self, side: i32) {
+        let activity::Dates::Custom { mut from, mut to } = self.activity.dates() else {
+            return;
+        };
+        match side {
+            1 => from = None,
+            2 => to = None,
+            _ => return,
+        }
+        self.on_activity_dates(activity::Dates::Custom { from, to });
     }
 
     /// Open the wheels' card on one side (1 = From, 2 = To): the wheels start
@@ -9308,7 +9331,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // and the two custom day buttons / their card.
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_dates_picked(move |i| {
-        with_vm(&v, |vm| vm.on_activity_dates(activity::Dates::from_ui(i)));
+        with_vm(&v, |vm| vm.on_activity_dates_picked(i));
     });
     let v = vm.clone();
     app.global::<ActivityGlobal>()
@@ -9321,10 +9344,9 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             with_vm(&v, |vm| vm.on_activity_day(side, keyboard));
         });
     let v = vm.clone();
-    app.global::<ActivityGlobal>()
-        .on_day_cleared(move |side, keyboard| {
-            with_vm(&v, |vm| vm.on_activity_day(side, keyboard));
-        });
+    app.global::<ActivityGlobal>().on_day_cleared(move |side| {
+        with_vm(&v, |vm| vm.on_activity_day_cleared(side));
+    });
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_day_done(move |side| {
         with_vm(&v, |vm| vm.on_activity_day_done(side));
