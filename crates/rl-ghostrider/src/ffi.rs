@@ -23,6 +23,48 @@ unsafe extern "C" {
     fn rl_gr_pow_hash(header: *const u8, len: usize, out: *mut u8) -> i32;
 }
 
+// P7-S2 (test-only): the AES path switch of the vendored `cn_slow_hash`.
+// `rl_gr_hw_mode_set(mode)`: 0 = auto (detect AES at first use),
+// 1 = force the hardware path, 2 = force the software path; a forced
+// hardware request degrades to the detected result on a CPU/target without
+// AES-NI, so it is never an illegal instruction. Returns the mode stored
+// after the call. `rl_gr_hw_mode_get()` is 1 if a hash call right now
+// takes the hardware path, 0 otherwise. `rl_gr_cn_selections(header, len,
+// out3)` writes the three CryptoNight selections the hash makes for the
+// header (each in 0..5, the same construction as inside `HashGR`) so a
+// test can prove its inputs reach every CN flavor; it returns 0 on
+// success and 1 for a null pointer or `len < 36`.
+unsafe extern "C" {
+    fn rl_gr_hw_mode_set(mode: i32) -> i32;
+    fn rl_gr_hw_mode_get() -> i32;
+    fn rl_gr_cn_selections(header: *const u8, len: usize, out3: *mut i32) -> i32;
+}
+
+/// Test-only (P7-S2): set the AES path of the vendored hash — `0` auto,
+/// `1` force hardware, `2` force software. Returns the mode stored after
+/// the call. Driven by `tests/gr_vectors.rs`; not part of the stable API.
+pub(crate) fn hw_mode_set(mode: i32) -> i32 {
+    unsafe { rl_gr_hw_mode_set(mode) }
+}
+
+/// Test-only (P7-S2): `1` if a hash call right now takes the hardware
+/// path, `0` otherwise. Not part of the stable API.
+pub(crate) fn hw_active() -> i32 {
+    unsafe { rl_gr_hw_mode_get() }
+}
+
+/// Test-only (P7-S2): the three CryptoNight selections (`0..5` each) the
+/// hash makes for this header. `None` when the shim refuses the input.
+/// Not part of the stable API.
+pub(crate) fn cn_selections(header: &[u8]) -> Option<[i32; 3]> {
+    let mut out3 = [0i32; 3];
+    let rc = unsafe { rl_gr_cn_selections(header.as_ptr(), header.len(), out3.as_mut_ptr()) };
+    match rc {
+        0 => Some(out3),
+        _ => None,
+    }
+}
+
 /// Raw GhostRider PoW hash of a serialized header of at least 36 bytes
 /// (bytes 4..36 are the previous block hash that selects the algorithm
 /// sequence). Returns `None` only when the shim refuses the input length

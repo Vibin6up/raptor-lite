@@ -49,6 +49,33 @@ pub fn pow_hash(header: &[u8; 80]) -> Hash256 {
     }
 }
 
+/// Test-only (P7-S2): set the AES path of the vendored hash — `0` auto
+/// (detect AES at first use), `1` force the hardware path, `2` force the
+/// software path. A forced hardware request degrades to the detected
+/// result on a CPU/target without AES-NI, so the call then runs the
+/// software code. Returns the mode stored after the call. Hidden: driven
+/// by the differential tests in `tests/gr_vectors.rs`, not part of the
+/// stable API.
+#[doc(hidden)]
+pub fn gr_hw_mode_set(mode: i32) -> i32 {
+    ffi::hw_mode_set(mode)
+}
+
+/// Test-only (P7-S2): `1` if a hash call right now takes the hardware
+/// path, `0` otherwise. Hidden: not part of the stable API.
+#[doc(hidden)]
+pub fn gr_hw_active() -> i32 {
+    ffi::hw_active()
+}
+
+/// Test-only (P7-S2): the three CryptoNight selections (`0..5` each) the
+/// hash makes for this header — lets a test prove its inputs reach every
+/// one of the six CN flavors. Hidden: not part of the stable API.
+#[doc(hidden)]
+pub fn gr_cn_selections(header: &[u8; 80]) -> Option<[i32; 3]> {
+    ffi::cn_selections(header)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

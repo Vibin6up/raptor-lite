@@ -15,6 +15,16 @@
 //!
 //! Fail-closed: before compiling, every file in `vendor/HASHMANIFEST.sha256`
 //! is re-hashed; any drift or missing file aborts the build.
+//!
+//! Local changes to the vendored tree (P7-S2): `src/cryptonote/aesni.c` is a
+//! new Raptor Lite-owned file (MIT) with the AES-NI versions of the two
+//! table-AES rounds from `aesb.c`; it detects AES once at first use
+//! (`__builtin_cpu_supports("aes")`, one atomic) and `slow-hash.c` selects
+//! between the hardware and the untouched software version from it. The
+//! hardware copies carry `target("aes,sse2")` — the base flags never gain
+//! `-march`/`-maes`, so a CPU without AES runs exactly the old code. No
+//! other vendored file was modified (the manifest pins them all, local file
+//! included).
 
 use std::path::{Path, PathBuf};
 
@@ -223,6 +233,7 @@ fn main() {
         "src/crypto/sph_shabal.c",
         "src/crypto/sph_whirlpool.c",
         "src/cryptonote/aesb.c",
+        "src/cryptonote/aesni.c",
         "src/cryptonote/c_blake256.c",
         "src/cryptonote/c_groestl.c",
         "src/cryptonote/c_jh.c",

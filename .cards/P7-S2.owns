@@ -1,0 +1,25 @@
+# P7-S2 — GhostRider PoW hash uses the CPU's AES instructions (AES-NI), rl-ghostrider only.
+#
+# Vendored tree: new local file vendor/src/cryptonote/aesni.c (ours, MIT), slow-hash.c
+# gains the two-version hot loops (hardware copy target("aes,sse2"), software copy
+# byte-for-byte the original) plus a per-thread kept scratchpad buffer; aesb.c/oaes_lib.c
+# untouched (the software fallback stays exactly the old code). HASHMANIFEST.sha256 gets
+# the new aesni.c entry and the refreshed slow-hash.c value. build.rs compiles aesni.c
+# and documents the local changes in its header note.
+#
+# Rust side: src/ffi.rs declares the test-only mode switch + the CN-flavor
+# oracle (the sole FFI boundary), vendor/rl_gr_shim.cpp exposes them as C
+# symbols, src/lib.rs exposes them #[doc(hidden)] (not public API),
+# tests/gr_vectors.rs adds the forced-mode vector passes, the 300-header
+# differential test (all six CryptoNight variants reached) and the
+# 8-thread equality test.
+crates/rl-ghostrider/vendor/src/cryptonote/aesni.c
+crates/rl-ghostrider/vendor/src/cryptonote/slow-hash.c
+crates/rl-ghostrider/vendor/HASHMANIFEST.sha256
+crates/rl-ghostrider/vendor/rl_gr_shim.cpp
+crates/rl-ghostrider/build.rs
+crates/rl-ghostrider/src/ffi.rs
+crates/rl-ghostrider/src/lib.rs
+crates/rl-ghostrider/tests/gr_vectors.rs
+.cards/P7-S2.*
+RETRY-NOTES-p7-s2-aes.md
