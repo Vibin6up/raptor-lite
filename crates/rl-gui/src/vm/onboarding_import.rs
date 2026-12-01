@@ -34,7 +34,8 @@ use super::file_dialog::{ALL_FILES, FileFilter, IN_DATA_FOLDER, NO_DIALOG};
 use super::messages::{self, WalletSetup};
 use super::onboarding_restore::Mode;
 use super::onboarding_restore::{
-    RestoreLines, ScanContext, first_scan_settled, idle_lines, scan_lines,
+    Month, RestoreLines, ScanContext, birthday_unix, first_scan_settled, idle_lines, month_count,
+    month_labels, scan_lines, system_now,
 };
 use super::password_checklist::{self, PasswordChecklist};
 use super::scan_steps::{FirstSync, StepRow};
@@ -148,17 +149,23 @@ pub struct ImportRequest {
     /// P6-X63b: Fast (the verified-Electrum fast path through a Core
     /// restart) or Private (in place, P2P only).
     pub fast: bool,
+    /// P7-S3: the month the key was first used — the restore form's picker
+    /// value (`None` = "I don't know" = full history) for WIF and xpub;
+    /// `None` for a dump file (it brings its own dates).
+    pub birthday: Option<i64>,
 }
 
 impl ImportRequest {
-    /// Move into the frozen `RestoreWallet` request (api.rs). Full-history
-    /// birthday — v0's import carries no user date (the `rl-cli` mapping).
+    /// Move into the frozen `RestoreWallet` request (api.rs). P7-S3: the
+    /// picker's birthday rides along (the two-hour margin below the
+    /// birthday is in the core already — P6-A2n; not added here); a dump's
+    /// `None` leaves the importer's own file dates standing.
     pub fn into_wallet(self) -> RestoreWallet {
         RestoreWallet {
             name: self.name,
             password: self.password,
             source: self.source,
-            birthday: None,
+            birthday: self.birthday,
         }
     }
 }
@@ -178,6 +185,15 @@ pub struct OnboardingImportVm {
     source_sel: Source,
     /// P6-X63b: Private / Fast (Fast by default, as on the restore screen).
     mode: Mode,
+    /// P7-S3: the month the picker covers THROUGH (the clock at form open
+    /// — the restore form's rule, P5-A2-2-F1): every month from
+    /// `Month::GENESIS` to `now`.
+    now: Month,
+    /// P7-S3: the picker selection: 0 = "I don't know" (full history),
+    /// 1.. = a month (newest first). Kept while the source switches WIF ↔
+    /// xpub, ignored for a dump (its file brings its own dates); a leave of
+    /// the form resets it with the cleared fields.
+    birthday_sel: i32,
     /// The importing step's step list, bar and time left (P6-X63b, P6-X118).
     first: FirstSync,
     /// Field error for the SELECTED source ("" = none).
@@ -224,6 +240,13 @@ impl OnboardingImportVm {
     /// A fresh VM (form step, dump-file row, no errors).
     #[must_use]
     pub fn new() -> Self {
+        Self::with_now(system_now())
+    }
+
+    /// A form whose picker covers `Month::GENESIS`…`now` (tests inject the
+    /// clock here; production uses [`OnboardingImportVm::new`]).
+    #[must_use]
+    pub fn with_now(now: Month) -> Self {
         Self {
             step: Step::Form,
             name: String::new(),
@@ -234,6 +257,8 @@ impl OnboardingImportVm {
             confirm_error: String::new(),
             source_sel: Source::DumpFile,
             mode: Mode::Fast,
+            now,
+            birthday_sel: 0,
             first: FirstSync::new(true),
             source_error: String::new(),
             source_focus_seq: 0,
@@ -265,6 +290,58 @@ impl OnboardingImportVm {
     #[must_use]
     pub const fn source_sel(&self) -> Source {
         self.source_sel
+    }
+
+    /// P7-S3: the picker selection (0 = "I don't know" = full history).
+    #[must_use]
+    pub const fn birthday_sel(&self) -> i32 {
+        self.birthday_sel
+    }
+
+    /// P7-S3: the month the picker covers through (the clock at form open,
+    /// P5-A2-2-F1).
+    #[must_use]
+    pub const fn now(&self) -> Month {
+        self.now
+    }
+
+    /// P7-S3: the Unix seconds this form's submit sends as the birthday —
+    /// the restore form's value for the same month (midnight of the day
+    /// before that month's first day). `None` = full history: "I don't
+    /// know", or a dump file (its dates come with it — the pick is ignored).
+    #[must_use]
+    pub fn birthday_unix(&self) -> Option<i64> {
+        match self.source_sel {
+            Source::DumpFile => None,
+            Source::Wif | Source::Xpub => birthday_unix(self.birthday_sel, self.now),
+        }
+    }
+
+    /// P7-S3: the picker's labels (0 = "I don't know", then the newest
+    /// month first through the genesis month) — the restore form's list.
+    #[must_use]
+    pub fn month_labels(&self) -> Vec<String> {
+        month_labels(self.now)
+    }
+
+    /// P7-S3: the number of month rows (genesis month through `now`).
+    #[must_use]
+    pub fn month_count(&self) -> i32 {
+        month_count(self.now)
+    }
+
+    /// P7-S3: the cost line under the picker for the "I don't know" pick —
+    /// the restore form's hint (a Private-mode fact: empty while Fast is
+    /// selected, P6-X136 item 3's rule).
+    #[must_use]
+    pub fn birthday_hint(&self) -> std::borrow::Cow<'static, str> {
+        if self.birthday_sel == 0 && self.mode == Mode::Private {
+            crate::i18n::tr(
+                "Scans from the first block: about 118 MB of headers and roughly 40 minutes.",
+            )
+        } else {
+            "".into()
+        }
     }
 
     /// The name field error ("" = none).
@@ -451,6 +528,17 @@ impl OnboardingImportVm {
     pub fn source_selected(&mut self, n: i32) {
         self.source_sel = Source::from_discriminant(n);
         self.source_error.clear();
+    }
+
+    /// P7-S3: a month row was picked (0 = "I don't know"). Bounded like the
+    /// restore form's picker; switching the source keeps the pick (WIF ↔
+    /// xpub) — `birthday_unix` ignores it for a dump.
+    pub fn birthday_selected(&mut self, sel: i32) {
+        let max = month_count(self.now);
+        if sel < 0 || sel > max || sel == self.birthday_sel {
+            return;
+        }
+        self.birthday_sel = sel;
     }
 
     /// The import form's dump-file Open dialog filters (P6-X145): text
@@ -664,6 +752,9 @@ impl OnboardingImportVm {
         self.password_error.clear();
         self.confirm_error.clear();
         self.source_error.clear();
+        // P7-S3: the month pick goes with the emptied fields — a fresh
+        // visit starts at "I don't know".
+        self.birthday_sel = 0;
     }
 
     /// Validate the form and capture the submit (mirrors
@@ -746,6 +837,7 @@ impl OnboardingImportVm {
             password: self.password.clone(),
             source,
             fast: self.mode == Mode::Fast,
+            birthday: self.birthday_unix(),
         })
     }
 
@@ -900,6 +992,7 @@ impl fmt::Debug for OnboardingImportVm {
             .field("step", &self.step)
             .field("name", &self.name)
             .field("source_sel", &self.source_sel)
+            .field("birthday_sel", &self.birthday_sel)
             .field("password", &"<redacted>")
             .field("name_error", &self.name_error)
             .field("password_error", &self.password_error)
@@ -999,7 +1092,82 @@ mod tests {
             .into_wallet();
         assert_eq!(wallet.name, "imp");
         assert!(matches!(wallet.source, RestoreSource::Wif(_)));
-        assert_eq!(wallet.birthday, None, "v0 import = full history");
+        // P7-S3: the default ("I don't know") is still full history.
+        assert_eq!(
+            wallet.birthday, None,
+            "default 'I don't know' = full history"
+        );
+    }
+
+    /// P7-S3: a picked month reaches the request for WIF and xpub (the
+    /// restore form's value for the same month), is kept while the source
+    /// switches WIF ↔ xpub, is ignored for a dump (its file brings its own
+    /// dates), and a leave of the form resets it with the cleared fields.
+    #[test]
+    fn begin_import_birthday_by_source_and_leave() {
+        const PW: &str = "Gu7$hYp2!kMz";
+        // Default: no pick → full history.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        let req = vm
+            .begin_import("imp", PW, PW, "", "Kabc123", "")
+            .expect("ready");
+        assert_eq!(req.birthday, None, "'I don't know' sends None");
+
+        // A picked month reaches the WIF request — the restore form's value.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.birthday_selected(3);
+        let req = vm
+            .begin_import("imp", PW, PW, "", "Kabc123", "")
+            .expect("ready");
+        assert_eq!(
+            req.birthday,
+            Some(birthday_unix(3, vm.now()).expect("in range")),
+            "the request carries the restore form's unix value"
+        );
+        // Same month on the restore form itself: byte-for-byte the same unix
+        // time (the card's equivalence — not just the shared helper).
+        let rvm = super::super::onboarding_restore::OnboardingRestoreVm::with_now(vm.now());
+        let mut rvm = rvm;
+        rvm.birthday_selected(3);
+        assert_eq!(
+            req.birthday,
+            rvm.birthday_unix(),
+            "import's request == the restore form's for the same month"
+        );
+
+        // Kept for the WIF ↔ xpub switch; ignored for a dump; kept when back.
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.birthday_selected(3);
+        vm.source_selected(2);
+        let req = vm
+            .begin_import("imp", PW, PW, "", "", "tpubABC")
+            .expect("xpub ready");
+        assert!(req.birthday.is_some(), "the xpub request keeps the pick");
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.birthday_selected(3);
+        vm.source_selected(0);
+        let req = vm
+            .begin_import("imp", PW, PW, "/tmp/dump.txt", "", "")
+            .expect("dump ready");
+        assert_eq!(
+            req.birthday, None,
+            "a dump's own dates stand (pick ignored)"
+        );
+
+        // A leave of the form resets the pick (the cleared fields' rule).
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(1);
+        vm.birthday_selected(3);
+        vm.clear_checklist();
+        assert_eq!(
+            vm.birthday_sel(),
+            0,
+            "a fresh visit starts at 'I don't know'"
+        );
     }
 
     #[test]

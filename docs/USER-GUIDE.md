@@ -315,6 +315,10 @@ source:
 - **xpub** — a watch-only account key, in **Account xpub (watch-only)**. The wallet can receive
   and follow balances, but it cannot spend.
 
+For a **WIF** or an **xpub** key it then asks **When was it created?** — the same month picker
+as the restore screen (see *Birthday* above); **I don't know** keeps the full history. A dump
+file brings its own dates, so there is no question for it.
+
 Then it asks how to scan, with the same **Private** and **Fast** cards as the restore screen,
 and **Fast** picked for you. Press **Import wallet** to start; the import shows the same steps
 and bar as a restore, and goes on at Home in the same way. An imported wallet has no recovery words: keep your

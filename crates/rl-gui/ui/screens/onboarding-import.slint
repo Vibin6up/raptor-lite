@@ -21,6 +21,7 @@ import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit
 import { KitTextButton } from "../components/kit.slint"; // P6-V28
 import { ScanProgress, ScanStep } from "../components/scan-progress.slint"; // P6-X60, P6-X63b
 import { ModeCards } from "../components/mode-cards.slint"; // P6-X63b: the restore screen's cards
+import { MonthPicker } from "../components/month-picker.slint"; // P7-S3: the shared month list
 
 /// The import screen's view state (the VM writes; the form reads).
 export global OnboardingImport {
@@ -62,6 +63,12 @@ export global OnboardingImport {
     // P6-X63b: the restore screen's Private / Fast choice (Fast by default)
     // and its step list and P2P fallback line.
     in property<int> mode-sel: 1; // 0 = Private, 1 = Fast
+    // P7-S3: the month picker (WIF / xpub only — a dump file brings its own
+    // dates): the restore form's model, selection (0 = "I don't know" = full
+    // history) and D3 cost hint (a Private-mode fact, empty otherwise).
+    in property<[string]> months: [];
+    in property<int> birthday-sel: 0;
+    in property<string> birthday-hint: "";
     in property<[ScanStep]> steps;
     in property<string> note-line: "";
     in property<bool> created: false;
@@ -81,6 +88,10 @@ export global OnboardingImport {
     in property<int> dump-choice-seq: 0;
     callback source-selected(n: int);
     callback mode-selected(m: int); // P6-X63b
+    // P7-S3: a month row was picked in the import form's list (0 = "I don't
+    // know"); the pick is kept across a WIF ↔ xpub switch and ignored for a
+    // dump (its file brings its own dates).
+    callback birthday-selected(n: int);
     callback import-requested;
     callback cancel-requested;
     callback password-edited(t: string, name: string); // P6-V20
@@ -468,6 +479,50 @@ export component OnboardingImportScreen inherits FocusScope {
                             accessible-label: @tr("Watch-only notice");
                         }
 
+                        // P7-S3: when was the key first used — the restore
+                        // form's month picker, for WIF and xpub only (a dump
+                        // file brings its own dates: the row is not there).
+                        // Same field, texts, list and order as the restore
+                        // form (its "I don't know" default = full history,
+                        // as today). An `if` block, not `visible:` (this
+                        // screen's source-field pattern: no phantom slot).
+                        if OnboardingImport.source-sel != 0 : bday-col := VerticalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: center;
+
+                            bday-label-t := Text {
+                                text: @tr("When was it created?");
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                width: parent.width;
+                            }
+
+                            bday-sel := KitButton {
+                                text: OnboardingImport.months[OnboardingImport.birthday-sel];
+                                secondary: true;
+                                width: parent.width;
+                                clicked => {
+                                    bday-popup.show();
+                                }
+                            }
+
+                            // The D3 cost hint — the restore form's line
+                            // (a Private-mode fact: empty while Fast is
+                            // selected), collapsing to 0 when hidden.
+                            bday-hint-t := Text {
+                                text: OnboardingImport.birthday-hint;
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                width: parent.width;
+                                wrap: word-wrap;
+                                visible: OnboardingImport.birthday-hint != "";
+                                height: OnboardingImport.birthday-hint != "" ? self.preferred-height : 0;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: @tr("Full history cost");
+                            }
+                        }
+
                         // P6-X63b (the owner, 11-27): the restore screen's Private /
                         // Fast cards — the same component and wiring, Fast first.
                         mode-row := ModeCards {
@@ -603,5 +658,54 @@ export component OnboardingImportScreen inherits FocusScope {
         viewport-height: steps-scroll.height;
         content-height: steps-scroll.content-height;
         viewport-y <=> steps-scroll.content-y;
+    }
+
+    // P7-S3: the import form's month list — the restore screen's popup
+    // (centred in the window; the trigger spans the whole form, so the
+    // form's width) with the shared MonthPicker body. Declared unconditionally
+    // — it opens only from the trigger, which exists while WIF / xpub is
+    // picked (a dump file brings its own dates) — and at root level, because
+    // Slint will not let one `if` block reach another's ids (the trigger
+    // lives in its own `if`).
+    bday-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        forward-focus: bday-popup-body;
+        x: (root.width - self.width) / 2;
+        y: Math.max(Theme.s4, (root.height - self.height) / 2);
+        width: form.width;
+        height: Math.min(Theme.s6 * 9, root.height - Theme.s4 * 2);
+
+        bday-popup-body := MonthPicker {
+            width: parent.width;
+            height: parent.height;
+            months: OnboardingImport.months;
+            birthday-sel: OnboardingImport.birthday-sel;
+            picked(i) => {
+                OnboardingImport.birthday-selected(i);
+                bday-popup.close();
+            }
+            key-closed => { bday-popup.close(); }
+        }
+
+        bday-scroll-thumb := Rectangle {
+            accessible-role: none;
+            visible: bday-popup-body.content-height > bday-popup-body.visible-height;
+            width: Theme.s1 / 2;
+            x: parent.width - Theme.s2 - self.width;
+            height: min(
+                max(
+                    Theme.s4,
+                    parent.height * (bday-popup-body.visible-height / bday-popup-body.content-height)
+                ),
+                parent.height - Theme.s8
+            );
+            y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
+                min(
+                    max(-bday-popup-body.content-y / (bday-popup-body.content-height - bday-popup-body.visible-height), 0.0),
+                    1.0
+                );
+            border-radius: self.width / 2;
+            background: Theme.scrollbar-thumb;
+        }
     }
 }
