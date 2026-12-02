@@ -6292,6 +6292,21 @@ impl SpvRuntime {
     /// P4F-5 decision 1: the steady round re-runs the asset-metadata
     /// resolution step (throttled per asset inside).
     pub fn pump(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
+        let res = self.pump_body(wallet);
+        if res.is_err() {
+            // P6-X156-f1 (S8-7 review, finding M): every way a round ends
+            // sends the owed balance first, an error exit too. The driver
+            // warns and runs the next round; without this the
+            // `BalanceChanged` stream froze for a round after an error. A
+            // failed settle keeps the flag for the next settlement point.
+            let _ = self.settle_owed_balances();
+        }
+        res
+    }
+
+    /// The body of [`Self::pump`] (P6-X156-f1: one wrapper settles the owed
+    /// balance on every error exit).
+    fn pump_body(&mut self, wallet: &impl WalletWatch) -> Result<(), CoreError> {
         // P5-FX-017b (Fable 017 D2): while the best-effort finality chain
         // is down, this round retries it BEFORE the side's events run — a
         // recovery in this round applies first, so a lock the side
@@ -20439,6 +20454,38 @@ mod v41a_tests {
             Some(want),
             "the settled balance is the ledger's"
         );
+    }
+
+    /// P6-X156-f1 (S8-7 review, finding M): a pump round that ends in an
+    /// error sends the owed balance first, as every other way a scan ends
+    /// does. Here the round cannot read its wallet settings (the file's
+    /// folder is gone), so it fails at its head with a balance owed.
+    #[test]
+    fn an_errored_pump_round_settles_the_owed_balance() {
+        let _guard = crate::core::test_guard();
+        let fx = Fixture::new("x156-f1");
+        let side = Arc::new(ScriptSide::new(200, 100, BTreeMap::new()));
+        let (tx, mut rx) = broadcast::channel::<Event>(64);
+        let ledger = Ledger::open(&fx.path, Params::REGTEST).expect("the ledger opens");
+        let mut spv = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            tx,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        )
+        .with_wallet_db(Some(fx.dir.join("gone").join("wallet.sqlite")));
+        spv.balance_owed = true;
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let res = spv.pump(&watch);
+        assert!(res.is_err(), "the round fails: {res:?}");
+        let mut settled = false;
+        while let Ok(ev) = rx.try_recv() {
+            settled |= matches!(ev, Event::BalanceChanged(_));
+        }
+        assert!(settled, "the owed balance is sent before the error returns");
+        assert!(!spv.balance_owed, "and is no longer owed");
     }
 }
 
