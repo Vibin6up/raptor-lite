@@ -209,8 +209,9 @@ pub struct WatchSet {
     /// delivered as noise) instead of the 2 % budget — while the spends the
     /// outpoints were for are already delivered by the pubkeys (rc3l run,
     /// the owner's big-wallet restore; the owner, 12-02). Always a subset
-    /// of `outpoints`. Defaults to empty, so every existing constructor and
-    /// test keeps today's behaviour.
+    /// of `outpoints`. Only the scan loads skip them; the mempool split
+    /// keeps them on two holders (P6-X168-R C2). Defaults to empty, so
+    /// every existing constructor and test keeps today's behaviour.
     pub keyed: HashSet<OutPoint>,
 }
 
@@ -497,9 +498,10 @@ pub fn canonical_order(key: &PartitionKey, endpoints: &[String]) -> Vec<usize> {
 ///   hash it): accepted, the spends must be caught (owner decision 12-01).
 /// - A keyed outpoint (P6-X168, [`WatchSet::keyed`]) lands in **no** share:
 ///   its spend is caught by the key's pubkey (which this load does carry),
-///   so the element stays out of every filter. The share count, the decoy
-///   padding, the HMAC split, the pubkey rule and the mempool two-holder
-///   rule are unchanged — they simply see fewer real elements.
+///   so the element stays out of every scan filter. The share count, the
+///   decoy padding, the HMAC split and the pubkey rule are unchanged —
+///   they simply see fewer real elements. The mempool split
+///   ([`mempool_load_in`]) keeps every outpoint on its two holders.
 /// - Every share is padded with random decoy hash160s up to the fullest
 ///   share's real-element count, so all shares carry the same element count
 ///   and the real/decoy ratio is not observable from size.
@@ -697,12 +699,11 @@ pub fn mempool_load_in<R: RandomSource>(
         }
     }
     for o in &watch.outpoints {
-        // P6-X168: keyed outpoints stay out of the mempool filters too
-        // (the spend's scriptSig pubkey push is what a mempool relay
-        // matches; [`mempool_load_in`] carries the key's pubkey).
-        if watch.keyed.contains(o) {
-            continue;
-        }
+        // P6-X168-R C2: keyed outpoints stay in the mempool filters. Their
+        // pubkey sits on one mempool peer only, so without the outpoint a
+        // spend (a no-change send from another device) would reach the
+        // wallet through one relay and never get a second. The cap the
+        // skip fixes is a scan-load problem ([`partition`]).
         if n == 2 {
             let bytes = outpoint_bytes(o);
             shares[share_of(key, &bytes, n)].outpoints.push(*o);
@@ -1009,9 +1010,7 @@ mod x168_tests {
             .iter()
             .map(|p| Hash160::from_stored(hash160(p)))
             .collect();
-        let outpoints: Vec<OutPoint> = (0..outs)
-            .map(|i| coin(if n == 0 { 0 } else { i % n }))
-            .collect();
+        let outpoints: Vec<OutPoint> = (0..outs).map(coin).collect();
         (hash160s, pubkeys, outpoints)
     }
 
@@ -1072,11 +1071,9 @@ mod x168_tests {
         let m2 = mempool_load(&unkeyed, 4, &KEY, &mut StdRng::seed_from_u64(3));
         let placed: usize = m2.shares.iter().map(|s| s.outpoints.len()).sum();
         assert_eq!(placed, 2000, "unkeyed: each coin on its two holders");
+        // P6-X168-R C2: keyed coins keep both mempool holders.
         for (x, y) in m1.shares.iter().zip(&m2.shares) {
-            assert!(
-                x.outpoints.is_empty(),
-                "keyed: a mempool share holds no outpoint"
-            );
+            assert_eq!(x.outpoints, y.outpoints, "keyed: same mempool outpoints");
             assert_eq!(x.hash160s, y.hash160s);
             assert_eq!(x.pubkeys, y.pubkeys);
         }
@@ -1087,19 +1084,14 @@ mod x168_tests {
             .flat_map(|s| s.outpoints.iter())
             .copied()
             .collect();
-        assert_eq!(
-            got, unkeyed_half,
-            "only the unkeyed outpoints in the mempool filters"
-        );
-        // Two peers keep the one-share split; keyed is skipped there too.
+        assert_eq!(got, all, "a mixed set keeps every mempool outpoint");
+        // Two peers keep the one-share split; keyed coins stay there too.
         let (h2, pks2, coins2) = wallet(1000, 1000);
         let all2 = coins2.iter().copied().collect::<HashSet<_>>();
         let keyed2 = set(h2, coins2, pks2, all2);
         let m4 = mempool_load(&keyed2, 2, &KEY, &mut StdRng::seed_from_u64(5));
-        assert!(
-            m4.shares.iter().all(|s| s.outpoints.is_empty()),
-            "keyed: the two-peer split skips them too"
-        );
+        let placed2: usize = m4.shares.iter().map(|s| s.outpoints.len()).sum();
+        assert_eq!(placed2, 1000, "keyed: the two-peer split keeps them too");
     }
 
     /// The cap: a watch of 130,000 keyed coins over 2,000 keyed addresses

@@ -1495,39 +1495,6 @@ fn a_p2pkh_script_cut_short_pays_nobody() {
 // scriptSig's pubkey push
 // --------------------------------------------------------------------
 
-/// The data pushes of a script (the standard push opcodes; a non-push
-/// opcode ends the walk — Core's relevance test probes pushes the same
-/// way it reads them).
-fn script_pushes(script: &[u8]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < script.len() {
-        let op = script[i];
-        i += 1;
-        let (n, len_bytes) = match op {
-            0..=0x4b => (op as usize, 0),
-            0x4c => (1, 1),
-            0x4d => (2, 1),
-            0x4e => (4, 1),
-            _ => break,
-        };
-        let mut n = n;
-        for k in 0..len_bytes {
-            match script.get(i + k) {
-                Some(b) => n |= (usize::from(*b)) << (8 * k),
-                None => return out,
-            }
-        }
-        i += len_bytes;
-        match script.get(i..i + n) {
-            Some(bytes) => out.push(bytes.to_vec()),
-            None => return out,
-        }
-        i += n;
-    }
-    out
-}
-
 /// BIP37 relevance the way Core tests it (the card's "IsRelevantAndUpdate
 /// tests every scriptSig push"): an output pays a watched hash160, or any
 /// input's scriptSig as a whole, any data push within it (a P2PKH spend
@@ -1544,8 +1511,8 @@ fn bip37_relevant(filter: &BloomFilter, tx: &RawTx) -> bool {
         if !inp.script_sig.is_empty() && filter.contains(&inp.script_sig) {
             return true;
         }
-        for push in script_pushes(&inp.script_sig) {
-            if !push.is_empty() && filter.contains(&push) {
+        for push in rl_spv::scan::scanner::script_pushes(&inp.script_sig) {
+            if !push.is_empty() && filter.contains(push) {
                 return true;
             }
         }

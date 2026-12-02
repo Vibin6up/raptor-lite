@@ -1598,12 +1598,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // load.
         let mut watch = self.watch.clone();
         watch.outpoints = self.minted.clone();
-        // P6-X168: the replacement drops every other outpoint, so the
-        // keyed subset (always ⊆ `outpoints`) goes with them; the minted
-        // coins stay in the pass-2 filters (they are few, and a mid-pass
-        // mint may not leave until the next watch build — the next batch
-        // boundary).
-        watch.keyed.clear();
+        // P6-X168: `minted` holds every receive pass 1 delivered,
+        // including coins the watch already had and keyed (P6-X168-R C1).
+        // Those stay keyed: they were classified against this snapshot,
+        // whose pubkeys the pass-2 load still carries. Only the keyed
+        // outpoints outside `minted` go with the replacement; a coin first
+        // minted in this session is never keyed and stays in the filters.
+        watch.keyed.retain(|o| self.minted_set.contains(o));
         tlog!(
             "TRACE second-pass lo={lo} hi={} minted={} outpoints={}",
             self.tip,
@@ -3429,6 +3430,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             }
             for i in &tx.inputs {
+                // P6-X168-R C3: a keyed outpoint sat in no main-pass
+                // filter, so it has no holder to blame; the spend's pubkey
+                // push (in `spent_keys`) names the peer that held it.
+                if self.watch.keyed.contains(&i.prev_out) {
+                    continue;
+                }
                 if self.watch_outpoints_set.contains(&i.prev_out)
                     || self.minted_set.contains(&i.prev_out)
                 {

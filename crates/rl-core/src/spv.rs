@@ -4271,7 +4271,10 @@ impl SpvRuntime {
             eprintln!(
                 "scan: checking for spent coins {from}..{to} ({} coins, {} in the filters)",
                 self.watch.outpoints.len(),
-                self.watch.outpoints.len() - self.watch.keyed.len()
+                self.watch
+                    .outpoints
+                    .len()
+                    .saturating_sub(self.watch.keyed.len())
             );
         }
         set_scan_state(ScanState::Recheck);
@@ -10226,9 +10229,12 @@ fn classify_keyed(
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        // P6-X168-R C4: `prepare`, not `prepare_cached`: the IN-list text
+        // differs on every build, so a cached copy would never be hit and
+        // each build would leave a dead statement in the cache.
         let mut stmt = db
             .conn()
-            .prepare_cached(&sql)
+            .prepare(&sql)
             .map_err(|e| SpvError::Watch(e.to_string()))?;
         let rows = stmt
             .query_map(
@@ -12905,111 +12911,6 @@ pub(crate) mod tests {
         assert!(
             !fallback.contains(&op(2)),
             "the other address's coin stays in the filters"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// P6-X168 measurement (reported on the card, not a standing test): a
-    /// fresh `watch_set` build over a synthetic 130,000-coin ledger on
-    /// 2,000 keyed addresses, timed.
-    #[test]
-    fn x168_bench_watch_set_130k() {
-        use rl_primitives::hash::hash160;
-        let dir = std::env::temp_dir().join(format!("p6x168-bench-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("test dir creates");
-        let wallets_dir = dir.join("wallets");
-        let net = Params::REGTEST;
-        let path = dir.join("wallet.sqlite");
-        const N_KEYS: u32 = 2000;
-        const N_COINS: u32 = 130_000;
-        let ledger = Ledger::create(&path, net).expect("ledger creates");
-        {
-            let conn = ledger.db().conn();
-            // 2,000 imported-account addresses, each with its `pubkey` column
-            // written (v12) so every one pushes a pubkey into the build —
-            // every coin below lands on a keyed address. The blobs are not
-            // real keys; the build only checks length and that the blob
-            // hashes to the row's address, which holds by construction.
-            let mut key_stmt = conn
-            .prepare_cached(
-                "INSERT INTO addresses (account, chain, derivation_index, address, pubkey) VALUES (?1, 0, ?2, ?3, ?4)",
-            )
-            .expect("key stmt prepares");
-            let mut addrs = Vec::with_capacity(N_KEYS as usize);
-            for i in 0..N_KEYS {
-                let ib = i.to_le_bytes();
-                let mut pk = vec![0x02];
-                for b in 0..32u8 {
-                    pk.push(
-                        ib[(b as usize) % 4]
-                            .wrapping_mul(b.wrapping_add(1))
-                            .wrapping_add(b)
-                            .wrapping_add(i as u8 % 7),
-                    );
-                }
-                let h = Hash160::from_stored(hash160(&pk));
-                let addr = rl_primitives::address::Address::p2pkh(h).display(&net);
-                key_stmt
-                    .execute(rusqlite::params![
-                        IMPORTED_ACCOUNT as i64,
-                        i as i64,
-                        &addr,
-                        &pk
-                    ])
-                    .expect("key row books");
-                addrs.push(addr);
-            }
-            let mut coin_stmt = conn
-            .prepare_cached(
-                "INSERT INTO utxos (txid, vout, address, amount_sat, status, flags, is_coinbase) VALUES (?1, 0, ?2, 1000, 'Confirmed', 0, 0)",
-            )
-            .expect("coin stmt prepares");
-            for i in 0..N_COINS {
-                let mut txid = [0u8; 32];
-                txid[..4].copy_from_slice(&i.to_le_bytes());
-                coin_stmt
-                    .execute(rusqlite::params![
-                        txid.to_vec(),
-                        &addrs[(i % N_KEYS) as usize]
-                    ])
-                    .expect("coin books");
-            }
-        }
-        let cfg = crate::api::CoreConfig {
-            data_dir: dir.clone(),
-            network: Chain::Regtest,
-            peer_limit: 8,
-            socks5: None,
-            electrum_enabled: false,
-            electrum_servers: Vec::new(),
-            paranoid: false,
-        };
-        let db = WalletDb::open(&path).expect("wallet db opens");
-        let rt = crate::wallet_runtime::CoreRuntime::new(
-            cfg,
-            Params::REGTEST,
-            dir.clone(),
-            wallets_dir,
-            Some(db),
-            Some("w".to_owned()),
-            Arc::new(EventBus::new(64)),
-        )
-        .expect("runtime assembles");
-        let mut times = Vec::new();
-        let mut ws = WatchSet::default();
-        for _ in 0..5 {
-            let t0 = std::time::Instant::now();
-            ws = watch_set(&rt).expect("builds");
-            times.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-        assert_eq!(ws.outpoints.len(), N_COINS as usize);
-        assert_eq!(ws.keyed.len(), N_COINS as usize);
-        let mut sorted = times.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        println!(
-            "X168-BENCH watch_set over {N_COINS} coins / {N_KEYS} keyed addresses: runs {times:?} ms; min {min:.1} ms",
-            min = sorted[0]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
