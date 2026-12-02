@@ -12247,6 +12247,7 @@ mod tests {
             WatchSet {
                 hash160s: vec![Hash160::from_stored([9u8; 20])],
                 outpoints: Vec::new(),
+                keyed: Default::default(),
                 pubkeys: Vec::new(),
             },
             [9u8; 32],
