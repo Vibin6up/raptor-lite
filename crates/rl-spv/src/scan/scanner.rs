@@ -1602,8 +1602,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // including coins the watch already had and keyed (P6-X168-R C1).
         // Those stay keyed: they were classified against this snapshot,
         // whose pubkeys the pass-2 load still carries. Only the keyed
-        // outpoints outside `minted` go with the replacement; a coin first
-        // minted in this session is never keyed and stays in the filters.
+        // outpoints outside `minted` go with the replacement. A coin first
+        // minted in this session is keyed only if a watch growth classified
+        // it before pass 2; its pubkey is then in this load (P6-X168-f1 R F1).
         watch.keyed.retain(|o| self.minted_set.contains(o));
         tlog!(
             "TRACE second-pass lo={lo} hi={} minted={} outpoints={}",
