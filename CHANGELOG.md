@@ -15,11 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A menu on every transaction row (right-click or the Menu key): details, copy the id, the address or the amount, edit
   the label, open the explorer.
 - The Futures page shows the five newest futures you received or sent, and says when none is locked.
-- The welcome screen has **Import a dump file** beside **Import a private key**.
+- **Import a key or wallet** on the welcome screen lists the five kinds (private key, Core wallet file, dump file,
+  xpub, Raptor Lite backup file); each has its own page, and a file is picked with the system's file dialog.
 - **Restore from a Core wallet file**: the import form takes Raptoreum Core's `wallet.dat` (up to 4 GB), plain or
   encrypted with its own password. That password can be kept for Raptor Lite when it is strong enough, or a new one
   chosen. Keys made under another coin number by an older Core are found too.
-- Choose the dump file with the system's file dialog.
 - The import form asks when a private key or an xpub was created, so the scan can start there instead of at the first
   block.
 - The time left for every step of an import or restore, and how many payments were read.
@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switch takes effect as soon as it is changed (no Save button).
 - Export transactions and About have a new layout, and the box Receive shows for a wallet of imported keys fits its text.
 - The Windows download and the installed app are smaller: the C++ runtime comes without its debug data.
+- The welcome screen has three choices: **Create a new wallet**, **Seed word restore** and **Import a key or wallet**.
+- A wallet with very many coins no longer fills the scan filters to their size limit, which slowed its later scan
+  passes: a coin whose key the wallet holds is found by that key.
+- Hashing uses the processor's SHA instructions where it has them, and a scan works out each transaction's id once.
+- The translations are stored once inside the app instead of once per language file, and four libraries are built
+  with fewer features, so the app is smaller.
 
 ### Fixed
 
@@ -58,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Activity lists the whole history even when a payment arrives before its first visit.
 - The Futures page lists a future you sent only while it is locked.
 - The time left shows once there is an estimate, and a short catch-up says it at once.
+- The time left keeps its estimate through a slow stretch of blocks, instead of going blank and then showing a far
+  too long time.
+- A scan over a run of very large blocks no longer drops one server after another: the wait for a slow block grows
+  (up to 60 seconds) and goes back to normal after the run.
+- **Cancel** on the seed word restore form goes back to the welcome screen (it did nothing).
 
 ## [1.0.0-rc.2] - 2026-11-29
 
