@@ -1745,3 +1745,82 @@ fn month_list_is_nine_rows_and_stays_inside_the_window() {
         );
     }
 }
+
+// ── P6-X164: the form's Cancel ─────────────────────────────────────────────
+
+fn click_footer_cancel(app: &Rc<rl_gui::App>) {
+    let cancel =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::footer-cancel")
+            .next()
+            .expect("the footer Cancel button");
+    cancel.mock_single_click(PointerEventButton::Left);
+    flush();
+}
+
+/// The form's Cancel goes back to Welcome and the typed fields go with it.
+/// Before P6-X164 it did nothing on the form (only the restoring step's
+/// Cancel was wired), so a user who opened Restore had to restart the app.
+#[test]
+fn restore_form_cancel_returns_to_welcome_and_clears_the_fields() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600),
+        Screen::OnboardingWelcome,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::OnboardingRestore);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant()
+    );
+    let field = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    field("Wallet name").set_accessible_value("main");
+    field("Vault password").set_accessible_value(PASSWORD);
+    field("Repeat the password").set_accessible_value(PASSWORD);
+    field("Your 12 or 24 words").set_accessible_value(GOOD_WORDS);
+    flush();
+    click_footer_cancel(&app);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Cancel left the form for Welcome"
+    );
+    let g = app.global::<rl_gui::OnboardingRestore>();
+    assert_eq!(g.get_name().as_str(), "", "the name is cleared");
+    assert_eq!(g.get_password().as_str(), "", "the password is cleared");
+    assert_eq!(
+        g.get_confirm_password().as_str(),
+        "",
+        "the repeat field is cleared"
+    );
+    assert_eq!(g.get_words().as_str(), "", "the words are cleared");
+}
+
+/// A form opened at the root (no Welcome behind it, as a cold start into
+/// Restore) still has a way out: Cancel lands on Welcome.
+#[test]
+fn restore_form_cancel_at_the_root_lands_on_welcome() {
+    let (app, _vm) = note_app();
+    flush();
+    click_footer_cancel(&app);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Cancel left the form for Welcome"
+    );
+}
