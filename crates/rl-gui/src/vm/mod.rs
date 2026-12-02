@@ -8972,7 +8972,13 @@ impl AppVm {
         self.first_scan = on;
         self.assets.set_first_scan(on);
         self.asset_create.set_first_scan(on);
-        self.activity.set_first_scan(on);
+        // P6-X158: the scan ended after Activity held rows back: on that
+        // screen, its first page is asked at once (elsewhere, on entry).
+        if self.activity.set_first_scan(on) && self.route() == Screen::Activity {
+            for ctx in self.activity.first_page_plan() {
+                self.issue_history(ctx, None);
+            }
+        }
         if let Some(send_vm) = &self.send_vm {
             send_vm
                 .lock()

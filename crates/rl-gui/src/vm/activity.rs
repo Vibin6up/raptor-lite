@@ -344,6 +344,9 @@ pub struct ActivityVm {
     /// P6-X153: the wallet's first scan runs: the list is not whole yet, and
     /// the screen says so ([`Self::set_first_scan`]).
     first_scan: bool,
+    /// P6-X158: a `TxChanged` row was held back while the first scan ran;
+    /// the view asks its first page again when the scan ends.
+    held_back: bool,
     /// The active chip filter.
     filter: Filter,
     /// The kinds the switches keep (P6-X142; all on at first).
@@ -465,8 +468,17 @@ impl ActivityVm {
     }
 
     /// P6-X153: whether the wallet's first scan runs.
-    pub fn set_first_scan(&mut self, on: bool) {
+    ///
+    /// P6-X158: when the scan ends after [`Self::apply_tx`] held rows back,
+    /// the view resets (its first page is due again) and `true` comes back:
+    /// the caller re-plans from [`Self::first_page_plan`].
+    pub fn set_first_scan(&mut self, on: bool) -> bool {
         self.first_scan = on;
+        if !on && std::mem::take(&mut self.held_back) {
+            self.reset_view();
+            return true;
+        }
+        false
     }
 
     /// The active chip filter.
@@ -1046,16 +1058,26 @@ impl ActivityVm {
             resort |= slot.summary.timestamp != tx.timestamp;
             slot.summary = tx.clone();
         } else if self.base_takes_new(tx) {
-            let row = LoadedRow {
-                summary: tx.clone(),
-                asset: None,
-            };
-            if resort {
-                self.rows.push(row);
+            if self.first_scan {
+                // P6-X158 (the owner's 125,000-transaction import, 12-01):
+                // a first scan books the wallet's whole history in order,
+                // so every row is "new" above the loaded page. Taking them
+                // grew the list without end, and each flush re-formatted
+                // all of it on the screen thread. The screen says the list
+                // is not whole yet; it asks page 1 again when the scan ends.
+                self.held_back = true;
             } else {
-                // Fable 022 item 3: one binary-search insert into the
-                // sorted list, not a full sort.
-                self.insert_base_row(row);
+                let row = LoadedRow {
+                    summary: tx.clone(),
+                    asset: None,
+                };
+                if resort {
+                    self.rows.push(row);
+                } else {
+                    // Fable 022 item 3: one binary-search insert into the
+                    // sorted list, not a full sort.
+                    self.insert_base_row(row);
+                }
             }
         }
         if resort {
@@ -1072,7 +1094,14 @@ impl ActivityVm {
             return false;
         }
         match self.pages.get(&self.key(None)) {
-            None => true,
+            // P6-X158 (the owner's 125,000-transaction import, 12-01): a
+            // view that never asked its first page collects nothing, since
+            // that page carries every row there is. Collecting here kept
+            // every payment the first scan booked (125,000 rows), and the
+            // first visit then formatted all of them on every flush. While
+            // a first page is in flight a row is taken (the page merges by
+            // txid), so a payment racing it is not lost.
+            None => self.outstanding > 0,
             // P6-X48 review C1: a failed page holds `more` false, which is not
             // "every page loaded": take only rows above its cursor (none on a
             // failed first page), so the next visit still asks page 1.
@@ -1611,6 +1640,12 @@ mod tests {
         });
     }
 
+    /// P6-X158: a base view that has its first (and last) page, so a
+    /// `TxChanged` row joins it (a never-visited view collects none).
+    fn vm_first_page(vm: &mut ActivityVm) {
+        vm.apply_page(None, &[]);
+    }
+
     fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         tx_labeled(id, timestamp, status, net, None)
     }
@@ -1993,6 +2028,8 @@ mod tests {
             amount: Some(1_000_000_000),
         };
         let mut vm = ActivityVm::new();
+        // P6-X158: the base view has its first (and last) page.
+        vm.apply_page(None, &[]);
         // The wallet holds the minted asset, metadata resolved.
         vm.set_assets(vec![AssetBalance {
             asset_id: "aaa".into(),
@@ -2031,6 +2068,7 @@ mod tests {
         // resolves from the held asset. (`All` first: a flush row only joins
         // the base view when the question is not per-asset.)
         choose(&mut vm, 0);
+        vm_first_page(&mut vm);
         vm.apply_tx(&tx_issue(4, 200, TxStatus::Final, -1, Some(minted)));
         let v = vm.visible(600);
         assert_eq!(v[0].title, "Minted 10 RLAS1.B4DA");
@@ -2038,6 +2076,7 @@ mod tests {
         // Unknown name: the held asset has no metadata (its display is a
         // short id, which is not a name) — "Minted asset".
         let mut vm2 = ActivityVm::new();
+        vm_first_page(&mut vm2);
         vm2.set_assets(vec![AssetBalance {
             asset_id: "bbbb".into(),
             meta: None,
@@ -2058,6 +2097,7 @@ mod tests {
 
         // A user label still wins over the issue title.
         let mut vm3 = ActivityVm::new();
+        vm_first_page(&mut vm3);
         let mut t = tx_issue(1, 500, TxStatus::Final, -1, Some(created));
         t.label = Some("my mint".into());
         vm3.apply_tx(&t);
@@ -2070,6 +2110,8 @@ mod tests {
         // InstantSend-locked in a block → "Confirmed" (no count); a ChainLock
         // (Final) → "Confirmed". Heights are 100 + id (the `tx` helper).
         let mut vm = ActivityVm::new();
+        // P6-X158: the base view has its first (and last) page.
+        vm.apply_page(None, &[]);
         vm.apply_tx(&tx(1, 100, TxStatus::Confirmed, 1)); // h101, 4 confs @ tip 104
         vm.apply_tx(&tx(2, 90, TxStatus::Instant, 1)); // h102, IS-locked
         vm.apply_tx(&tx(3, 80, TxStatus::Final, 1)); // h103, ChainLock
@@ -2104,6 +2146,7 @@ mod tests {
             issue: None,
         };
         let mut v2 = ActivityVm::new();
+        vm_first_page(&mut v2);
         v2.apply_tx(&unmined);
         v2.set_tip(104);
         let r = v2.visible(200)[0].clone();
@@ -2113,6 +2156,7 @@ mod tests {
 
         // No tip: a mined row can't count → "Unconfirmed" (word only).
         let mut v3 = ActivityVm::new();
+        vm_first_page(&mut v3);
         v3.apply_tx(&tx(1, 100, TxStatus::Confirmed, 1));
         let r3 = v3.visible(200)[0].clone();
         assert_eq!(r3.badge, BadgeStatus::Pending);
@@ -2122,6 +2166,8 @@ mod tests {
     #[test]
     fn tx_changed_upserts_one_row_not_the_model() {
         let mut vm = ActivityVm::new();
+        // P6-X158: the base view has its first (and last) page.
+        vm.apply_page(None, &[]);
         vm.apply_tx(&tx(1, 100, TxStatus::Unconfirmed, 1));
         let before: Vec<Txid> = vm.loaded().iter().map(|r| r.summary.txid).collect();
         // Same txid, new status: the row is replaced in place (no dup).
@@ -2594,6 +2640,8 @@ mod tests {
     #[test]
     fn apply_tx_keeps_zero_net_rows_out_of_the_base_view() {
         let mut vm = ActivityVm::new();
+        // P6-X158: the base view has its first (and last) page.
+        vm.apply_page(None, &[]);
         // A zero-net row arriving fresh is not inserted…
         vm.apply_tx(&tx(1, 100, TxStatus::Final, 0));
         assert!(vm.loaded().is_empty());
@@ -2619,6 +2667,52 @@ mod tests {
         // Non-zero flushes behave exactly as before.
         vm.apply_tx(&tx(4, 70, TxStatus::Final, -1));
         assert_eq!(vm.loaded().len(), 2);
+    }
+
+    /// P6-X158 (the owner's 125,000-transaction import froze the screen):
+    /// before the first visit the view collects no `TxChanged` rows; the
+    /// first page is asked on entry, and a row racing it is kept.
+    #[test]
+    fn rows_before_the_first_visit_are_not_collected() {
+        let mut vm = ActivityVm::new();
+        for id in 1..=20_000 {
+            vm.apply_tx(&tx(id, i64::from(id), TxStatus::Final, 5));
+        }
+        assert!(vm.loaded().is_empty(), "nothing piles up before a visit");
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None], "the visit asks page 1");
+        vm.note_outgoing();
+        vm.apply_tx(&tx(20_001, 30_000, TxStatus::Unconfirmed, 7));
+        assert_eq!(vm.loaded().len(), 1, "a row racing page 1 is kept");
+        let page: Vec<TxSummary> = (19_801..=20_001)
+            .rev()
+            .map(|id| tx(id, i64::from(id), TxStatus::Final, 5))
+            .collect();
+        vm.apply_page(None, &page);
+        assert_eq!(vm.loaded().len(), page.len(), "the page merges by txid");
+    }
+
+    /// P6-X158: while the first scan runs, new rows are held back (rows on
+    /// the screen still update); when it ends the view asks page 1 again.
+    #[test]
+    fn the_first_scan_holds_new_rows_back_then_reloads() {
+        let mut vm = ActivityVm::new();
+        vm.apply_page(None, &[tx(1, 100, TxStatus::Unconfirmed, 5)]);
+        assert!(!vm.set_first_scan(true));
+        for id in 2..=5_000 {
+            vm.apply_tx(&tx(id, 100 + i64::from(id), TxStatus::Final, 5));
+        }
+        vm.apply_tx(&tx(1, 100, TxStatus::Final, 5));
+        assert_eq!(vm.loaded().len(), 1, "no new rows during the first scan");
+        assert_eq!(vm.loaded()[0].summary.status, TxStatus::Final, "updated");
+        assert!(vm.set_first_scan(false), "rows were held back: reload");
+        assert!(vm.loaded().is_empty());
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        // A scan that held nothing back keeps the view as it is.
+        vm.apply_page(None, &[tx(1, 100, TxStatus::Final, 5)]);
+        assert!(!vm.set_first_scan(true));
+        assert!(!vm.set_first_scan(false));
+        assert_eq!(vm.loaded().len(), 1);
     }
 
     /// Fable 020 item 2 (card test): "ali" finds Alice — the label view is
