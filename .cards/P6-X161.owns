@@ -4,3 +4,6 @@ crates/rl-primitives/Cargo.toml
 crates/rl-primitives/src/hash.rs
 Cargo.lock
 deps-allowlist.toml
+crates/rl-primitives/fuzz/Cargo.lock
+crates/rl-p2p/fuzz/Cargo.lock
+crates/rl-electrum/fuzz/Cargo.lock
