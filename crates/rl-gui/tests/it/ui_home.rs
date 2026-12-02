@@ -2975,15 +2975,23 @@ mod p6_x110_sync_bar {
         let (text, tail) = vm.bar_right();
         assert_eq!(text, "About 24 min left");
         assert!(tail.starts_with(", ready around "), "{tail}");
-        // A stall: 90 s without a number moving, the ticks running.
-        for t in (25_000..=114_800).step_by(200) {
+        // A stall: the estimate stays on the line while no number moves, the
+        // ticks running, for up to STALL_MS (10 min; P6-X166: it used to go
+        // blank after 90 s, then come back at a wild number).
+        let stall = rl_gui::vm::sync_eta::STALL_MS;
+        for t in (25_000..25_000 + stall).step_by(1_000) {
             tick(&mut vm, t, &none());
             assert!(vm.bar_right().0.starts_with("About 2"), "at {t}");
         }
-        tick(&mut vm, 115_000, &none());
-        assert_eq!(vm.bar_right().0, "");
+        tick(&mut vm, 25_000 + stall, &none());
+        assert_eq!(vm.bar_right().0, "", "10 min without progress");
         // It goes on: no wild number, then an estimate again.
-        for (t, h) in [(116_000, 27_000), (126_000, 37_800), (136_500, 49_000)] {
+        let t0 = 25_000 + stall;
+        for (t, h) in [
+            (t0 + 1_000, 27_000),
+            (t0 + 11_000, 37_800),
+            (t0 + 21_500, 49_000),
+        ] {
             at(&mut vm, t, &sp(Scanning, h, TIP), &none());
         }
         assert!(vm.bar_right().0.ends_with(" left"), "{:?}", vm.bar_right());
@@ -3013,12 +3021,18 @@ mod p6_x110_sync_bar {
             at(&mut vm, t, &s, &none());
             assert_eq!(vm.bar_right().0, want, "at {t}");
         }
-        // And it is dropped in a stall like the bar's own.
+        // And it is dropped in a stall like the bar's own (STALL_MS, P6-X166).
         let mut vm = HomeVm::new();
         let mut s = sp(Scanning, 1, TIP);
         s.eta_secs = Some(3_000);
         at(&mut vm, 0, &s, &none());
-        tick(&mut vm, 90_000, &none());
+        tick(&mut vm, rl_gui::vm::sync_eta::STALL_MS - 1_000, &none());
+        assert_eq!(
+            vm.bar_right().0,
+            "About 50 min left",
+            "kept in a short stall"
+        );
+        tick(&mut vm, rl_gui::vm::sync_eta::STALL_MS, &none());
         assert_eq!(vm.bar_right().0, "");
     }
 

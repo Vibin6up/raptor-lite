@@ -3048,7 +3048,26 @@ impl AppVm {
         self.note_activity();
         let outcome = self.onboarding_restore.cancel_restore();
         match outcome {
-            onboarding_restore::CancelOutcome::None => {}
+            onboarding_restore::CancelOutcome::None => {
+                // P6-X164: the form's Cancel leaves for Welcome, as Create's
+                // (P6-X136) and Import's (P6-X135) do. Before, it did nothing
+                // on the form and only a restart got the user out. The typed
+                // name goes with it; leaving the screen wipes the password,
+                // the words and the passphrase (`wipe_left_route_secrets`).
+                // A form opened at the root (a cold start) lands on Welcome.
+                if self.router.current() == Screen::OnboardingRestore
+                    && !self.onboarding_restore.restore_in_flight()
+                {
+                    self.app
+                        .global::<OnboardingRestoreGlobal>()
+                        .set_name(SharedString::new());
+                    if self.router.can_go_back() {
+                        let _ = self.router.go_back();
+                    } else {
+                        self.router.reset_root(Screen::OnboardingWelcome);
+                    }
+                }
+            }
             onboarding_restore::CancelOutcome::PreVault
             | onboarding_restore::CancelOutcome::PostVault => {
                 // Requirement 4: the pause is queued on the command thread

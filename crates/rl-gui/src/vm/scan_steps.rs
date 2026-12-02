@@ -809,8 +809,15 @@ mod tests {
             shown.starts_with("About 2 min left, ready "),
             "70 % at 1 % per 2 s: {shown}"
         );
-        // 90 s without a header.
+        // A 100 s gap keeps the line (P6-X166); STALL_MS without a header
+        // takes it back.
         f.set_time_ms(Some(60_000 + 100_000));
+        assert!(
+            f.time_line().starts_with("About "),
+            "kept: {}",
+            f.time_line()
+        );
+        f.set_time_ms(Some(60_000 + crate::vm::sync_eta::STALL_MS));
         assert_eq!(f.time_line(), "");
         let mut failing = line(31);
         failing.next_retry_secs = Some(30);

@@ -1,0 +1,4 @@
+crates/rl-gui/src/vm/sync_eta.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/tests/it/ui_home.rs
+.cards/P6-X166.owns
