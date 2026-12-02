@@ -1,0 +1,4 @@
+# P6-X167: the stall limit grows on a stretch of heavy blocks (v1, SYNC).
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bloom/policy.rs

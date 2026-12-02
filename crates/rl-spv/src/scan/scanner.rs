@@ -604,6 +604,15 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// and whether it is far slower than the rest (see
     /// [`Self::far_slower`]; a stalled one is).
     slow_retired: Vec<Option<bool>>,
+    /// P6-X167: how many seconds a peer may go without advancing before
+    /// [`Self::retire_stalled`] retires it outside the defence and audit
+    /// passes: [`policy::STALL_SECS`] unless the caller raised it for a
+    /// stretch of heavy blocks ([`Self::set_stall_secs`]).
+    stall_secs: u32,
+    /// P6-X167: the height of each main-pass stall retirement not yet taken
+    /// by the caller ([`Self::take_stalls`]), one entry per round that
+    /// retired peers (so at most one per peer).
+    stalls: Vec<u64>,
     /// Per peer (P6-X107): how fast it serves.
     pace: Vec<Pace>,
     /// [`Self::clock`] in milliseconds, where seconds are too coarse.
@@ -958,6 +967,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             held_since: vec![None; n],
             silent_since: vec![None; n],
             slow_retired: vec![None; n],
+            stall_secs: policy::STALL_SECS,
+            stalls: Vec::new(),
             pace: vec![Pace::default(); n],
             ms_clock: None,
             reserve: 0,
@@ -2531,8 +2542,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// [`Self::retire_dead`]. In the defence phase the same rule applies
     /// to the defence peers, whose mask bits move to the surviving
     /// defence peers as in the dead case.
+    ///
+    /// P6-X167: outside the defence and audit passes the limit is the
+    /// caller's ([`Self::set_stall_secs`]: it raises it on a stretch of
+    /// heavy blocks); those two passes keep [`policy::STALL_SECS`].
     fn retire_stalled(&mut self) -> Result<(), ScanError> {
         let now = (self.clock)();
+        let limit = match self.phase {
+            3 | 4 => policy::STALL_SECS,
+            _ => self.stall_secs,
+        };
         let stalled: Vec<usize> = if self.phase == 3 || self.phase == 4 {
             let pass_peers = if self.phase == 3 {
                 &self.defence_peers
@@ -2544,13 +2563,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 .copied()
                 .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
                 .filter(|&i| self.owes_confirmation(i))
-                .filter(|&i| now.saturating_sub(self.last_advance[i]) >= policy::STALL_SECS)
+                .filter(|&i| now.saturating_sub(self.last_advance[i]) >= limit)
                 .collect()
         } else {
             (0..self.peers.len())
                 .filter(|&i| self.banned[i].is_none() && !self.peers[i].exhausted())
                 .filter(|&i| self.owes_confirmation(i))
-                .filter(|&i| now.saturating_sub(self.last_advance[i]) >= policy::STALL_SECS)
+                .filter(|&i| now.saturating_sub(self.last_advance[i]) >= limit)
                 .collect()
         };
         if stalled.is_empty() {
@@ -2626,6 +2645,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             }
             return Ok(());
         }
+        let height = self.open.iter().min().copied().unwrap_or(self.tip);
         for &d in &stalled {
             self.slow_retired[d] = Some(true);
             tlog!(
@@ -2633,12 +2653,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 now.saturating_sub(self.last_advance[d])
             );
             // One plain stderr line, as for a lag retirement (P6-X107).
-            eprintln!(
-                "rl-spv retire_stalled: peer={d} height={}",
-                self.open.iter().min().copied().unwrap_or(self.tip)
-            );
+            eprintln!("rl-spv retire_stalled: peer={d} height={height}");
             self.peers[d].disconnect();
         }
+        // P6-X167: the caller's stall limit grows on a stretch of heavy
+        // blocks; it reads where this round retired peers.
+        self.stalls.push(height);
         let survivors: Vec<usize> = survivors
             .into_iter()
             .filter(|&i| !stalled.contains(&i))
@@ -3025,6 +3045,26 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         (0..self.peers.len())
             .filter_map(|i| Some((i, self.slow_retired[i]?)))
             .collect()
+    }
+
+    /// P6-X167: how many seconds a peer may go without advancing before it
+    /// is retired outside the defence and audit passes (see
+    /// [`Self::retire_stalled`]).
+    pub(crate) fn stall_secs(&self) -> u32 {
+        self.stall_secs
+    }
+
+    /// P6-X167: the caller raises (or lowers back) the stall limit of
+    /// [`Self::retire_stalled`] outside the defence and audit passes;
+    /// [`policy::STALL_SECS`] until it does.
+    pub(crate) fn set_stall_secs(&mut self, secs: u32) {
+        self.stall_secs = secs;
+    }
+
+    /// P6-X167: the height of each round of stall retirements since the last
+    /// call (the height the `retire_stalled` line names), oldest first.
+    pub(crate) fn take_stalls(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.stalls)
     }
 
     /// P6-X107: whether a silent peer holds the main pass up (cheap: the
