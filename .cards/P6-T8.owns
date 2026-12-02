@@ -181,6 +181,7 @@ crates/rl-spv/tests/it/pow_policy.rs
 crates/rl-spv/tests/it/scan_core.rs
 crates/rl-spv/tests/it/scan_hardening.rs
 crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/filteradd_live.rs
 crates/rl-spv/tests/mempool_regtest.rs
 crates/rl-spv/tests/scan_regtest.rs
 crates/rl-store/src/db.rs

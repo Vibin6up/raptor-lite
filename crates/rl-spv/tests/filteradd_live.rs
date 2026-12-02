@@ -160,6 +160,13 @@ fn drain(peer: &mut TcpScanPeer, secs: u64) -> (Vec<[u8; 80]>, Vec<String>, Vec<
             match m {
                 ScanMessage::MerkleBlock(mb) => mb_headers.push(mb.header),
                 ScanMessage::Tx(t) => txids.push(t.txid().to_display_hex()),
+                // P6-X162: the TCP peer reports a received tx with the id it
+                // hashed from the frame's bytes; on live Core data that id
+                // must equal the re-serialised txid.
+                ScanMessage::TxWithId { tx, txid } => {
+                    assert_eq!(txid, tx.txid(), "TxWithId: the frame hash is the txid");
+                    txids.push(txid.to_display_hex());
+                }
                 ScanMessage::NotFound(h) => notfound.push(h.to_display_hex()),
                 // inv / islock frames (PLAN §5.9, P3-A5-2): the mempool
                 // watcher's surface — not consumed by this test.
