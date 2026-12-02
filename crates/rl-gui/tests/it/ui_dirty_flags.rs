@@ -361,7 +361,7 @@ fn a_failing_settings_load_backs_off_on_the_services_screen() {
 #[test]
 fn the_restore_month_list_is_built_once() {
     let (app, vm) = app_sized(Screen::OnboardingWelcome, 1000.0);
-    click(&app, "Restore from words", AccessibleRole::Button);
+    click(&app, "Seed word restore", AccessibleRole::Button);
     assert_eq!(
         vm.lock().expect("vm lock").route(),
         Screen::OnboardingRestore

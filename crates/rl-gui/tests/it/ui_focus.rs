@@ -909,10 +909,12 @@ fn restore_boxes_are_one_tab_press_apart() {
 
 #[test]
 fn import_boxes_are_one_tab_press_apart() {
-    let (app, _vm) = app_at(Screen::OnboardingImport, 1024.0, 1200.0);
-    // Each source's box after the four source rows; "Show WIF" stays a stop.
+    let (app, _vm) = app_at(Screen::OnboardingImportChoose, 1024.0, 1200.0);
+    // P6-X165: the source cards left the form — each page opens on one
+    // source (the chooser's row), and the form's Cancel comes back for
+    // the next. The checklist's four stops sit where they did.
     for (row, rest) in [
-        ("Dump file", &["dumpwallet file path"][..]),
+        ("Dump file", &["Choose dump file…"][..]),
         ("WIF", &["WIF private key", ""][..]),
         ("xpub", &["Account xpub (watch-only)"][..]),
     ] {
@@ -920,6 +922,8 @@ fn import_boxes_are_one_tab_press_apart() {
         pump();
         let head = ["Wallet name", "Vault password", "Repeat the password"];
         tab_walk(&app, &[&head[..], &[""; 4][..], rest].concat());
+        click(app.as_ref(), &control(app.as_ref(), "Cancel"));
+        pump();
     }
 }
 
@@ -1375,15 +1379,20 @@ fn future_review_arrival_focuses_the_password_box() {
     );
 }
 
-/// Route 22 (P6-V26b): Welcome's "Restore from a backup file" (a real click)
-/// opens the restore-from-backup screen with the focus on its first
-/// control, "Choose wallet file…".
+/// Route 22 (P6-V26b), retargeted by P6-X165: the chooser's "Raptor Lite
+/// backup file" row (a real click) opens the restore-from-backup screen
+/// with the focus on its first control, "Choose wallet file…".
 #[test]
 fn restore_from_backup_arrival_focuses_choose_file() {
     let (app, _vm) = app_at(Screen::OnboardingWelcome, 1024.0, 900.0);
     click(
         app.as_ref(),
-        &control(app.as_ref(), "Restore from a backup file"),
+        &control(app.as_ref(), "Import a Key or Wallet"),
+    );
+    pump();
+    click(
+        app.as_ref(),
+        &control(app.as_ref(), "Raptor Lite backup file"),
     );
     pump();
     assert_eq!(

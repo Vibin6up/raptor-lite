@@ -839,13 +839,19 @@ fn phase_import(handle: &CoreHandle, dir: &Path) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     }
 
-    // Pick the WIF source row, fill the form, import (Fast preselected).
+    // P6-X165: the source cards left the form (each type has its own page,
+    // entered through the chooser) — pick the WIF source in the VM (the
+    // chooser's row pushes `import_selected`), fill the form, import (Fast
+    // preselected).
     assert_eq!(
         app.global::<rl_gui::OnboardingImport>().get_mode_sel(),
         1,
         "Fast is preselected on the import screen (P6-X63b)"
     );
-    click_clear(&app, "WIF");
+    vm.lock()
+        .expect("vm lock")
+        .onboarding_import_mut()
+        .source_selected(1);
     fill_id_fields(&app, "live-import");
     ElementHandle::find_by_accessible_label(app.as_ref(), "WIF private key")
         .next()

@@ -3232,14 +3232,22 @@ impl World {
         })
     }
 
-    /// The import screen (the welcome's "Import" choice, reached through create and
-    /// restore — onboarding is one-way forward).
+    /// The import screen (P6-X165: welcome's "Import a Key or Wallet"
+    /// opens the chooser; its dump-file row opens the form on source 0).
     fn stage_import(&mut self) -> Result<(), ShotError> {
         self.stage_restore()?;
-        if self.route_now()? != Screen::OnboardingImport {
+        if self.route_now()? != Screen::OnboardingImportChoose {
             let app = self.app()?;
             app.global::<rl_gui::OnboardingWelcome>()
-                .invoke_import_selected(0);
+                .invoke_import_choose_selected();
+        }
+        self.pump("import chooser", 10, |v| {
+            v.route() == Screen::OnboardingImportChoose
+        })?;
+        if self.route_now()? != Screen::OnboardingImport {
+            let app = self.app()?;
+            app.global::<rl_gui::OnboardingImportChoose>()
+                .invoke_source_selected(0);
         }
         self.pump("import screen", 10, |v| {
             v.route() == Screen::OnboardingImport

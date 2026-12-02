@@ -428,9 +428,9 @@ fn lock_fits_480x360_without_a_scroll() {
     assert_fits_minimum_window(Screen::Lock, "Unlock", AccessibleRole::Button);
 }
 
-// Welcome no longer fits 480x360 without a scroll: its fourth choice
-// ("Restore from a backup file") was cut off there, so the page scrolls with
-// the bar (P6-X59) — see ui_scrollbars_main.rs, `welcome_shows_the_bar_…`.
+// Welcome no longer fits 480x360 without a scroll: its last choice
+// ("Import a Key or Wallet", P6-X165) is cut off there, so the page scrolls
+// with the bar (P6-X59) — see ui_scrollbars_main.rs, `welcome_shows_the_bar_…`.
 
 // ── M14: Back on the Settings subpages lands where Escape lands ────────────
 

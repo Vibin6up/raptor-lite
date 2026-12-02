@@ -76,7 +76,7 @@ const SECURITY_LABELS: &[&str] = &[
     "Passphrase (optional)",
     // The encrypted backup file (P6-V26b; P6-V48's Save and Open dialog buttons, P6-X12a).
     "2FA code",
-    "Restore from a backup file",
+    "Raptor Lite backup file",
     "Save wallet file…",
     "Choose wallet file…",
     // Show words (finding 332 item 5, P6-X12a): the button that hides them at once.

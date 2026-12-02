@@ -1485,7 +1485,7 @@ fn back_wipes_the_typed_words_and_passphrase() {
             .unwrap_or_else(|| panic!("no element labelled {label:?}"))
     };
     // Welcome -> Restore by a real click (click-rule 2: no vm.navigate).
-    field("Restore from words").mock_single_click(PointerEventButton::Left);
+    field("Seed word restore").mock_single_click(PointerEventButton::Left);
     flush();
     assert_eq!(
         app.get_route_mirror(),
@@ -1530,7 +1530,7 @@ fn back_wipes_the_typed_words_and_passphrase() {
 
     // Forward again (the same click): both boxes are empty, the counter is
     // the fresh one.
-    field("Restore from words").mock_single_click(PointerEventButton::Left);
+    field("Seed word restore").mock_single_click(PointerEventButton::Left);
     flush();
     assert_eq!(
         app.get_route_mirror(),

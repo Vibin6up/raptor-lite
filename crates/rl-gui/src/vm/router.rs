@@ -77,11 +77,16 @@ pub enum Screen {
     /// the live max-supply line, the owner and Mint-to pickers. Opened from
     /// the Assets screen's `Create asset` button.
     AssetCreate = 25,
+    /// Onboarding — the import chooser (P6-X165): the page between the
+    /// welcome's "Import a Key or Wallet" and the import form — one row per
+    /// source type (each its own page) plus the backup file (the
+    /// OnboardingRestoreBackup screen).
+    OnboardingImportChoose = 26,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 26] = [
+    pub const ALL: [Screen; 27] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -108,6 +113,7 @@ impl Screen {
         Screen::SecondFactorSetup,
         Screen::LockReset,
         Screen::AssetCreate,
+        Screen::OnboardingImportChoose,
     ];
 
     /// The `Router.route` value (ui/app.slint binding index).
@@ -122,7 +128,7 @@ impl Screen {
         match self {
             Screen::Lock => "Locked",
             Screen::OnboardingCreate => "Create a wallet",
-            Screen::OnboardingRestore => "Restore a wallet",
+            Screen::OnboardingRestore => "Seed Word Restore",
             Screen::OnboardingImport => "Import a wallet",
             Screen::OnboardingServices => "Outbound services",
             Screen::Home => "Home",
@@ -146,6 +152,7 @@ impl Screen {
             Screen::SecondFactorSetup => "Two-Factor Authentication (2FA) setup",
             Screen::LockReset => "Lost your authenticator",
             Screen::AssetCreate => "Create asset",
+            Screen::OnboardingImportChoose => "Import a Key or Wallet",
         }
     }
 

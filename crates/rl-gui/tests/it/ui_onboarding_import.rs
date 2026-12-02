@@ -32,9 +32,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core_guard::StopOnDrop;
-use crate::support::input::{click, press_key, type_append, type_into, type_keys_focused};
+use crate::support::input::{click, press_key, type_into};
 use crate::ui_focus;
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource, SyncPhase, SyncProgress};
 use rl_core::driver::LiveDriver;
@@ -284,12 +284,15 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         );
     }
 
-    // 5. On to the import screen (the route the wallet-less install offers
-    //    next to create/restore).
+    // 5. On to the import screen — P6-X165's UI path: the welcome screen's
+    //    "Import a Key or Wallet" button opens the chooser, whose row opens
+    //    the form (the route the wallet-less install offers).
     {
         let mut v = vm.lock().expect("vm lock");
-        v.navigate(Screen::OnboardingImport);
+        v.navigate(Screen::OnboardingWelcome);
     }
+    press_btn(&app, "Import a Key or Wallet");
+    choose_row(&app, 0);
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingImport.discriminant()
@@ -343,51 +346,43 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         assert_eq!(v.onboarding_import().mode(), Mode::Fast);
     }
 
-    let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
-        .next()
-        .expect("the name field");
-    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
-        .next()
-        .expect("the password field");
-    let cf = ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
-        .next()
-        .expect("the confirm field");
-    let import_btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
-        .next()
-        .expect("the Import button");
-
-    // The three source fields are only visible for the picked row — each
-    // is looked up right after its row is chosen.
-    let pick_row = |label: &str| {
+    // P6-X165: the source rows left the form — a source change now goes
+    // through the chooser (Cancel pops back, the row reopens the form on
+    // that source). Navigation recreates the screen's instance, so every
+    // step looks its fields up fresh.
+    let pick_row = |source: i32| {
+        press_btn(&app, "Cancel");
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingImportChoose.discriminant(),
+            "Cancel came back to the chooser"
+        );
+        choose_row(&app, source);
+    };
+    let field = |label: &str| {
         ElementHandle::find_by_accessible_label(app.as_ref(), label)
             .next()
-            .expect("the source row")
-            .mock_single_click(PointerEventButton::Left);
-        flush();
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
     };
-
-    fn fill_import_form(name: &ElementHandle, pw: &ElementHandle, cf: &ElementHandle) {
-        name.set_accessible_value("import-test");
-        pw.set_accessible_value(PASSWORD);
-        cf.set_accessible_value(PASSWORD);
-    }
+    let fill_import_form = || {
+        field("Wallet name").set_accessible_value("import-test");
+        field("Vault password").set_accessible_value(PASSWORD);
+        field("Repeat the password").set_accessible_value(PASSWORD);
+    };
 
     // 6. (c) A malformed WIF is caught BEFORE anything is cleared (P6-X135):
     //    Core's own parser judges it where import-requested is wired — the
     //    form stays on the form step, the password and the key stay as typed,
     //    and the field gets the same sentence a failed import shows.
-    pick_row("WIF");
+    pick_row(1);
     {
         let v = vm.lock().expect("vm lock");
         assert_eq!(v.onboarding_import().source_sel().discriminant(), 1);
     }
-    let wif_field = ElementHandle::find_by_accessible_label(app.as_ref(), "WIF private key")
-        .next()
-        .expect("the WIF field shows for the picked row");
-    wif_field.set_accessible_value(BAD_WIF);
-    fill_import_form(&name, &pw, &cf);
+    field("WIF private key").set_accessible_value(BAD_WIF);
+    fill_import_form();
     flush();
-    import_btn.mock_single_click(PointerEventButton::Left);
+    field("Import wallet").mock_single_click(PointerEventButton::Left);
     {
         let v = vm.lock().expect("vm lock");
         assert_eq!(
@@ -430,10 +425,13 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     // (c') An ADDRESS pasted as the WIF key: judged by the same parser at
     //    the pre-check — the private-key sentence lands in the field, never
     //    the raw address (P6-X127 / P6-X135).
-    pick_row("WIF");
-    wif_field.set_accessible_value(PASTED_ADDR);
+    pick_row(1);
+    field("WIF private key").set_accessible_value(PASTED_ADDR);
+    // The re-entry through the chooser wiped the form's secrets (P6-X165),
+    // so the password pair goes in again (as in (c)).
+    fill_import_form();
     flush();
-    import_btn.mock_single_click(PointerEventButton::Left);
+    field("Import wallet").mock_single_click(PointerEventButton::Left);
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
@@ -447,16 +445,12 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
 
     // 7. (d) A malformed xpub: the same pre-check shape — the extended-key
     //    sentence lands in the field before anything is cleared.
-    pick_row("xpub");
-    let xpub_field =
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Account xpub (watch-only)")
-            .next()
-            .expect("the xpub field shows for the picked row");
-    xpub_field.set_accessible_value(BAD_XPUB);
-    pw.set_accessible_value(PASSWORD);
-    cf.set_accessible_value(PASSWORD);
+    pick_row(2);
+    field("Account xpub (watch-only)").set_accessible_value(BAD_XPUB);
+    field("Vault password").set_accessible_value(PASSWORD);
+    field("Repeat the password").set_accessible_value(PASSWORD);
     flush();
-    import_btn.mock_single_click(PointerEventButton::Left);
+    field("Import wallet").mock_single_click(PointerEventButton::Left);
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
@@ -480,15 +474,18 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     mode_card("Private").mock_single_click(PointerEventButton::Left);
     flush();
     assert_eq!(gi().get_mode_sel(), 0);
-    pick_row("Dump file");
-    let path_field = ElementHandle::find_by_accessible_label(app.as_ref(), "dumpwallet file path")
-        .next()
-        .expect("the path field shows for the picked row");
-    path_field.set_accessible_value(dump.to_str().expect("utf8 path"));
-    pw.set_accessible_value(PASSWORD);
-    cf.set_accessible_value(PASSWORD);
+    pick_row(0);
+    // P6-X165: the typed field is gone — the file comes from the Open
+    // dialog, whose answer writes the global the VM reads (the P6-X145
+    // path).
+    let dialog = fake_dialog(&vm);
+    dialog.answer(Some(dump.clone()));
+    press_btn(&app, "Choose dump file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
+    field("Vault password").set_accessible_value(PASSWORD);
+    field("Repeat the password").set_accessible_value(PASSWORD);
     flush();
-    import_btn.mock_single_click(PointerEventButton::Left);
+    field("Import wallet").mock_single_click(PointerEventButton::Left);
     assert_eq!(
         gi().get_step(),
         1,
@@ -805,8 +802,10 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
 // line) and the button is one layout spacing (s3 = 12 px) — and the default
 // (dump) form fits the button above the fold.
 
-/// The app on OnboardingImport at 1024×700 with `source` picked through the
-/// real row click (node-less: the VM has no `Core` handle).
+/// The app on the import form at 1024×700 with `source` picked through the
+/// chooser's row click (P6-X165: the rows left the form — the chooser page
+/// is the form's entrance; source 0 needs no row, the form opens on it).
+/// Node-less: the VM has no `Core` handle.
 fn import_form_at(source: i32) -> Rc<rl_gui::App> {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
@@ -820,7 +819,11 @@ fn import_form_at(source: i32) -> Rc<rl_gui::App> {
         app.clone(),
         None,
         Duration::ZERO,
-        Screen::OnboardingImport,
+        if source == 0 {
+            Screen::OnboardingImport
+        } else {
+            Screen::OnboardingImportChoose
+        },
     )));
     {
         vm.lock().expect("vm lock").start();
@@ -831,23 +834,37 @@ fn import_form_at(source: i32) -> Rc<rl_gui::App> {
     }
     if source != 0 {
         // The row's `clicked` fires `source-selected(n)`; the wiring runs
-        // the VM update + sync, exactly the UI path.
-        let row = match source {
-            1 => "WIF",
-            2 => "xpub",
-            // P7-W3: the fourth row (its title is the accessible label).
-            3 => "Core wallet file",
-            _ => unreachable!(),
-        };
-        ElementHandle::find_by_accessible_label(app.as_ref(), row)
-            .next()
-            .expect("the source row")
-            .mock_single_click(PointerEventButton::Left);
-        for _ in 0..10 {
-            flush();
-        }
+        // `import_selected`, exactly the UI path.
+        choose_row(&app, source);
     }
     app
+}
+
+/// P6-X165: the chooser's row for `source` (its title is the accessible
+/// label), scrolled into view first where it sits below the fold.
+fn choose_row(app: &Rc<rl_gui::App>, source: i32) {
+    let row = match source {
+        1 => "WIF",
+        2 => "xpub",
+        3 => "Core wallet file",
+        0 => "Dump file",
+        _ => unreachable!(),
+    };
+    ui_focus::wheel_to(
+        app.as_ref(),
+        "OnboardingImportChooseScreen::choose-flick",
+        row,
+        -24.0,
+    )
+    .mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
+        "the {row} row opens the form"
+    );
 }
 
 /// P6-X135: the bar at the bottom of the import form (Cancel + Import
@@ -1121,8 +1138,10 @@ fn outbound_services_done_button_is_on_screen_at_every_size() {
 // ── P6-X04 (closing review 123 item 4): Back wipes the pasted key ───────
 
 /// The owner, 11-24: "Wipe typed words on onboarding Back". Leaving the
-/// import screen with Back (Escape, the same handler) empties the WIF box
+/// import form with Back (Escape, the same handler) empties the WIF box
 /// and masks it again, as it already did for the password boxes.
+/// P6-X165: the form is entered through the chooser's WIF row, and Back
+/// comes back to the chooser.
 #[test]
 fn back_wipes_the_pasted_private_key() {
     init_no_event_loop();
@@ -1144,9 +1163,9 @@ fn back_wipes_the_pasted_private_key() {
     )));
     vm.lock().expect("vm lock").start();
     vm::wire(&app, &vm);
-    vm.lock()
-        .expect("vm lock")
-        .navigate(Screen::OnboardingImport);
+    // P6-X165: Welcome's "Import a Key or Wallet" button opens the chooser;
+    // the WIF row (below) opens the form on its source.
+    press_btn(&app, "Import a Key or Wallet");
     for _ in 0..10 {
         flush();
     }
@@ -1178,8 +1197,8 @@ fn back_wipes_the_pasted_private_key() {
     flush();
     assert_eq!(
         app.get_route_mirror(),
-        Screen::OnboardingWelcome.discriminant(),
-        "Back left the import screen"
+        Screen::OnboardingImportChoose.discriminant(),
+        "Back left the import form (to the chooser)"
     );
     assert_eq!(g().get_wif().as_str(), "", "the WIF box is wiped");
     assert!(!g().get_wif_revealed(), "the WIF box is masked again");
@@ -1529,23 +1548,29 @@ fn x118_the_fill_starts_at_the_left_edge() {
 
 // ── P6-X121 ────────────────────────────────────────────────────────────────
 
-/// Item 1 on the import form.
+/// P6-X121, retargeted by P6-X165: the wrong-repeat stays in view — the
+/// dump path's only way in now is the Open dialog's answer (the field is
+/// gone; the answer writes the global the VM reads).
 #[test]
 fn import_wrong_repeat_password_stays_in_view_at_480x360() {
     let (app, _vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
     let screen = "OnboardingImportScreen";
     ui_focus::wrong_repeat_case(&app, screen, "Import wallet", PASSWORD, |scroll| {
-        let el = ui_focus::wheel_to(&app, scroll, "dumpwallet file path", -24.0);
-        type_into(&*app, &el, "/tmp/x121-dump.txt");
+        // The form passes with a picked file: the dialog's write into the
+        // global (the field is gone).
+        app.global::<rl_gui::OnboardingImport>()
+            .set_dump_path(slint::SharedString::from("/tmp/x121-dump.txt"));
+        let _ = scroll;
         ui_focus::pump();
     });
 }
 
-/// A press with an empty source: its box gets the focus, in view; the error
-/// goes as soon as something is typed, and the next press is not refused for
-/// it again (it was: the error stayed until another source was picked).
+/// P6-X121, retargeted by P6-X165: a press with an empty source: the error
+/// is the row's red line; it goes as soon as a file is picked (the field is
+/// gone — the pick's only way is the dialog, whose answer writes the global
+/// the VM reads), and the next press is not refused for it again.
 #[test]
-fn import_empty_source_takes_the_focus_and_is_judged_again() {
+fn import_empty_source_shows_the_error_and_a_pick_clears_it() {
     let (app, vm) = ui_focus::app_at(Screen::OnboardingImport, 480.0, 360.0);
     let box_ = |label: &str| ui_focus::control(&*app, label);
     type_into(&*app, &box_("Wallet name"), "Test wallet");
@@ -1556,22 +1581,29 @@ fn import_empty_source_takes_the_focus_and_is_judged_again() {
     click(&*app, &ui_focus::control(&*app, "Import wallet"));
     ui_focus::pump();
     ui_focus::pump();
-    let path = "dumpwallet file path";
-    assert_eq!(ui_focus::focused_box(&app).as_deref(), Some(path));
-    assert!(
-        box_(path)
-            .accessible_description()
-            .is_some_and(|d| !d.is_empty())
+    let err = "Enter the path to your dumpwallet file";
+    assert_eq!(
+        vm.lock().expect("vm").onboarding_import().source_error(),
+        err,
+        "the refusal is the row's red line"
     );
-    type_keys_focused(&*app, "/tmp/x121-dump.txt");
+    assert!(
+        ElementHandle::find_by_accessible_label(&*app, "dumpwallet file path")
+            .next()
+            .is_none(),
+        "P6-X165: the typed path field is gone"
+    );
+    // The pick in the dialog's way (its answer writes the same global).
+    app.global::<rl_gui::OnboardingImport>()
+        .set_dump_path(slint::SharedString::from("/tmp/x121-dump.txt"));
     ui_focus::pump();
-    assert_eq!(box_(path).accessible_description().as_deref(), Some(""));
     press_key(&*app, slint::platform::Key::Return);
     ui_focus::pump();
     // No Core here: the call itself fails, but the form let it through.
     assert_eq!(
         vm.lock().expect("vm").onboarding_import().source_error(),
-        ""
+        "",
+        "the error went with the pick"
     );
     assert!(
         app.global::<rl_gui::OnboardingImport>()
@@ -1583,31 +1615,27 @@ fn import_empty_source_takes_the_focus_and_is_judged_again() {
 
 // ── P6-X135 ────────────────────────────────────────────────────────────────
 
-/// P6-X135 item 1: the form's Cancel is its Escape — every secret field
-/// clears and the form comes back to Welcome; reopening the form shows the
-/// fields EMPTY (a wrong entry is not a reason to be stuck).
+/// P6-X135 item 1, retargeted by P6-X165: the form's Cancel is its Escape —
+/// every secret field clears and the form comes back to the CHOOSER (the
+/// route is [Welcome, chooser, form]); reopening the form from the chooser
+/// shows the fields EMPTY (a wrong entry is not a reason to be stuck).
 #[test]
-fn import_cancel_returns_to_welcome_and_the_reopen_is_empty() {
+fn import_cancel_returns_to_the_chooser_and_the_reopen_is_empty() {
     let (app, _vm) = ui_focus::app_at(Screen::OnboardingWelcome, 1024.0, 700.0);
 
-    // Open the form from Welcome (the real route: [Welcome, OnboardingImport]).
-    ui_focus::control(&*app, "Import a private key").mock_single_click(PointerEventButton::Left);
-    ui_focus::pump();
+    // Open the form from Welcome: the button opens the chooser, its WIF row
+    // the form (route: [Welcome, ImportChoose, Import]).
+    press_btn(&app, "Import a Key or Wallet");
+    choose_row(&app, 1);
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingImport.discriminant(),
-        "the welcome row opens the import form"
+        "the chooser's WIF row opens the import form"
     );
 
-    // Type the secrets in: pick the WIF row and fill the form. The key
-    // field sits below the 700 px fold (the bar owns the bottom), so the
-    // key is set through the global the field binds to; the passwords go
-    // through their (visible) fields, the real UI path.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
-        .next()
-        .expect("the WIF row")
-        .mock_single_click(PointerEventButton::Left);
-    flush();
+    // Type the secrets in: the key field sits below the 700 px fold (the bar
+    // owns the bottom), so the key is set through the global the field binds
+    // to; the passwords go through their (visible) fields, the real UI path.
     app.global::<rl_gui::OnboardingImport>()
         .set_wif(slint::SharedString::from(BAD_WIF));
     ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
@@ -1629,18 +1657,18 @@ fn import_cancel_returns_to_welcome_and_the_reopen_is_empty() {
         assert_eq!(g.get_wif().as_str(), BAD_WIF, "the key is in the form");
     }
 
-    // Cancel (the footer's button): the form's Escape.
+    // Cancel (the footer's button): the form's Escape — back to the chooser.
     ui_focus::control(&*app, "Cancel").mock_single_click(PointerEventButton::Left);
     ui_focus::pump();
     assert_eq!(
         app.get_route_mirror(),
-        Screen::OnboardingWelcome.discriminant(),
-        "Cancel comes back to Welcome (this form's Escape)"
+        Screen::OnboardingImportChoose.discriminant(),
+        "Cancel comes back to the chooser (this form's Escape)"
     );
 
-    // Reopen: every secret field is empty (the left route wiped them).
-    ui_focus::control(&*app, "Import a private key").mock_single_click(PointerEventButton::Left);
-    ui_focus::pump();
+    // Reopen through the chooser's row: every secret field is empty (the
+    // left route wiped them).
+    choose_row(&app, 1);
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingImport.discriminant(),
@@ -1661,22 +1689,18 @@ fn import_cancel_returns_to_welcome_and_the_reopen_is_empty() {
     );
 }
 
-/// P6-X135 item 2 (UI side): a wrong key with Import pressed — the key
-/// field's error is INSIDE the visible part of the 1024×700 window (the bar
-/// never scrolls it away), and the password field still has its text
-/// (nothing was cleared).
+/// P6-X135 item 2 (UI side), retargeted by P6-X165: a wrong key with Import
+/// pressed — the key field's error is INSIDE the visible part of the 1024×700
+/// window (the bar never scrolls it away), and the password field still has
+/// its text (nothing was cleared). The form is entered through the chooser's
+/// WIF row (the source cards left the form).
 #[test]
 fn import_a_wrong_key_keeps_its_error_in_view_and_the_password_kept() {
-    let (app, vm) = ui_focus::app_at(Screen::OnboardingImport, 1024.0, 700.0);
+    let (app, vm) = import_form_with_vm(1, 1024.0, 700.0);
 
     // The key field is below the 700 px fold (the bar owns the bottom), so
     // the key is set through the global the field binds to; the passwords
     // go through their (visible) fields — the real UI path.
-    ElementHandle::find_by_accessible_label(app.as_ref(), "WIF")
-        .next()
-        .expect("the WIF row")
-        .mock_single_click(PointerEventButton::Left);
-    flush();
     app.global::<rl_gui::OnboardingImport>()
         .set_wif(slint::SharedString::from(BAD_WIF));
     ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
@@ -1800,10 +1824,12 @@ fn import_bar_fits_at_480x360() {
 // is never read (its path goes to Core as today — nothing here touches disk
 // content or the network).
 
-/// The form on OnboardingImport with `source` picked, at `width`×`height`,
-/// returning both handles: the dialog's tests need the VM to install their
-/// `ScriptedDialog` (`import_form_at`'s twin). Node-less: the VM has no
-/// `Core` handle.
+/// The form on OnboardingImport with `source` picked through the chooser's
+/// row click, at `width`×`height`, returning both handles: the dialog's
+/// tests need the VM to install their `ScriptedDialog`. Node-less: the VM
+/// has no `Core` handle. (P6-X165: every type is entered through the
+/// chooser — the route is [ImportChoose, Import], so the form's Cancel
+/// pops back to the chooser.)
 fn import_form_with_vm(
     source: i32,
     width: f32,
@@ -1821,7 +1847,7 @@ fn import_form_with_vm(
         app.clone(),
         None,
         Duration::ZERO,
-        Screen::OnboardingImport,
+        Screen::OnboardingImportChoose,
     )));
     {
         vm.lock().expect("vm lock").start();
@@ -1830,29 +1856,10 @@ fn import_form_with_vm(
     for _ in 0..10 {
         flush();
     }
-    if source != 0 {
-        // The row's `clicked` fires `source-selected(n)`; the wiring runs
-        // the VM update + sync, exactly the UI path.
-        let row = match source {
-            1 => "WIF",
-            2 => "xpub",
-            // P7-W3: the fourth row (its title is the accessible label).
-            3 => "Core wallet file",
-            _ => unreachable!(),
-        };
-        // At 480×360 the lower rows sit below the fold — scroll the row
-        // into view first (a no-op where it already renders).
-        ui_focus::wheel_to(
-            app.as_ref(),
-            "OnboardingImportScreen::steps-scroll",
-            row,
-            -24.0,
-        )
-        .mock_single_click(PointerEventButton::Left);
-        for _ in 0..10 {
-            flush();
-        }
-    }
+    // At the minimum size the lower rows sit below the fold — the chooser
+    // scroll brings the row into view first (a no-op where it already
+    // renders).
+    choose_row(&app, source);
     (app, vm)
 }
 
@@ -1876,27 +1883,49 @@ fn press_btn(app: &Rc<rl_gui::App>, label: &str) {
     }
 }
 
-/// The dump path field (the label's TextInput).
-fn dump_field(app: &rl_gui::App) -> ElementHandle {
-    ui_focus::control(app, "dumpwallet file path")
+/// The dump file's read-only line (the Text under the Choose button —
+/// P6-X165 took the path field away: the line shows the picked file's
+/// name, "No file chosen" before a pick, and the full path as its
+/// accessible description).
+fn dump_line(app: &rl_gui::App) -> ElementHandle {
+    ElementHandle::find_by_element_id(app, "OnboardingImportScreen::dump-file-t")
+        .next()
+        .expect("the dump file's read-only line")
 }
 
-/// The sentence the dump field currently announces (its `accessible-description` —
-/// P6-G33: the field's validation error is announced WITH the field; the error
-/// line's own Text is a decorative visual with role `none`).
-fn dump_field_says(app: &rl_gui::App) -> Option<String> {
-    dump_field(app)
-        .accessible_description()
+/// What the line currently announces (its accessible label — the FULL
+/// path after a pick; "No file chosen" before one. The on-screen text is
+/// the name; the path is the screen-reader description).
+fn dump_line_says(app: &rl_gui::App) -> String {
+    dump_line(app)
+        .accessible_label()
         .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
-/// P6-X145: a chosen file fills the field (which stays editable — the test
-/// still types into it), clears the field's old error, and moves the
-/// focus to the form's next field (the first mode card).
+/// P6-X145, retargeted by P6-X165: a chosen file fills the read-only line
+/// (the field is gone — the line shows the name, the path as its
+/// description), clears the field's old error (now the row's red line), and
+/// moves the focus to the form's next field (the first mode card). There is
+/// no editable path field any more.
 #[test]
-fn choose_dump_fills_the_field_and_clears_the_error() {
+fn choose_dump_fills_the_read_only_line_and_clears_the_error() {
     let (app, vm) = import_form_with_vm(0, 1024.0, 900.0);
     let dialog = fake_dialog(&vm);
+
+    // No editable path field any more (P6-X165): the file comes only from
+    // the Open dialog.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "dumpwallet file path")
+            .next()
+            .is_none(),
+        "the typed path field is gone"
+    );
+    assert_eq!(
+        dump_line_says(&app),
+        "No file chosen",
+        "before a pick the line says so"
+    );
 
     // The Import button is only enabled when the name and the password
     // pass (P6-V20) — fill those first so the submit can be refused by
@@ -1913,16 +1942,27 @@ fn choose_dump_fills_the_field_and_clears_the_error() {
     }
     flush();
 
-    // An old error on the field's line: a refused submit with the dump
-    // path still empty (the sentence the form judged it with).
+    // An old error on the row: a refused submit with the dump path still
+    // empty (the sentence the form judged it with, now on the red line
+    // where the field used to be).
     press_btn(&app, "Import wallet");
     assert_eq!(
-        dump_field_says(&app).as_deref(),
-        Some("Enter the path to your dumpwallet file"),
-        "the refused submit's sentence shows on the field's line"
+        dump_line_says(&app),
+        "No file chosen",
+        "the line itself is untouched by the refusal"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "Enter the path to your dumpwallet file"
+        )
+        .next()
+        .is_some(),
+        "the refused submit's sentence shows on the row's red line"
     );
 
-    // The dialog hands over a file: the field fills, the error clears.
+    // The dialog hands over a file: the line shows the name, the path is
+    // its description, the error clears.
     let dump = temp_dir("x145-choose").join("dump.txt");
     dialog.answer(Some(dump.clone()));
     press_btn(&app, "Choose dump file…");
@@ -1934,11 +1974,27 @@ fn choose_dump_fills_the_field_and_clears_the_error() {
             .get_dump_path()
             .as_str(),
         dump.to_string_lossy(),
-        "the chosen file fills the field"
+        "the chosen file reaches the global"
     );
     assert_eq!(
-        dump_field_says(&app).as_deref(),
-        Some(""),
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dump_file_name()
+            .as_str(),
+        "dump.txt",
+        "the line shows the picked file's name"
+    );
+    assert_eq!(
+        dump_line_says(&app),
+        dump.to_string_lossy(),
+        "the full path is the line's accessible description"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "Enter the path to your dumpwallet file"
+        )
+        .next()
+        .is_none(),
         "the old error is gone"
     );
 
@@ -1950,32 +2006,28 @@ fn choose_dump_fills_the_field_and_clears_the_error() {
         ring.marks(&ui_focus::Bx::of(&card)),
         "the focus is on the form's next field (the first mode card)"
     );
+}
 
-    // The field stays editable: the user can still type into it (the typed
-    // text lands behind the chosen path, untouched). Focus moved to the mode
-    // cards when the pick landed, so click the field first.
-    let before = dump.to_string_lossy().into_owned();
-    click(app.as_ref(), &dump_field(&app));
-    type_append(app.as_ref(), &dump_field(&app), "X");
-    flush();
+/// P6-X145, retargeted by P6-X165: a cancel changes nothing — the line
+/// keeps its pick (the field is gone; there is nothing to keep typed text
+/// in).
+#[test]
+fn choose_dump_cancel_keeps_the_picked_file() {
+    let (app, vm) = import_form_with_vm(0, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+
+    // A pick first, so the cancel has something to keep.
+    let dump = temp_dir("x145-cancel").join("dump.txt");
+    dialog.answer(Some(dump.clone()));
+    press_btn(&app, "Choose dump file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
     assert_eq!(
         app.global::<rl_gui::OnboardingImport>()
             .get_dump_path()
             .as_str(),
-        format!("{before}X"),
-        "the field still takes the keyboard"
+        dump.to_string_lossy(),
+        "the pick landed"
     );
-}
-
-/// P6-X145: a cancel changes nothing — the field keeps its typed text and
-/// gains no error.
-#[test]
-fn choose_dump_cancel_keeps_the_typed_path() {
-    let (app, vm) = import_form_with_vm(0, 1024.0, 900.0);
-    let dialog = fake_dialog(&vm);
-
-    let typed = "/home/user/mydump.txt";
-    crate::support::input::type_into(app.as_ref(), &dump_field(&app), typed);
 
     dialog.answer(None); // Cancel
     press_btn(&app, "Choose dump file…");
@@ -1985,8 +2037,13 @@ fn choose_dump_cancel_keeps_the_typed_path() {
         app.global::<rl_gui::OnboardingImport>()
             .get_dump_path()
             .as_str(),
-        typed,
-        "the cancel kept the typed text"
+        dump.to_string_lossy(),
+        "the cancel kept the pick"
+    );
+    assert_eq!(
+        dump_line_says(&app),
+        dump.to_string_lossy(),
+        "the line keeps the picked file"
     );
     assert!(
         vm.lock()
@@ -1999,7 +2056,7 @@ fn choose_dump_cancel_keeps_the_typed_path() {
 }
 
 /// P6-X145: a dialog that could not open (no desktop portal, no zenity)
-/// says what the backup form says, on the field's line — instead of a
+/// says what the backup form says, on the row's red line — instead of a
 /// silent cancel.
 #[test]
 fn choose_dump_says_when_no_file_dialog_can_open() {
@@ -2018,10 +2075,11 @@ fn choose_dump_says_when_no_file_dialog_can_open() {
         NO_DIALOG,
         "the VM carries the sentence"
     );
-    assert_eq!(
-        dump_field_says(&app).as_deref(),
-        Some(NO_DIALOG),
-        "the sentence sits on the field's line"
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), NO_DIALOG)
+            .next()
+            .is_some(),
+        "the sentence sits on the row's red line"
     );
 }
 
@@ -2036,12 +2094,18 @@ fn choose_dump_button_is_absent_for_wif_and_xpub() {
         "the dump source shows the button"
     );
     // ONE app (the testing platform is per test thread — a second app in the
-    // same test would re-init it): the rows switch the source in place,
-    // exactly the UI path.
+    // same test would re-init it): Cancel pops back to the chooser, whose
+    // rows open the form on their source — exactly the UI path.
     for row in ["WIF", "xpub"] {
+        press_btn(&app, "Cancel");
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingImportChoose.discriminant(),
+            "Cancel came back to the chooser"
+        );
         ElementHandle::find_by_accessible_label(app.as_ref(), row)
             .next()
-            .expect("the source row")
+            .expect("the chooser's row")
             .mock_single_click(PointerEventButton::Left);
         flush();
         assert!(
@@ -2053,28 +2117,31 @@ fn choose_dump_button_is_absent_for_wif_and_xpub() {
     }
 }
 
-/// P6-X145: the keyboard order under the dump field is the field itself,
-/// then the button, then the form's next field (the first mode card) — one
-/// Tab each way.
+/// P6-X145, retargeted by P6-X165: the keyboard order under the file row is
+/// the button, then the form's next field (the first mode card) — one Tab
+/// each (the path field is gone; the button is the row's stop). The form's
+/// forward focus is the Wallet name field, and a pointer press on a
+/// KitButton does not take the keyboard focus (the kit's pinned behaviour,
+/// `ui_focus::ring_kit_button`), so the walk starts from there: the two
+/// password fields ride between the name and the file row (the wallet-file
+/// source moves its password under the file row instead, P6-X148 — that
+/// walk is `wallet_file_tab_order_button_password_next_field`).
 #[test]
-fn choose_dump_tab_order_field_button_next_field() {
+fn choose_dump_tab_order_button_next_field() {
     let (app, _vm) = import_form_with_vm(0, 1024.0, 900.0);
 
-    // From the field: one Tab to the button, one more to the next field.
-    click(app.as_ref(), &dump_field(app.as_ref()));
-    ui_focus::pump();
-    let ring = ui_focus::one_ring(app.as_ref(), "the field");
-    assert!(
-        ring.marks(&ui_focus::Bx::of(&dump_field(app.as_ref()))),
-        "the click focuses the field"
-    );
-    press_key(app.as_ref(), Key::Tab);
-    ui_focus::pump();
+    // From the Wallet name field (the form's forward focus): the Vault
+    // password, the repeat field, then one Tab lands on the file row's only
+    // stop, the Choose button; one more on the form's next field.
+    for _ in 0..3 {
+        press_key(app.as_ref(), Key::Tab);
+        ui_focus::pump();
+    }
     let ring = ui_focus::one_ring(app.as_ref(), "the button");
     let btn = ui_focus::control(app.as_ref(), "Choose dump file…");
     assert!(
         ring.marks(&ui_focus::Bx::of(&btn)),
-        "one Tab press lands on the button"
+        "the Tab press lands on the button"
     );
     press_key(app.as_ref(), Key::Tab);
     ui_focus::pump();
@@ -2109,9 +2176,10 @@ fn choose_dump_button_is_inside_the_window_at_480() {
 
 // ── P7-W3: the Core wallet file (the fourth source) ────────────────────────
 
-/// P7-W3: the welcome screen's "Restore from a Core wallet file" button
-/// opens the import form on THAT source (the fourth row selected), exactly
-/// as the other import buttons open theirs.
+/// P7-W3, retargeted by P6-X165: the welcome screen's "Import a Key or
+/// Wallet" button opens the chooser, whose "Core wallet file" row opens the
+/// import form on THAT source (the third row selected), exactly as the
+/// other rows open their pages.
 #[test]
 fn welcome_wallet_file_button_opens_the_form_on_that_source() {
     init_no_event_loop();
@@ -2133,20 +2201,26 @@ fn welcome_wallet_file_button_opens_the_form_on_that_source() {
     for _ in 0..10 {
         flush();
     }
-    press_btn(&app, "Restore from a Core wallet file");
+    press_btn(&app, "Import a Key or Wallet");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImportChoose.discriminant(),
+        "the button opens the chooser"
+    );
+    press_btn(&app, "Core wallet file");
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingImport.discriminant(),
-        "the button opens the import form"
+        "the row opens the import form"
     );
     assert_eq!(
         vm.lock().expect("vm lock").onboarding_import().source_sel(),
         Source::WalletDat,
-        "the form opens on the wallet file's row"
+        "the form opens on the wallet file's source"
     );
     // A fresh form: nothing typed from another source.
     let g = app.global::<rl_gui::OnboardingImport>();
-    assert_eq!(g.get_dump_path().as_str(), "", "the file row is empty");
+    assert_eq!(g.get_dump_path().as_str(), "", "the file line is empty");
     assert_eq!(
         g.get_dat_password().as_str(),
         "",
@@ -2154,14 +2228,16 @@ fn welcome_wallet_file_button_opens_the_form_on_that_source() {
     );
 }
 
-/// P7-W3: with the wallet file picked the shared file row (its label now
-/// "wallet.dat file path"), the close-Core line, the "Choose wallet file…"
-/// button and the file's own password field (masked, with its toggle) are
-/// there — and the month row is not (the file brings its own dates).
+/// P7-W3, retargeted by P6-X165: with the wallet file picked the read-only
+/// file line ("No file chosen", then the picked file after the dialog's
+/// answer), the close-Core line, the "Choose wallet file…" button and the
+/// file's own password field (masked, with its toggle) are there — and the
+/// month row is not (the file brings its own dates). There is no editable
+/// "wallet.dat file path" field any more.
 #[test]
 fn import_form_source3_shows_the_wallet_file_fields_and_not_the_month_row() {
     let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
-    // The password field is below the 1024×900 fold with the fourth row in;
+    // The password field is below the 1024×900 fold with the file row in;
     // scroll it into view (the file row, the line and the button ride above it).
     ui_focus::wheel_to(
         &app,
@@ -2174,10 +2250,42 @@ fn import_form_source3_shows_the_wallet_file_fields_and_not_the_month_row() {
             .next()
             .unwrap_or_else(|| panic!("no element labelled {label:?}"))
     };
-    find("wallet.dat file path"); // the shared file row, the wallet's label
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "wallet.dat file path")
+            .next()
+            .is_none(),
+        "P6-X165: the typed path field is gone"
+    );
+    assert_eq!(dump_line_says(&app), "No file chosen", "before a pick");
     find("Choose wallet file…"); // the button follows the source
     find("Raptoreum Core password"); // the file's own password
     find("Show password"); // its Show / Hide
+    // The dialog's answer fills the line (the P6-X145 path): name on
+    // screen, full path as the accessible description.
+    let dialog = fake_dialog(&vm);
+    let dat = temp_dir("x165-wallet-line").join("wallet.dat");
+    dialog.answer(Some(dat.clone()));
+    press_btn(&app, "Choose wallet file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dump_path()
+            .as_str(),
+        dat.to_string_lossy(),
+        "the pick reaches the global"
+    );
+    assert_eq!(
+        app.global::<rl_gui::OnboardingImport>()
+            .get_dump_file_name()
+            .as_str(),
+        "wallet.dat",
+        "the line shows the picked file's name"
+    );
+    assert_eq!(
+        dump_line_says(&app),
+        dat.to_string_lossy(),
+        "the full path is the line's accessible description"
+    );
     assert!(
         ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::dat-warn-t")
             .next()
@@ -2204,8 +2312,9 @@ fn import_form_source0_has_no_wallet_file_warning_line() {
     );
 }
 
-/// P7-W3: the file's password wipes when the source changes (the WIF's
-/// way): the box clears and the row leaves the form.
+/// P7-W3, retargeted by P6-X165: the file's password wipes when the source
+/// changes (the WIF's way, now through the chooser): the box clears and the
+/// row leaves the form.
 #[test]
 fn switching_the_source_clears_the_wallet_file_password_and_hides_the_row() {
     let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
@@ -2229,11 +2338,14 @@ fn switching_the_source_clears_the_wallet_file_password_and_hides_the_row() {
         "C0re#pass",
         "the typed password reaches the global"
     );
-    ui_focus::wheel_to(&app, "OnboardingImportScreen::steps-scroll", "WIF", -24.0)
-        .mock_single_click(PointerEventButton::Left);
-    for _ in 0..10 {
-        flush();
-    }
+    // Cancel pops back to the chooser; the WIF row reopens the form there.
+    press_btn(&app, "Cancel");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImportChoose.discriminant(),
+        "Cancel came back to the chooser"
+    );
+    choose_row(&app, 1);
     let g = app.global::<rl_gui::OnboardingImport>();
     assert_eq!(
         g.get_dat_password().as_str(),
@@ -2248,8 +2360,8 @@ fn switching_the_source_clears_the_wallet_file_password_and_hides_the_row() {
     );
 }
 
-/// P7-W3: leaving the form wipes the password (the WIF's way) and coming
-/// back through the welcome button shows it empty.
+/// P7-W3, retargeted by P6-X165: leaving the form wipes the password (the
+/// WIF's way) and coming back through the chooser row shows it empty.
 #[test]
 fn leaving_the_form_and_coming_back_shows_the_password_empty() {
     init_no_event_loop();
@@ -2268,27 +2380,20 @@ fn leaving_the_form_and_coming_back_shows_the_password_empty() {
     )));
     vm.lock().expect("vm lock").start();
     vm::wire(&app, &vm);
-    vm.lock()
-        .expect("vm lock")
-        .navigate(Screen::OnboardingImport);
-    for _ in 0..10 {
-        flush();
-    }
-    let find = |label: &str| {
-        ElementHandle::find_by_accessible_label(app.as_ref(), label)
-            .next()
-            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
-    };
-    find("Core wallet file").mock_single_click(PointerEventButton::Left);
-    for _ in 0..10 {
-        flush();
-    }
+    // The UI path: Welcome's button opens the chooser, the row the form.
+    press_btn(&app, "Import a Key or Wallet");
+    choose_row(&app, 3);
     ui_focus::wheel_to(
         &app,
         "OnboardingImportScreen::steps-scroll",
         "Raptoreum Core password",
         -24.0,
     );
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
     find("Raptoreum Core password").set_accessible_value("C0re#pass");
     flush();
     let g = || app.global::<rl_gui::OnboardingImport>();
@@ -2305,8 +2410,8 @@ fn leaving_the_form_and_coming_back_shows_the_password_empty() {
     }
     assert_eq!(
         app.get_route_mirror(),
-        Screen::OnboardingWelcome.discriminant(),
-        "leaving the form"
+        Screen::OnboardingImportChoose.discriminant(),
+        "leaving the form comes back to the chooser"
     );
     assert_eq!(
         g().get_dat_password().as_str(),
@@ -2314,13 +2419,8 @@ fn leaving_the_form_and_coming_back_shows_the_password_empty() {
         "the box is wiped on the leave"
     );
 
-    // Come back through the welcome button: the box is empty.
-    press_btn(&app, "Restore from a Core wallet file");
-    assert_eq!(
-        app.get_route_mirror(),
-        Screen::OnboardingImport.discriminant(),
-        "back on the form"
-    );
+    // Come back through the chooser's row: the box is empty.
+    choose_row(&app, 3);
     assert_eq!(g().get_dat_password().as_str(), "", "the box shows empty");
 }
 
@@ -2476,8 +2576,9 @@ fn x148_a_weak_core_password_needs_a_new_one() {
     );
 }
 
-/// P7-W3: a wrong password lands red at the password field, with the focus
-/// on it — the file path stays (driven through the VM: no node needed).
+/// P7-W3, retargeted by P6-X165: a wrong password lands red at the password
+/// field, with the focus on it — the file path stays (driven through the VM:
+/// no node needed; the path is set the dialog's way).
 #[test]
 fn wrong_password_lands_red_at_the_field_with_focus_and_the_file_kept() {
     let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
@@ -2492,7 +2593,12 @@ fn wrong_password_lands_red_at_the_field_with_focus_and_the_file_kept() {
             .next()
             .unwrap_or_else(|| panic!("no element labelled {label:?}"))
     };
-    find("wallet.dat file path").set_accessible_value("/tmp/wallet.dat");
+    // The path's only way in now: the Open dialog's answer (its write into
+    // the global, the P6-X145 path — no editable field any more).
+    let dialog = fake_dialog(&vm);
+    dialog.answer(Some(std::path::PathBuf::from("/tmp/wallet.dat")));
+    press_btn(&app, "Choose wallet file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
     find("Raptoreum Core password").set_accessible_value("bad");
     flush();
     {
@@ -2531,19 +2637,18 @@ fn wrong_password_lands_red_at_the_field_with_focus_and_the_file_kept() {
     );
 }
 
-/// P7-W3: a damaged / not-a-wallet-file refusal lands red at the FILE row
-/// with the core's sentence — the password field stays clean (no node
-/// needed: the refusal is driven through the VM).
+/// P7-W3, retargeted by P6-X165: a damaged / not-a-wallet-file refusal
+/// lands red at the file row's red line with the core's sentence — the
+/// password field stays clean (no node needed: the refusal is driven
+/// through the VM).
 #[test]
 fn damaged_file_lands_red_at_the_file_row() {
     let (app, vm) = import_form_with_vm(3, 1024.0, 900.0);
-    let find = |label: &str| {
-        ElementHandle::find_by_accessible_label(app.as_ref(), label)
-            .next()
-            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
-    };
-    find("wallet.dat file path").set_accessible_value("/tmp/wallet.dat");
-    flush();
+    // The path in the dialog's way (the field is gone).
+    let dialog = fake_dialog(&vm);
+    dialog.answer(Some(std::path::PathBuf::from("/tmp/wallet.dat")));
+    press_btn(&app, "Choose wallet file…");
+    pump_until(&vm, |v| !v.onboarding_import().choose_busy());
     {
         let mut v = vm.lock().expect("vm lock");
         v.onboarding_import_mut()
@@ -2572,17 +2677,30 @@ fn damaged_file_lands_red_at_the_file_row() {
         "",
         "the password field stays clean"
     );
-    find("wallet.dat file path"); // the row is still there
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "wallet.dat: the file could not be read (it is not a wallet file)"
+        )
+        .next()
+        .is_some(),
+        "the red line stands in the row where the field used to be"
+    );
 }
 
-/// P7-W3: the keyboard order under the shared file row is the field, then
-/// the "Choose wallet file…" button, then the file's password, then the new
-/// password below it (P6-X148) — one Tab each; the eyes are no stops.
+/// P7-W3, retargeted by P6-X165: the keyboard order under the shared file
+/// row is the "Choose wallet file…" button, then the file's password, then
+/// the new password below it (P6-X148) — one Tab each; the eyes are no
+/// stops (the path field is gone; the button is the row's stop). The form's
+/// forward focus is the Wallet name field, and a pointer press on a
+/// KitButton does not take the keyboard focus (the kit's pinned behaviour,
+/// `ui_focus::ring_kit_button`), so the walk starts with the Tab that lands
+/// on the button.
 #[test]
-fn wallet_file_tab_order_field_button_password_next_field() {
+fn wallet_file_tab_order_button_password_next_field() {
     let (app, _vm) = import_form_with_vm(3, 1024.0, 900.0);
-    // Scroll so one viewport holds the whole walk: the file field and the
-    // button ride above the password, the new password below it.
+    // Scroll so one viewport holds the whole walk: the button rides above
+    // the password, the new password below it.
     ui_focus::wheel_to(
         &app,
         "OnboardingImportScreen::steps-scroll",
@@ -2590,14 +2708,9 @@ fn wallet_file_tab_order_field_button_password_next_field() {
         -24.0,
     );
 
-    let field = ui_focus::control(app.as_ref(), "wallet.dat file path");
-    click(app.as_ref(), &field);
-    ui_focus::pump();
-    let ring = ui_focus::one_ring(app.as_ref(), "the field");
-    assert!(
-        ring.marks(&ui_focus::Bx::of(&field)),
-        "the click focuses the field"
-    );
+    // From the Wallet name field (the form's forward focus): one Tab lands
+    // on the file row's only stop, the Choose button; one more on the file's
+    // password; one more on the new password.
     press_key(app.as_ref(), Key::Tab);
     ui_focus::pump();
     let ring = ui_focus::one_ring(app.as_ref(), "the button");
@@ -2614,7 +2727,7 @@ fn wallet_file_tab_order_field_button_password_next_field() {
     let pw = ui_focus::control(app.as_ref(), "Raptoreum Core password");
     assert!(
         ring.marks(&ui_focus::Bx::of(&pw)),
-        "one more Tab press lands on the password field"
+        "one Tab press lands on the password field"
     );
     press_key(app.as_ref(), Key::Tab);
     ui_focus::pump();
@@ -2658,23 +2771,26 @@ fn import_form_source3_at_480x360_every_control_is_reachable() {
     };
     bar_inside();
     let want = [
-        "Dump file",
-        "WIF",
-        "xpub",
-        "Core wallet file",
-        "wallet.dat file path",
+        "Wallet name",
+        "Vault password",
+        "Repeat the password",
         "Choose wallet file…",
+        "No file chosen",
         "Raptoreum Core password",
+        "Show password",
         "Private",
+        "Fast",
     ];
-    // The form opened with the source row scrolled into view (the helper's
-    // pick): back to the top first — the sweep below is one downward pass.
+    // P6-X165: the source cards left the form (each type has its own page),
+    // so the sweep covers this page's own controls. The form opened at its
+    // top (the chooser's row brought it in) — back to the top first anyway;
+    // the sweep below is one downward pass.
     for _ in 0..80 {
         steps.scroll(0.0, 24.0);
         for _ in 0..10 {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
         }
-        if ElementHandle::find_by_accessible_label(app.as_ref(), "Dump file")
+        if ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
             .next()
             .is_some()
         {
@@ -2842,11 +2958,12 @@ fn import_month_picker_tab_order_enter_opens_esc_closes() {
         .is_none(),
         "the popup's scrollbar is gone too (closed)"
     );
-    // The app's Escape route-pop did not fire: still on the import form.
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Import a wallet")
-            .next()
-            .is_some(),
+    // The app's Escape route-pop did not fire: still on the import form
+    // (the route says so; P6-X165's type titles replaced the old
+    // "Import a wallet" heading this test used to probe).
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImport.discriminant(),
         "Esc closed the list, not the form"
     );
 }
@@ -2894,4 +3011,190 @@ fn import_month_picker_is_inside_the_window_at_480() {
         y = t.y,
         h = t.h
     );
+}
+
+// ── P6-X165: the chooser's order, the type pages' titles, both sizes ───────
+
+/// P6-X165: the chooser's rows are in the owner's order; each opens its page
+/// on the right source with the right title; the form's Escape returns to
+/// the chooser, the backup screen's Back to the chooser, and the chooser's
+/// Escape to Welcome.
+#[test]
+fn the_chooser_rows_are_in_order_and_each_opens_its_page_with_its_title() {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingWelcome, 1024.0, 900.0);
+    // The chooser is entered from Welcome — its Escape pops back there, so
+    // the route under the test is [Welcome, ImportChoose].
+    ui_focus::control(app.as_ref(), "Import a Key or Wallet")
+        .mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImportChoose.discriminant(),
+        "the button opens the chooser"
+    );
+    // The rows in visual order (the list items' labels, traversal order).
+    let rows: Vec<String> = app
+        .as_ref()
+        .root_element()
+        .query_descendants()
+        .match_predicate(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+        .find_all()
+        .iter()
+        .map(|e| e.accessible_label().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "WIF",
+            "Core wallet file",
+            "Dump file",
+            "xpub",
+            "Raptor Lite backup file"
+        ],
+        "the chooser's rows are in the owner's order"
+    );
+    for (label, source, title) in [
+        ("WIF", 1, "Private Key (WIF) Import"),
+        ("Core wallet file", 3, "Core Wallet File Restore"),
+        ("Dump file", 0, "Dump File Import"),
+        ("xpub", 2, "Watch-Only xpub Import"),
+    ] {
+        choose_row(&app, source);
+        assert_eq!(
+            app.global::<rl_gui::OnboardingImport>().get_source_sel(),
+            source,
+            "{label}: the right source is picked"
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), title)
+                .next()
+                .is_some(),
+            "{label}: the page's title names the type"
+        );
+        press_key(app.as_ref(), Key::Escape);
+        ui_focus::pump();
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingImportChoose.discriminant(),
+            "{label}: Escape returns to the chooser"
+        );
+    }
+    // The backup row: today's backup screen (unchanged), its Back to the
+    // chooser, the chooser's Escape to Welcome.
+    let backup = ui_focus::wheel_to(
+        app.as_ref(),
+        "OnboardingImportChooseScreen::choose-flick",
+        "Raptor Lite backup file",
+        -24.0,
+    );
+    backup.mock_single_click(PointerEventButton::Left);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestoreBackup.discriminant(),
+        "the backup row opens its screen"
+    );
+    press_key(app.as_ref(), Key::Escape);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImportChoose.discriminant(),
+        "the backup screen's Back returns to the chooser"
+    );
+    press_key(app.as_ref(), Key::Escape);
+    ui_focus::pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "the chooser's Escape returns to Welcome"
+    );
+}
+
+/// `label` must sit fully inside the window (the footer_buttons_inside
+/// pattern, ui_onboarding_restore.rs).
+fn inside(app: &rl_gui::App, label: &str, w: f32, h: f32) {
+    let b = ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("the {label} control"));
+    let p = b.absolute_position();
+    let s = b.size();
+    assert!(
+        p.x >= -0.5 && p.y >= -0.5,
+        "the {label} control starts off-window: {p:?} at {w:.0}x{h:.0}"
+    );
+    assert!(
+        p.x + s.width <= w + 0.5,
+        "the {label} control clips right ({:.1} > {w:.0}) at {w:.0}x{h:.0}",
+        p.x + s.width
+    );
+    assert!(
+        p.y + s.height <= h + 0.5,
+        "the {label} control clips below the bottom edge ({:.1} > {h:.0}) at {w:.0}x{h:.0}",
+        p.y + s.height
+    );
+}
+
+/// P6-X165: at both window sizes the chooser's rows scroll fully into view
+/// and each type page's footer buttons (Cancel + Import wallet, the fixed
+/// footer since P6-X135) sit inside the window. ONE app (the testing
+/// platform is per test thread — a second app would re-init it): the rows
+/// are clicked in turn, the form's footer checked, Escape back to the
+/// chooser.
+fn chooser_and_form_footers_inside(w: f32, h: f32) {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingImportChoose, w, h);
+    let flick = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingImportChooseScreen::choose-flick",
+    )
+    .next()
+    .expect("the chooser's Flickable");
+    for label in [
+        "WIF",
+        "Core wallet file",
+        "Dump file",
+        "xpub",
+        "Raptor Lite backup file",
+    ] {
+        for _ in 0..120 {
+            if let Some(row) = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role() != Some(AccessibleRole::Text))
+            {
+                let p = row.absolute_position();
+                let s = row.size();
+                if p.y + s.height <= h + 0.5 {
+                    break;
+                }
+            }
+            flick.scroll(0.0, -20.0);
+            for _ in 0..10 {
+                ui_focus::pump();
+            }
+        }
+        inside(&app, label, w, h);
+    }
+    for source in [0i32, 1, 2, 3] {
+        // The row click opens the form on its source (it scrolls the row
+        // into view first at the minimum size); its footer buttons sit
+        // inside, and Escape returns to the chooser for the next row.
+        choose_row(&app, source);
+        inside(&app, "Cancel", w, h);
+        inside(&app, "Import wallet", w, h);
+        press_key(app.as_ref(), Key::Escape);
+        ui_focus::pump();
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::OnboardingImportChoose.discriminant(),
+            "Escape back to the chooser"
+        );
+    }
+}
+
+#[test]
+fn chooser_and_form_footers_inside_at_design_size() {
+    chooser_and_form_footers_inside(1024.0, 700.0);
+}
+
+#[test]
+fn chooser_and_form_footers_inside_at_minimum_size() {
+    chooser_and_form_footers_inside(480.0, 360.0);
 }

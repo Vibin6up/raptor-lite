@@ -599,8 +599,8 @@ fn journey_restore_cancel_keeps_the_wallet_and_pauses_the_scan() {
         );
     }
 
-    // Restore through the welcome's button.
-    find(running.app.as_ref(), "Restore from words").mock_single_click(PointerEventButton::Left);
+    // Restore through the welcome's button (P6-X165's "Seed word restore").
+    find(running.app.as_ref(), "Seed word restore").mock_single_click(PointerEventButton::Left);
     pump(&running, |v| v.route() == Screen::OnboardingRestore);
 
     // The words (the BIP39 vector), checked as typed through Core — a

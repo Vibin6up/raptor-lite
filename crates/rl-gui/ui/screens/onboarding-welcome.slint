@@ -18,14 +18,14 @@ import { AutoLock } from "../components/auto-lock.slint";
 /// pushes — there is nothing else to show: the choice IS the screen).
 export global OnboardingWelcome {
     // The three choices (forward navigation: the VM pushes
-    // Screen::OnboardingCreate / OnboardingRestore / OnboardingImport).
+    // Screen::OnboardingCreate / OnboardingRestore / OnboardingImportChoose).
     callback create-selected;
     callback restore-selected;
-    // P6-X139: the form opens on this source row (0 = dump file, 1 = private key,
-    // 3 = the Core wallet file, P7-W3).
-    callback import-selected(source: int);
-    // P6-V26b (065 A): Screen::OnboardingRestoreBackup.
-    callback restore-backup-selected;
+    // P6-X165: "Import a Key or Wallet" opens the chooser page (one row per
+    // import type, each its own page) instead of the import form directly.
+    // The VM pushes Screen::OnboardingImportChoose; the chooser's rows then
+    // take `import_selected(source)`.
+    callback import-choose-selected;
 }
 
 export component OnboardingWelcomeScreen inherits Rectangle {
@@ -98,45 +98,22 @@ export component OnboardingWelcomeScreen inherits Rectangle {
                 }
 
                 restore-btn := KitButton {
-                    text: @tr("Restore from words");
+                    text: @tr("Seed word restore");
                     secondary: true;
                     clicked => {
                         OnboardingWelcome.restore-selected();
                     }
                 }
 
-                import-btn := KitButton {
-                    text: @tr("Import a private key");
+                // P6-X165: the four import entries (a private key, a dump
+                // file, a Core wallet file, a backup file) now share one
+                // button — it opens the chooser page, and each type gets
+                // its own page from there.
+                import-choose-btn := KitButton {
+                    text: @tr("Import a Key or Wallet");
                     secondary: true;
                     clicked => {
-                        OnboardingWelcome.import-selected(1);
-                    }
-                }
-
-                import-dump-btn := KitButton {
-                    text: @tr("Import a dump file");
-                    secondary: true;
-                    clicked => {
-                        OnboardingWelcome.import-selected(0);
-                    }
-                }
-
-                // P7-W3: the third import entry — a Raptoreum Core
-                // `wallet.dat` file (the import form opens on that row).
-                import-dat-btn := KitButton {
-                    text: @tr("Restore from a Core wallet file");
-                    secondary: true;
-                    clicked => {
-                        OnboardingWelcome.import-selected(3);
-                    }
-                }
-
-                // P6-V26b (065 A): the encrypted backup file Tools makes.
-                restore-backup-btn := KitButton {
-                    text: @tr("Restore from a backup file");
-                    secondary: true;
-                    clicked => {
-                        OnboardingWelcome.restore-backup-selected();
+                        OnboardingWelcome.import-choose-selected();
                     }
                 }
             }
