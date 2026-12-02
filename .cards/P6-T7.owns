@@ -1,13 +1,22 @@
+#
+# + its SQL + its watch_set use) and item 3 (balances' lazy newest header time)
+# Brings S8-7's item 2 (the watch cache keyed on `ledger.utxo_change_counter`)
 # Owns: home.slint (send-btn → KitOffButton + send-tip + global property + stretched slots),
+# P6-X156 — S8-7 onto train 7: scan batches stay cheap as the wallet grows.
 # P6-X157 (big imported wallet: a spend is booked in the main pass - pubkeys in the scan/mempool filters, schema v12 addresses.pubkey, delivery order)
 # P6-X159: Home's Send is greyed during the first scan and says why (v1, GUI).
+# and item 4 (the 250 ms balance throttle with its owed settlement on every
+# are kept as-is; S8-7's versions of those, and their two query_tests, are
 # button.slint (fill-width so a KitButton fills a stretched slot — opt-in, default 0px),
+# dropped (train 7 already has equivalents).
 # off-button.slint (fill-width so a KitOffButton fills a stretched slot),
+# scan-ending path) on top of train 7. Train 7's own item 1 (watched_outpoints_on
 # ui_home.rs (the three card tests).
 # vm/mod.rs (sync_first_scan + write_home write Home.send-off-reason),
 .cards/P6-T7.owns
 .cards/P6-X146.owns
 .cards/P6-X148.owns
+.cards/P6-X156.owns
 .cards/P7-W1a.owns
 .cards/P7-W1b-f1.owns
 .cards/P7-W1b.owns
