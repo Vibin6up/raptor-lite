@@ -1467,6 +1467,20 @@ pub struct SpvRuntime {
     /// Unix-seconds clock (inject for the 48 h drop test); `Send` because
     /// the runtime lives inside the process slot's `Mutex`.
     clock: Box<dyn Fn() -> u64 + Send>,
+    /// P7-S8-7 (item 4): the batch being flushed carried a `ScanDone` —
+    /// its marker sits at the top, so its balance computation is never
+    /// throttled (it settles the owed one with it).
+    batch_done: bool,
+    /// P7-S8-7 (item 4): a throttled flush owes its `BalanceChanged`; the
+    /// paths that end a scan, a round, a stop, a lock or an error settle
+    /// it first ([`Self::settle_owed_balances`]).
+    balance_owed: bool,
+    /// P7-S8-7 (item 4): [`Self::balance_clock`] milliseconds when the
+    /// last computed `BalanceChanged` went out (`None` = not yet).
+    last_balance_at: Option<i64>,
+    /// P7-S8-7 (item 4): the millisecond clock the balance throttle runs
+    /// on — injected by the throttle test; production is wall milliseconds.
+    balance_clock: Box<dyn Fn() -> i64 + Send>,
     started: bool,
     next_phase: Phase,
     tip: TipState,
@@ -1829,6 +1843,15 @@ impl SpvRuntime {
             bus: None,
             peers: Arc::new(AtomicU32::new(0)),
             clock,
+            batch_done: false,
+            balance_owed: false,
+            last_balance_at: None,
+            balance_clock: Box::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0)
+            }),
             started: false,
             next_phase: Phase::Headers,
             tip: TipState::empty(),
@@ -1946,6 +1969,18 @@ impl SpvRuntime {
     #[must_use]
     pub fn with_chain_dir(mut self, path: PathBuf) -> Self {
         self.chain_dir = Some(path);
+        self
+    }
+
+    /// P7-S8-7 (item 4): the millisecond clock the scan-batch balance
+    /// throttle runs on. Production keeps the wall-clock default from
+    /// [`Self::new`]; the throttle test injects a scripted one so a
+    /// twenty-batch catch-up is decided by the injected numbers, never
+    /// by the machine's speed.
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) fn with_balance_clock(mut self, f: Box<dyn Fn() -> i64 + Send>) -> Self {
+        self.balance_clock = f;
         self
     }
 
@@ -2751,7 +2786,14 @@ impl SpvRuntime {
                                         paused = true;
                                         break;
                                     }
-                                    Err(e) => return Err(Self::map_side(e)),
+                                    Err(e) => {
+                                        // P7-S8-7 (item 4): the error exit
+                                        // sends the owed `BalanceChanged`
+                                        // first (the last flushed batch may
+                                        // have been throttled).
+                                        let _ = self.settle_owed_balances();
+                                        return Err(Self::map_side(e));
+                                    }
                                 };
                                 bump(|c| c.batches += 1);
                                 scanned = sc.scanned;
@@ -2857,16 +2899,31 @@ impl SpvRuntime {
                                 // peer error in between leaves it.
                                 let noted =
                                     self.note_new_coin(&sc.events, start.saturating_sub(1))?;
-                                self.apply_scan_batch_with_marker(&sc.events, Some(resume))?;
+                                if let Err(e) =
+                                    self.apply_scan_batch_with_marker(&sc.events, Some(resume))
+                                {
+                                    // P7-S8-7 (item 4): a failed batch send
+                                    // the owed `BalanceChanged` first.
+                                    let _ = self.settle_owed_balances();
+                                    return Err(e);
+                                }
                                 // No gain after all (a coin spent within its
                                 // own batch): the first note goes again.
+                                let wallet_watch = match wallet.watch() {
+                                    Ok(w) => w,
+                                    Err(e) => {
+                                        // P7-S8-7 (item 4): an error exit
+                                        // sends the owed one first.
+                                        let _ = self.settle_owed_balances();
+                                        return Err(Self::map_side(e));
+                                    }
+                                };
                                 if noted
-                                    && !watch_gained(
-                                        &watch,
-                                        &wallet.watch().map_err(Self::map_side)?,
-                                    )
+                                    && !watch_gained(&watch, &wallet_watch)
+                                    && let Err(e) = self.clear_growth_floor()
                                 {
-                                    self.clear_growth_floor()?;
+                                    let _ = self.settle_owed_balances();
+                                    return Err(e);
                                 }
                                 // P6-F015 (Fable 015, the owner, 11-18): resolve
                                 // the withheld entries the frontier has
@@ -2891,11 +2948,16 @@ impl SpvRuntime {
                                     // the pass's floor at once — a pause or
                                     // a scan error before the next batch
                                     // would otherwise leave none.
-                                    self.resolve_withheld(
+                                    if let Err(e) = self.resolve_withheld(
                                         wallet,
                                         &mut batch,
                                         Some(start.saturating_sub(1)),
-                                    )?;
+                                    ) {
+                                        // P7-S8-7 (item 4): an error exit
+                                        // sends the owed one first.
+                                        let _ = self.settle_owed_balances();
+                                        return Err(e);
+                                    }
                                     // The resolution only drops entries
                                     // (a served false positive) or keeps
                                     // them — the point can only rise:
@@ -2941,6 +3003,12 @@ impl SpvRuntime {
                                 }
                                 cursor = sc.scanned + 1;
                             }
+                            // P7-S8-7 (item 4): the pass ends (reached the
+                            // top, or cut by a pause/stop/lock) — a cut
+                            // pass's last batch may owe its balance. A
+                            // pass that reached the top computes it in the
+                            // last batch's own flush, so this is a no-op.
+                            self.settle_owed_balances()?;
                             // A paused scan ends the phase at the last
                             // finished batch (its resume point is already
                             // persisted).
@@ -4332,12 +4400,21 @@ impl SpvRuntime {
             let mut last_resolved_min: Option<u64> = None;
             loop {
                 if stopping() {
+                    // P7-S8-7 (item 4): a stop sends the owed
+                    // `BalanceChanged` first.
+                    let _ = self.settle_owed_balances();
                     return Ok(Recheck::Held);
                 }
                 let sc = match self.side.scan_batch(&watch, cursor) {
                     Ok(sc) => sc,
-                    Err(_e) if stopping() => return Ok(Recheck::Held),
-                    Err(e) => return Ok(Recheck::ScanFailed(Self::map_side(e))),
+                    Err(_e) if stopping() => {
+                        let _ = self.settle_owed_balances();
+                        return Ok(Recheck::Held);
+                    }
+                    Err(e) => {
+                        let _ = self.settle_owed_balances();
+                        return Ok(Recheck::ScanFailed(Self::map_side(e)));
+                    }
                 };
                 bump(|c| c.batches += 1);
                 // P5-A0-F3's order: the payee rows before the booking.
@@ -4348,12 +4425,26 @@ impl SpvRuntime {
                 for ev in &sc.events {
                     self.collect_paid(ev, &mut paid);
                 }
-                self.mark_payees(wallet, &paid, Some(floor))?;
-                let grown = wallet.watch().map_err(Self::map_side)?;
+                if let Err(e) = self.mark_payees(wallet, &paid, Some(floor)) {
+                    // P7-S8-7 (item 4): an error exit sends the owed one
+                    // first.
+                    let _ = self.settle_owed_balances();
+                    return Err(e);
+                }
+                let grown = match wallet.watch() {
+                    Ok(w) => w,
+                    Err(e) => {
+                        let _ = self.settle_owed_balances();
+                        return Err(Self::map_side(e));
+                    }
+                };
                 if watch_gained(&watch, &grown) {
                     // Cursor rules 1 and 2: any gain (a new address, or a
                     // coin the batch before booked) owes the range again.
-                    self.note_growth_floor(floor)?;
+                    if let Err(e) = self.note_growth_floor(floor) {
+                        let _ = self.settle_owed_balances();
+                        return Err(e);
+                    }
                     if let Err(e) = self.side.extend_watch(&grown) {
                         eprintln!(
                             "spv: extend_watch rejected the grown watch mid-re-check ({e}); \
@@ -4373,13 +4464,21 @@ impl SpvRuntime {
                 // as a finished re-check).
                 let at_end = sc.scanned >= to;
                 let late_coin = at_end && self.books_new_coin(&sc.events);
-                if late_coin {
-                    self.note_growth_floor(floor)?;
+                if late_coin && let Err(e) = self.note_growth_floor(floor) {
+                    // P7-S8-7 (item 4): an error exit sends the owed
+                    // one first.
+                    let _ = self.settle_owed_balances();
+                    return Err(e);
                 }
                 // No marker: the resume point stays where the cut pass
                 // left it. The cursor only in a pass that has not grown.
                 let store = behind.filter(|b| !grew && !late_coin && *b < to);
-                self.apply_scan_batch_with(&sc.events, None, store)?;
+                if let Err(e) = self.apply_scan_batch_with(&sc.events, None, store) {
+                    // P7-S8-7 (item 4): a failed batch sends the owed
+                    // `BalanceChanged` first.
+                    let _ = self.settle_owed_balances();
+                    return Err(e);
+                }
                 // Review r1 C1: the appear scan's mid-pass resolve, here
                 // too. Without it one withheld false positive early in the
                 // range kept the cursor below its height for the whole
@@ -4392,7 +4491,12 @@ impl SpvRuntime {
                     && last_resolved_min != Some(low)
                 {
                     last_resolved_min = Some(low);
-                    self.resolve_withheld(wallet, &mut withheld, Some(floor))?;
+                    if let Err(e) = self.resolve_withheld(wallet, &mut withheld, Some(floor)) {
+                        // P7-S8-7 (item 4): an error exit sends the owed
+                        // one first.
+                        let _ = self.settle_owed_balances();
+                        return Err(e);
+                    }
                 }
                 // P6-X69e (X64a review F2): a range that ends at the tip ends
                 // with its session, not at its top block: X64a's batch cap
@@ -4423,6 +4527,11 @@ impl SpvRuntime {
                 }
                 cursor = sc.scanned + 1;
             }
+            // P7-S8-7 (item 4): the pass ends — a range that ended by its
+            // `at_end` rule (no `ScanDone` in the last batch) may owe the
+            // last batch's balance; a `ScanDone` last batch already
+            // computed it, so this is a no-op there.
+            self.settle_owed_balances()?;
             // Review r1 C2: with the re-check's own floor, so a booked
             // payee's mark that widens the window empties the cursor in
             // the mark's transaction, and the gain check comes BEFORE the
@@ -6698,6 +6807,10 @@ impl SpvRuntime {
         // P6-X52b (X34 review C6): the scan a pump-path header extension
         // was fetched for is done — hand the header space back.
         self.prune_after_pump_scan(wallet);
+        // P7-S8-7 (item 4): a round ends — settle an owed
+        // `BalanceChanged` before the round's result (a throttled batch
+        // of a cut re-check or appear scan left one; otherwise a no-op).
+        self.settle_owed_balances()?;
         match recheck_failed {
             Some(e) => Err(e),
             None => Ok(()),
@@ -6744,30 +6857,58 @@ impl SpvRuntime {
         // progress line (P6-X60: said after the pass decision).
         let (top, stored, last_batch) = loop {
             if stopping() {
+                // P7-S8-7 (item 4): a stop sends the owed
+                // `BalanceChanged` first.
+                let _ = self.settle_owed_balances();
                 return Ok(());
             }
             let sc = match self.side.scan_batch(&grown, cursor) {
                 Ok(sc) => sc,
                 // The side's scanner saw the pause (or the stop) at its
                 // own batch boundary — the same end, from the side's seat.
-                Err(_e) if stopping() => return Ok(()),
-                Err(e) => return Err(Self::map_side(e)),
+                Err(_e) if stopping() => {
+                    let _ = self.settle_owed_balances();
+                    return Ok(());
+                }
+                Err(e) => {
+                    let _ = self.settle_owed_balances();
+                    return Err(Self::map_side(e));
+                }
             };
             bump(|c| c.batches += 1);
             let before = more.len();
             for ev in &sc.events {
                 self.collect_paid(ev, &mut more);
             }
-            self.mark_payees(wallet, &more[before..], Some(floor))?;
+            if let Err(e) = self.mark_payees(wallet, &more[before..], Some(floor)) {
+                // P7-S8-7 (item 4): an error exit sends the owed one first.
+                let _ = self.settle_owed_balances();
+                return Err(e);
+            }
             // P6-F011 (step 1): the batch's `mark_paid` may have grown the
             // window mid-pass. Hand the new elements to the running
             // session so THIS pass's later batches already cover them.
-            let grown_batch = wallet.watch().map_err(Self::map_side)?;
+            let grown_batch = match wallet.watch() {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = self.settle_owed_balances();
+                    return Err(Self::map_side(e));
+                }
+            };
             if watch_gained(&grown, &grown_batch) {
                 // P6-X19: the floor goes to disk before this batch moves
                 // the marker.
-                let floor = self.gain_floor(&grown, &grown_batch, floor)?;
-                self.note_growth_floor(floor)?;
+                let floor = match self.gain_floor(&grown, &grown_batch, floor) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = self.settle_owed_balances();
+                        return Err(e);
+                    }
+                };
+                if let Err(e) = self.note_growth_floor(floor) {
+                    let _ = self.settle_owed_balances();
+                    return Err(e);
+                }
                 if let Err(e) = self.side.extend_watch(&grown_batch) {
                     eprintln!(
                         "spv: extend_watch rejected the grown watch mid-pass ({e}); \
@@ -6787,15 +6928,29 @@ impl SpvRuntime {
             };
             let mut resume = resume_of(&batch);
             // P6-X69e (X69 review C3): as in the startup scan.
-            self.note_new_coin(&sc.events, floor)?;
+            if let Err(e) = self.note_new_coin(&sc.events, floor) {
+                // P7-S8-7 (item 4): an error exit sends the owed one first.
+                let _ = self.settle_owed_balances();
+                return Err(e);
+            }
             // P6-V41a: the events and the resume point in ONE transaction.
-            self.apply_scan_batch_with_marker(&sc.events, Some(resume))?;
+            if let Err(e) = self.apply_scan_batch_with_marker(&sc.events, Some(resume)) {
+                // P7-S8-7 (item 4): a failed batch sends the owed
+                // `BalanceChanged` first.
+                let _ = self.settle_owed_balances();
+                return Err(e);
+            }
             if let Some(low) = lowest_withheld(&batch)
                 && sc.scanned.saturating_sub(low) >= RESOLVE_GAP_BLOCKS
                 && last_resolved_min != Some(low)
             {
                 last_resolved_min = Some(low);
-                self.resolve_withheld(wallet, &mut batch, Some(floor))?;
+                if let Err(e) = self.resolve_withheld(wallet, &mut batch, Some(floor)) {
+                    // P7-S8-7 (item 4): an error exit sends the owed one
+                    // first.
+                    let _ = self.settle_owed_balances();
+                    return Err(e);
+                }
                 let raised = resume_of(&batch);
                 if raised != resume {
                     self.persist_scanned_height(raised);
@@ -6845,6 +7000,10 @@ impl SpvRuntime {
             self.settle_growth_floor(start)?;
         }
         self.set_watch(wider);
+        // P7-S8-7 (item 4): the appear scan ends with its round — settle
+        // any owed `BalanceChanged` first (a `ScanDone` last batch
+        // computed in its own flush, so this is a no-op there).
+        self.settle_owed_balances()?;
         Ok(())
     }
 
@@ -8668,7 +8827,12 @@ impl SpvRuntime {
             SpvEvent::ScanWarning { message } => {
                 self.emit(Event::Warning(CoreWarning::Message(message)));
             }
-            SpvEvent::ScanDone => {}
+            SpvEvent::ScanDone => {
+                // P7-S8-7 (item 4): the last batch of a scan — its marker
+                // sits at the top, so its balance computation is never
+                // throttled (see `flush_scan_batch`).
+                self.batch_done = true;
+            }
         }
         Ok(())
     }
@@ -9002,6 +9166,9 @@ impl SpvRuntime {
         }
         self.begin_batch_tx();
         self.scan_batch = Some(Vec::new());
+        // P7-S8-7 (item 4): the flag is per batch — this batch's events
+        // (a `ScanDone`) set it again if it is the scan's last.
+        self.batch_done = false;
         if let Err(e) = self.note_batch_header_times(events) {
             let _ = self.flush_scan_batch();
             return Err(e);
@@ -9036,12 +9203,28 @@ impl SpvRuntime {
         Ok(())
     }
 
+    /// P7-S8-7 (item 4): a catching-up scan computes the balances at most
+    /// once per this many milliseconds; the skipped one is owed and
+    /// settled by [`Self::settle_owed_balances`] before the scan ends.
+    const BALANCE_THROTTLE_MS: i64 = 250;
+
     /// Close an open scan batch (P6-A2g): the deferred emissions land
     /// here — the batch's one `BalanceChanged`, then one `TxChanged` per
     /// booked tx. An empty batch (no `ScanTx` delivered) emits nothing:
     /// the per-event path would not have computed a balance either.
     /// P6-V41a: the batch transaction commits first; a batch that was not
     /// stored emits nothing and fails.
+    ///
+    /// P7-S8-7 (item 4): the `BalanceChanged` part runs at most once per
+    /// 250 ms while the scan is BEHIND — this batch's marker is not at
+    /// the top (no `ScanDone`: a batch whose marker sits at the top, or
+    /// the scan's last batch, computes unconditionally, so the balances
+    /// are always fresh after the last batch). A skipped computation is
+    /// owed; every path that ends a scan, a round, a stop, a lock or an
+    /// error settles it first ([`Self::settle_owed_balances`]). The batch
+    /// still emits its per-tx `TxChanged` summaries — only the balance
+    /// read is throttled (P6-M5: the set can change with any booked
+    /// coin, so the event may lag by up to one interval, never be lost).
     fn flush_scan_batch(&mut self) -> Result<(), CoreError> {
         self.commit_batch_tx()?;
         let Some(txids) = self.scan_batch.take() else {
@@ -9056,10 +9239,25 @@ impl SpvRuntime {
         // The shared borrow above lasts to the end of the function, so
         // the sibling-field clones happen while it is live (the mutable
         // phase is over — same NLL note as `apply_ledger`).
-        let b = l.balances().map_err(map_ledger)?;
         let bus = self.bus.clone();
         let plain = self.events.clone();
-        send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
+        let last = std::mem::take(&mut self.batch_done);
+        let now = (self.balance_clock)();
+        let due = last
+            || self
+                .last_balance_at
+                .is_none_or(|t| now.saturating_sub(t) >= Self::BALANCE_THROTTLE_MS);
+        if !due {
+            // Still catching up and the last `BalanceChanged` is younger
+            // than the interval: skip the read and the event, remember
+            // that one is owed.
+            self.balance_owed = true;
+        } else {
+            let b = l.balances().map_err(map_ledger)?;
+            self.last_balance_at = Some(now);
+            self.balance_owed = false;
+            send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
+        }
         // One `TxChanged` per booked tx, delivery order, read in one batch
         // (P6-V41c, finding 069 item 4: three statements per flush, the
         // address book once). A tx whose apply created no row has an empty
@@ -9083,6 +9281,33 @@ impl SpvRuntime {
             }
             Err(e) => warn(e),
         }
+        Ok(())
+    }
+
+    /// P7-S8-7 (item 4): the owed `BalanceChanged`. Every path that ends
+    /// a scan (the last batch computes in its own flush; this covers a
+    /// cut one), a round, a batch with the marker at the top, a stop, a
+    /// lock or an error settles it first — the stored cached balance the
+    /// next start would read is computed from the ledger, never kept
+    /// older than the marker it belongs to (the batch that owed it was
+    /// already committed: [`Self::flush_scan_batch`] commits before it
+    /// decides). No-op when nothing is owed; the owed flag stays set on
+    /// a failed computation (the next settlement point retries) but is
+    /// cleared when there is no ledger to compute from.
+    pub(crate) fn settle_owed_balances(&mut self) -> Result<(), CoreError> {
+        if !self.balance_owed {
+            return Ok(());
+        }
+        let Some(l) = self.ledger.as_ref() else {
+            self.balance_owed = false;
+            return Ok(());
+        };
+        let b = l.balances().map_err(map_ledger)?;
+        self.last_balance_at = Some((self.balance_clock)());
+        self.balance_owed = false;
+        let bus = self.bus.clone();
+        let plain = self.events.clone();
+        send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
         Ok(())
     }
 
@@ -9895,10 +10120,15 @@ fn settings_set_on(conn: &rusqlite::Connection, key: &str, value: &str) -> rusql
 /// - `imported_pubkeys`: how many of those rows carry a pubkey (P6-X157:
 ///   the first unlock after the v12 upgrade fills them, and the set must
 ///   then gain the pubkey elements even where nothing else moved);
-/// - `ledger_changes`: the ledger change counter (P6-A2f), bumped in the
-///   same transaction as every committed ledger mutation — a received
-///   coin, a spend, a status change (Final drops a spent outpoint), a
-///   reorg.
+/// - `utxo_changes`: the ledger's UTXO change counter (P7-S8-7 item 2) —
+///   moved ONLY when the watch set's membership can change: a coin row
+///   added or removed, a spending tx going `Final`, a reorg rolling mined
+///   txs back. A scan batch that books a payment but adds no coin, no
+///   address and no spender leaves it alone, so the cached set survives
+///   it. (The general ledger change counter — P6-A2f's `CHANGE_COUNTER_KEY`
+///   — bumps on every applied event and on every batch's recorded header
+///   times, so keyed on it the cache would miss on exactly those batches;
+///   it still serves rl-core's `history` caches.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WatchKey {
     rev: u64,
@@ -9907,7 +10137,7 @@ pub(crate) struct WatchKey {
     imported_keys: usize,
     imported_rows: i64,
     imported_pubkeys: i64,
-    ledger_changes: Option<String>,
+    utxo_changes: Option<String>,
 }
 
 /// P6-V41a: the last watch set built and the key it was built under (kept
@@ -9918,8 +10148,8 @@ pub(crate) struct WatchCache {
     set: WatchSet,
 }
 
-/// The change counter, the imported row count and how many of those rows
-/// carry a pubkey (P6-X157) in one cached read.
+/// The UTXO change counter, the imported row count and how many of those
+/// rows carry a pubkey (P6-X157) in one cached read.
 const WATCH_KEY_SQL: &str = "SELECT (SELECT value FROM settings WHERE key = ?1), \
      (SELECT COUNT(*) FROM addresses WHERE account = ?2), \
      (SELECT COUNT(pubkey) FROM addresses WHERE account = ?2)";
@@ -9944,12 +10174,12 @@ fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
         }
         None => None,
     };
-    let (ledger_changes, imported_rows, imported_pubkeys) = match rt.db.as_ref() {
+    let (utxo_changes, imported_rows, imported_pubkeys) = match rt.db.as_ref() {
         Some(db) => cached(db.conn(), WATCH_KEY_SQL)
             .and_then(|mut stmt| {
                 stmt.query_row(
                     params![
-                        rl_wallet::ledger::CHANGE_COUNTER_KEY,
+                        rl_wallet::ledger::UTXO_CHANGE_COUNTER_KEY,
                         IMPORTED_ACCOUNT as i64
                     ],
                     |r| {
@@ -9971,7 +10201,7 @@ fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
         imported_keys: rt.imported.as_ref().map_or(0, |acc| acc.len()),
         imported_rows,
         imported_pubkeys,
-        ledger_changes,
+        utxo_changes,
     })
 }
 
@@ -19999,6 +20229,216 @@ mod v41a_tests {
         let lines = x60_scan_lines(&x52a_syncs(&mut rx));
         assert!(lines.len() > 1, "more than one pass reported: {lines:?}");
         x60_assert_one_top_line_and_last(&lines);
+    }
+
+    /// P7-S8-7 (item 2): a batch that books a payment but adds no coin,
+    /// no address and no spender leaves the watch-set key alone — the
+    /// cached set survives it (ONE build over the whole pass, where the
+    /// general ledger counter would rebuild on the booking), and the
+    /// cached set equals a fresh build at every boundary (the `check`
+    /// watch proves it). The payment is OUR broadcast of the coin (the
+    /// row and `spent_by` exist before the scan); the scan only mines
+    /// it.
+    #[test]
+    fn p7_s8_7_payment_only_batch_keeps_the_cached_watch_set() {
+        let _guard = crate::core::test_guard();
+
+        fn run(tag: &str) -> (SyncCounters, Vec<String>) {
+            let fx = Fixture::new(tag);
+            // Book before the scan: the receive to external 0 (coin A),
+            // then our own payment of it — the broadcast books the spend
+            // (the tx row and `spent_by`). The payment goes to a hash
+            // beyond the window — not a coin we watch, not a mark.
+            let mut l = Ledger::open(&fx.path, Params::REGTEST).expect("the ledger opens");
+            let fund = tx(&[], &[(fx.hash(false, 0), 10_000)], 1);
+            l.apply(&LedgerEvent::Mined {
+                tx: fund.clone(),
+                height: 50,
+                block_hash: Hash256::of(b"s8-7"),
+            })
+            .expect("the receive books");
+            let stranger = fx.hash_beyond(55);
+            let pay = tx(
+                &[OutPoint {
+                    txid: fund.txid(),
+                    vout: 0,
+                }],
+                &[(stranger, 9_000)],
+                2,
+            );
+            l.apply(&LedgerEvent::OwnBroadcast { tx: pay.clone() })
+                .expect("the own payment books");
+            drop(l);
+
+            let mut txs = BTreeMap::new();
+            txs.insert(150, vec![pay]);
+            let side = Arc::new(ScriptSide::new(1_000, 100, txs));
+            let watch = RtWatch::new(fx.rt.clone(), true);
+            reset_sync_counters();
+            let mut spv = fx.spv(side);
+            spv.startup(&watch).expect("the startup completes");
+            (
+                sync_counters(),
+                watch.mismatches.lock().expect("mismatch lock").clone(),
+            )
+        }
+
+        let (c, mismatches) = run("s8-7-pay-only");
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+        assert_eq!(
+            c.watch_builds, 1,
+            "one build over the pass — the mining batch's booking moves the \
+             general ledger counter but not the utxo one: {c:?}"
+        );
+    }
+
+    /// P7-S8-7 (item 4): a catching-up scan computes the balances at
+    /// most once per 250 ms and always after its last batch — a skipped
+    /// computation is owed, and every path that ends the scan (a clean
+    /// pass, a stop mid-pass, an error) settles the owed one first. The
+    /// injected clock advances 10 ms per call, so each 20-batch pass
+    /// spans 200 ms — under the interval a pass may only compute once
+    /// in-batch, so NO intermediate partial sums may appear in the
+    /// `BalanceChanged` stream (one read per batch would), and the last
+    /// event equals the ledger's.
+    #[test]
+    fn p7_s8_7_catchup_throttles_balance_reads_and_settles_the_owed_one() {
+        let _guard = crate::core::test_guard();
+
+        /// One catch-up scan: 2,000 blocks in 100-block batches, a
+        /// payment (a coin to the derived address `i`) in each;
+        /// `pause_at` sets the pause token when that batch starts (the
+        /// stop surface this loop honours at batch boundaries),
+        /// `fail_on_call` makes the side's Nth `scan_batch` fail.
+        fn run(
+            tag: &str,
+            pause_at: Option<u64>,
+            fail_on_call: u32,
+        ) -> (
+            Vec<crate::api::Balances>,
+            Result<(), CoreError>,
+            crate::api::Balances,
+        ) {
+            let fx = Fixture::new(tag);
+            let mut txs = BTreeMap::new();
+            for i in 0..20usize {
+                txs.insert(
+                    100 * i as u64 + 50,
+                    vec![tx(&[], &[(fx.hash(false, i), 1_000_000)], i as u32)],
+                );
+            }
+            let side = Arc::new(ScriptSide::new(2_000, 100, txs));
+            if fail_on_call != 0 {
+                side.fail_on_call.store(fail_on_call, Ordering::SeqCst);
+            }
+            // The stop surface: a token that starts FALSE — a concurrent
+            // test reading it sees no pause until the hook sets it
+            // (process-wide static; published and cleared around the
+            // scan, so the true window is milliseconds).
+            let pause = Arc::new(AtomicBool::new(false));
+            if let Some(h) = pause_at {
+                let p = pause.clone();
+                side.hook
+                    .lock()
+                    .expect("hook lock")
+                    .replace(Box::new(move |start| {
+                        if start == h {
+                            p.store(true, Ordering::SeqCst);
+                        }
+                    }));
+            }
+            rl_spv::scan::scanner::set_scan_pause(Some(pause.clone()));
+            let (tx, mut rx) = broadcast::channel::<Event>(1024);
+            let ledger = Ledger::open(&fx.path, Params::REGTEST).expect("the ledger opens");
+            let tick = Arc::new(AtomicU64::new(0));
+            let tc = tick.clone();
+            let mut spv = SpvRuntime::new(
+                Chain::Regtest,
+                side.clone(),
+                None,
+                tx,
+                Box::new(|| 1_000_000),
+                Some(ledger),
+            )
+            .with_wallet_db(Some(fx.path.clone()))
+            // The injected clock: +10 ms per call — a 20-batch scan
+            // spans 200 ms, less than the 250 ms interval.
+            .with_balance_clock(Box::new(move || {
+                tc.fetch_add(10, Ordering::SeqCst) as i64 + 10
+            }));
+            let watch = RtWatch::new(fx.rt.clone(), false);
+            let res = spv.startup(&watch);
+            rl_spv::scan::scanner::set_scan_pause(None);
+
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if let Event::BalanceChanged(b) = ev {
+                    events.push(b);
+                }
+            }
+            let want = map_balances(
+                Ledger::open(&fx.path, Params::REGTEST)
+                    .expect("the ledger reopens")
+                    .balances()
+                    .expect("balances"),
+            );
+            (events, res, want)
+        }
+
+        // Every balance a flush may emit is a whole number of booked
+        // coins — a partial sum between the first and the last coin can
+        // only come from an unthrottled per-batch read.
+        fn no_partial_sums(events: &[crate::api::Balances], first: u64, last: u64) {
+            for ev in events {
+                assert!(
+                    ev.confirmed_sats == 0
+                        || ev.confirmed_sats == first
+                        || ev.confirmed_sats == last,
+                    "an intermediate batch sum leaked through the throttle: {ev:?}"
+                );
+            }
+        }
+
+        // Clean pass: the two startup reads carry 0, the first in-batch
+        // read carries the first coin, each pass end (the main pass and
+        // the spent-coin check pass) settles its owed read with the full
+        // sum — never one read per batch (no partial sums).
+        let (events, res, want) = run("s8-7-throttle-clean", None, 0);
+        res.expect("the clean startup completes");
+        no_partial_sums(&events, 1_000_000, 20_000_000);
+        assert_eq!(
+            events.last().copied(),
+            Some(want),
+            "the settled balance is the ledger's"
+        );
+
+        // Stop mid-pass (the token trips when batch 15 starts): the cut
+        // pass settles its owed read at its end — the last `BalanceChanged`
+        // is the 15-batch ledger's (15 coins; batch 15's own flush is
+        // throttled, so that value can only come from the settle).
+        let (events, res, want) = run("s8-7-throttle-stop", Some(1401), 0);
+        res.expect("a paused scan ends the phase cleanly");
+        no_partial_sums(&events, 1_000_000, 15_000_000);
+        assert_eq!(
+            events.last().copied(),
+            Some(want),
+            "the settled balance is the ledger's"
+        );
+
+        // Error mid-pass (the side's 12th `scan_batch` fails): the error
+        // exit settles first — the last `BalanceChanged` is the
+        // 11-batch ledger's.
+        let (events, res, want) = run("s8-7-throttle-error", None, 12);
+        assert!(
+            res.is_err(),
+            "the failing side ends the startup in error: {res:?}"
+        );
+        no_partial_sums(&events, 1_000_000, 11_000_000);
+        assert_eq!(
+            events.last().copied(),
+            Some(want),
+            "the settled balance is the ledger's"
+        );
     }
 }
 

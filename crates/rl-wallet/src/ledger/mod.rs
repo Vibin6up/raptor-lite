@@ -2142,6 +2142,9 @@ impl Ledger {
         let rows: Vec<(Vec<u8>, Option<i64>)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
+        // P7-S8-7 (item 2): a spending tx that turns Final drops its coin
+        // out of the watch set's second arm — the counter must move.
+        let mut finalized = false;
         for (txid_bytes, h) in rows {
             let Some(h) = h else { continue };
             let h = h as u64;
@@ -2150,7 +2153,7 @@ impl Ledger {
                 && pow_verified_through >= h.saturating_add(FINALITY_DEPTH - 1);
             let cl_ok = chainlocked_height.is_some_and(|cl| cl >= h);
             if pow_ok || cl_ok {
-                conn.execute_cached(
+                let n = conn.execute_cached(
                     "UPDATE transactions SET status = 'Final' WHERE txid = ?1",
                     params![txid_bytes],
                 )?;
@@ -2158,7 +2161,11 @@ impl Ledger {
                     "UPDATE utxos SET status = 'Final' WHERE txid = ?1 AND status = 'Confirmed'",
                     params![txid_bytes],
                 )?;
+                finalized = finalized || n > 0;
             }
+        }
+        if finalized {
+            bump_utxo_change_counter(conn)?;
         }
         Ok(chain)
     }
@@ -2223,6 +2230,13 @@ impl Ledger {
                  WHERE txid = ?1 AND status IN ('Confirmed', 'Final', 'Instant')",
                 params![txid_bytes],
             )?;
+        }
+        // P7-S8-7 (item 2): a rolled tx that was Final is not Final any
+        // more — its coin (still marked by it, step 2) returns to the
+        // watch set's second arm. Rolling non-Final txs alone changes
+        // nothing; the counter moves whenever any row rolls.
+        if !rolled.is_empty() {
+            bump_utxo_change_counter(conn)?;
         }
 
         // 4b. Prune recorded header times above the fork point: they belong
@@ -2344,6 +2358,8 @@ impl Ledger {
         )?;
         conn.execute_cached("DELETE FROM utxos WHERE txid = ?1", params![id])?;
         conn.execute_cached("DELETE FROM transactions WHERE txid = ?1", params![id])?;
+        // P7-S8-7 (item 2): the dropped coin rows leave the watch set.
+        bump_utxo_change_counter(conn)?;
         Ok(())
     }
 
@@ -2509,6 +2525,31 @@ const HEADER_TIMES_KEY: &str = "ledger.header_times";
 /// watch-set cache reads it in the same cached statement as its other key
 /// parts (one prepared read per batch instead of a fresh build).
 pub const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
+
+/// P7-S8-7 (item 2): the settings key of the UTXO change counter. A
+/// monotonic counter bumped ONLY when the watch set's membership — the
+/// outpoints [`Ledger::watched_outpoints_on`] returns — can change:
+/// - a coin row is added (a received coin, `upsert_incoming_utxos` /
+///   `upsert_mined_utxos`) or removed (`on_own_undone`);
+/// - a spending tx becomes `Final` (`on_tip`: its coin leaves the
+///   "spending tx not Final" arm);
+/// - a reorg rolls mined txs back (`on_reorg`: a rolled `Final` spender
+///   is not Final any more, so its coin is watched again).
+///
+/// Nothing else moves it: holding or releasing a spend (`spent_by` set
+/// or cleared by `on_mined` / `on_conflict` / `on_drop` / `on_own_undone`)
+/// only moves a coin between the two arms — it stays watched either way
+/// (a not-yet-Final spender keeps its coin in the second arm; a cleared
+/// mark returns it to the unspent arm); status flips that are not a
+/// Final transition (`on_instant_lock`, `sync_utxo_status`), flags
+/// (frozen, immature), header times and the chain context likewise leave
+/// the outpoint set byte-identical. That is what lets a scan batch that
+/// books a payment but adds no coin, no address and no spender keep the
+/// driver's cached watch set (`watch_cache` in rl-core) instead of
+/// rebuilding it: the general [`CHANGE_COUNTER_KEY`] counter bumps on
+/// every applied event (and on every batch's recorded header times), so
+/// keyed on it the cache would miss on exactly those batches.
+pub const UTXO_CHANGE_COUNTER_KEY: &str = "ledger.utxo_change_counter";
 
 /// The recorded header times (height → nTime), persisted in `settings` so a
 /// fresh process (every CLI call is one) sees what the sync process
@@ -2743,6 +2784,40 @@ fn bump_change_counter(conn: &Connection) -> Result<(), LedgerError> {
     Ok(())
 }
 
+/// P7-S8-7 (item 2): the persisted UTXO change counter — read as a
+/// `settings` string like [`change_counter`] (`0` on a fresh ledger).
+/// Public: rl-core's watch-set cache reads it in one cached statement
+/// with its other key parts.
+pub fn utxo_change_counter(conn: &Connection) -> Result<u64, LedgerError> {
+    let value: Option<String> = conn
+        .query_row_cached(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![UTXO_CHANGE_COUNTER_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    value
+        .parse::<u64>()
+        .map_err(|_| LedgerError::Corrupt(format!("utxo change counter {value:?}")))
+}
+
+/// P7-S8-7 (item 2): bump the UTXO change counter by one — the same
+/// atomic upsert-increment as [`bump_change_counter`], on
+/// [`UTXO_CHANGE_COUNTER_KEY`]. Called inside the mutation's own
+/// transaction (see the key's rule for when that is).
+fn bump_utxo_change_counter(conn: &Connection) -> Result<(), LedgerError> {
+    conn.prepare_cached(
+        "INSERT INTO settings (key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET
+             value = CAST(value AS INTEGER) + 1",
+    )?
+    .execute(params![UTXO_CHANGE_COUNTER_KEY])?;
+    Ok(())
+}
+
 /// Back-fill `asset_amount` / `asset_unique_id` on asset rows predating
 /// migration v3 (P4-B2-1): migration v3 adds both columns as `NULL`, and
 /// receiving fills them from now on ([`upsert_incoming_utxos`]). A pre-v3
@@ -2924,6 +2999,8 @@ fn upsert_incoming_utxos(
     status: TxStatus,
 ) -> Result<(), LedgerError> {
     let is_coinbase = if tx.tx_type == TX_TYPE_COINBASE { 1 } else { 0 };
+    // P7-S8-7 (item 2): a newly inserted coin row grows the watch set.
+    let mut added = false;
     for (vout, out) in tx.outputs.iter().enumerate() {
         let Some(addr) = output_address(&out.script, params) else {
             continue;
@@ -2936,7 +3013,9 @@ fn upsert_incoming_utxos(
             |r| r.get(0),
         )?;
         if known {
-            conn.execute_cached(
+            // `OR IGNORE`: an ignored (existing) row changes nothing, so
+            // a zero means no new coin for this output.
+            let n = conn.execute_cached(
                 "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -2952,7 +3031,11 @@ fn upsert_incoming_utxos(
                     transfer.as_ref().and_then(|t| t.unique_id.map(|u| u as i64)),
                 ],
             )?;
+            added = added || n > 0;
         }
+    }
+    if added {
+        bump_utxo_change_counter(conn)?;
     }
     Ok(())
 }
@@ -2967,6 +3050,11 @@ fn upsert_mined_utxos(
     height: u64,
 ) -> Result<(), LedgerError> {
     let is_coinbase = if tx.tx_type == TX_TYPE_COINBASE { 1 } else { 0 };
+    // P7-S8-7 (item 2): a new coin row grows the watch set; an update of
+    // an existing row (its Unverified/Pending/Instant row promoted to
+    // Confirmed) is conservative — the coin was already watched and a
+    // redundant rebuild costs one cheap index read.
+    let mut touched = false;
     for (vout, out) in tx.outputs.iter().enumerate() {
         let Some(addr) = output_address(&out.script, params) else {
             continue;
@@ -2979,7 +3067,7 @@ fn upsert_mined_utxos(
             |r| r.get(0),
         )?;
         if known {
-            conn.execute_cached(
+            let n = conn.execute_cached(
                 "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(txid, vout) DO UPDATE SET status = 'Confirmed', height = excluded.height
@@ -2997,7 +3085,11 @@ fn upsert_mined_utxos(
                     transfer.as_ref().and_then(|t| t.unique_id.map(|u| u as i64)),
                 ],
             )?;
+            touched = touched || n > 0;
         }
+    }
+    if touched {
+        bump_utxo_change_counter(conn)?;
     }
     Ok(())
 }
