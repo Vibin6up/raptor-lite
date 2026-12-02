@@ -160,6 +160,7 @@ fn watch_set() -> WatchSet {
             txid: Hash256::from_stored([7u8; 32]),
             vout: 0,
         }],
+        pubkeys: Vec::new(),
     }
 }
 
@@ -1147,7 +1148,8 @@ fn constructor_edges() {
             vec![Box::new(a), Box::new(b)],
             WatchSet {
                 hash160s: Vec::new(),
-                outpoints: Vec::new()
+                outpoints: Vec::new(),
+                pubkeys: Vec::new(),
             },
             PART_KEY,
             StdRng::seed_from_u64(1),
@@ -1377,6 +1379,7 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([1u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
 
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -1561,6 +1564,7 @@ fn no_minted_outpoints_no_second_pass() {
             txid: Hash256::from_stored([7u8; 32]),
             vout: 0,
         }],
+        pubkeys: Vec::new(),
     };
 
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -2894,6 +2898,7 @@ fn paid_chain(nblocks: u64, n: u8, at: &[u64]) -> (WatchSet, Vec<Block>, Vec<Has
     let watch = WatchSet {
         hash160s: hash160s.into_iter().map(Hash160::from_stored).collect(),
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     (watch, chain_with_extras(nblocks, &extras), txids)
 }

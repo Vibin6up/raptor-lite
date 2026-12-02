@@ -783,6 +783,7 @@ fn live_phases_regtest() {
     let watch = WatchSet {
         hash160s: vec![hash],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
 
     let start = tip1.height;
@@ -1363,6 +1364,7 @@ fn live_mempool_full_mode() {
     let watch = WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let started = Instant::now();
     let events = net
@@ -1479,6 +1481,7 @@ fn live_mempool_mode_mainnet() {
     let watch = WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let started = Instant::now();
     let events = net
@@ -2223,6 +2226,7 @@ fn mempool_sessions_reuse_across_rounds_and_detect() {
     let watch = WatchSet {
         hash160s: vec![watched],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let a = BloomScriptedPeer::on(vec![tx1.clone()]);
     let b = BloomScriptedPeer::on(vec![tx1.clone()]);

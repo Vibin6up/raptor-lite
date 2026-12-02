@@ -9892,6 +9892,9 @@ fn settings_set_on(conn: &rusqlite::Connection, key: &str, value: &str) -> rusql
 ///   first hash;
 /// - `imported_keys`: the unlocked imported keys;
 /// - `imported_rows`: the imported `addresses` rows (an import);
+/// - `imported_pubkeys`: how many of those rows carry a pubkey (P6-X157:
+///   the first unlock after the v12 upgrade fills them, and the set must
+///   then gain the pubkey elements even where nothing else moved);
 /// - `ledger_changes`: the ledger change counter (P6-A2f), bumped in the
 ///   same transaction as every committed ledger mutation — a received
 ///   coin, a spend, a status change (Final drops a spent outpoint), a
@@ -9903,6 +9906,7 @@ pub(crate) struct WatchKey {
     derived: Option<(usize, usize, Option<Hash160>)>,
     imported_keys: usize,
     imported_rows: i64,
+    imported_pubkeys: i64,
     ledger_changes: Option<String>,
 }
 
@@ -9914,12 +9918,15 @@ pub(crate) struct WatchCache {
     set: WatchSet,
 }
 
-/// The change counter and the imported row count in one cached read.
+/// The change counter, the imported row count and how many of those rows
+/// carry a pubkey (P6-X157) in one cached read.
 const WATCH_KEY_SQL: &str = "SELECT (SELECT value FROM settings WHERE key = ?1), \
-     (SELECT COUNT(*) FROM addresses WHERE account = ?2)";
+     (SELECT COUNT(*) FROM addresses WHERE account = ?2), \
+     (SELECT COUNT(pubkey) FROM addresses WHERE account = ?2)";
 
-/// The imported keys' rows (P4-B5-F1).
-const IMPORTED_ROWS_SQL: &str = "SELECT address FROM addresses WHERE account = ?1";
+/// The imported keys' rows (P4-B5-F1) with their pubkeys (P6-X157, schema
+/// v12; NULL until the row's first write by a v12 build).
+const IMPORTED_ROWS_SQL: &str = "SELECT address, pubkey FROM addresses WHERE account = ?1";
 
 /// Read [`WatchKey`] off the runtime: one cached statement on its open
 /// wallet connection, no build.
@@ -9937,7 +9944,7 @@ fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
         }
         None => None,
     };
-    let (ledger_changes, imported_rows) = match rt.db.as_ref() {
+    let (ledger_changes, imported_rows, imported_pubkeys) = match rt.db.as_ref() {
         Some(db) => cached(db.conn(), WATCH_KEY_SQL)
             .and_then(|mut stmt| {
                 stmt.query_row(
@@ -9945,11 +9952,17 @@ fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
                         rl_wallet::ledger::CHANGE_COUNTER_KEY,
                         IMPORTED_ACCOUNT as i64
                     ],
-                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    },
                 )
             })
             .map_err(|e| SpvError::Watch(e.to_string()))?,
-        None => (None, 0),
+        None => (None, 0, 0),
     };
     Ok(WatchKey {
         rev: rt.watch_rev,
@@ -9957,6 +9970,7 @@ fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
         derived,
         imported_keys: rt.imported.as_ref().map_or(0, |acc| acc.len()),
         imported_rows,
+        imported_pubkeys,
         ledger_changes,
     })
 }
@@ -9997,13 +10011,25 @@ pub(crate) fn cached_watch_set(rt: &mut CoreRuntime) -> Result<WatchSet, SpvErro
 /// moved.
 pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
     use rl_primitives::address::Address;
+    use rl_primitives::hash::hash160;
+    use rl_spv::bloom::policy::is_pubkey_len;
 
     bump(|c| c.watch_builds += 1);
     let mut ws = WatchSet::default();
     let mut seen: HashSet<Hash160> = HashSet::new();
-    let mut push = |h: Hash160| {
+    let mut seen_pk: HashSet<Vec<u8>> = HashSet::new();
+    // P6-X157: one pusher for both forms. `pk` is the serialized key that
+    // hashes to `h` (the caller checks it), or `None` (a P2SH address, or
+    // an imported row written before v12 and not yet re-written by an
+    // unlock): then only the hash160 is watched, as before.
+    let mut push = |h: Hash160, pk: Option<&[u8]>| {
         if seen.insert(h) {
             ws.hash160s.push(h);
+        }
+        if let Some(pk) = pk
+            && seen_pk.insert(pk.to_vec())
+        {
+            ws.pubkeys.push(pk.to_vec());
         }
     };
 
@@ -10016,36 +10042,25 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
             wo.extend_window(internal, win.end)
                 .map_err(|e| SpvError::Watch(e.to_string()))?;
         }
-        for h in wo.window_hashes(false) {
-            push(h);
-        }
-        for h in wo.window_hashes(true) {
-            push(h);
+        // P6-X157: the pubkeys come from the same index entries (one
+        // derivation, kept beside the hash): entry `i` hashes to entry `i`.
+        for internal in [false, true] {
+            let hashes = wo.window_hashes(internal);
+            let pks = wo.window_pubkeys(internal);
+            for (i, h) in hashes.into_iter().enumerate() {
+                push(h, pks.get(i).map(|pk| &pk[..]));
+            }
         }
     }
 
-    // String-address pusher: parses, then de-dups through the same set.
-    let mut push_addr = |addr: &str| -> Result<(), SpvError> {
-        match Address::parse(addr, &rt.params) {
-            Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => {
-                if seen.insert(h) {
-                    ws.hash160s.push(h);
-                }
-                Ok(())
-            }
-            // Bech32 is dormant on RTM (No-SegWit, ADR-0004): nothing to
-            // watch there.
-            Ok(Address::Bech32 { .. }) => Ok(()),
-            Err(e) => Err(SpvError::Watch(e.to_string())),
-        }
-    };
-
+    // P6-X157: while unlocked, each imported key gives its hash160 and its
+    // serialized pubkey (33 or 65 bytes by its WIF flag) from one
+    // `public_key_bytes` call — the address it was before is that hash's
+    // P2PKH, so the hash160 set is unchanged.
     if let Some(acc) = &rt.imported {
-        for addr in acc
-            .addresses(&rt.params)
-            .map_err(|e| SpvError::Watch(e.to_string()))?
-        {
-            push_addr(&addr)?;
+        for k in acc.keys() {
+            let pk = k.public_key_bytes();
+            push(Hash160::from_stored(hash160(&pk)), Some(&pk));
         }
     }
 
@@ -10053,15 +10068,33 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         // P4-B5-F1 decision 3: the imported keys' rows — `watch_set` reads
         // them whether the vault is locked or not (the in-memory
         // `rt.imported` above exists only while unlocked), so a locked
-        // wallet watches the same imported hash160s.
+        // wallet watches the same imported hash160s. P6-X157: and the same
+        // pubkeys, from the row's `pubkey` column (v12, written by
+        // `persist_imported_addresses`). A NULL column gives no pubkey
+        // element; a column that is not a key of the row's address (bad
+        // disk data) is ignored rather than watched.
         let mut stmt =
             cached(db.conn(), IMPORTED_ROWS_SQL).map_err(|e| SpvError::Watch(e.to_string()))?;
         let rows = stmt
-            .query_map([IMPORTED_ACCOUNT as i64], |r| r.get::<_, String>(0))
+            .query_map([IMPORTED_ACCOUNT as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+            })
             .map_err(|e| SpvError::Watch(e.to_string()))?;
         for row in rows {
-            let s = row.map_err(|e| SpvError::Watch(e.to_string()))?;
-            push_addr(&s)?;
+            let (s, pk) = row.map_err(|e| SpvError::Watch(e.to_string()))?;
+            match Address::parse(&s, &rt.params) {
+                Ok(Address::P2pkh(h)) => {
+                    let pk = pk.filter(|pk| {
+                        is_pubkey_len(pk.len()) && Hash160::from_stored(hash160(pk)) == h
+                    });
+                    push(h, pk.as_deref());
+                }
+                Ok(Address::P2sh(h)) => push(h, None),
+                // Bech32 is dormant on RTM (No-SegWit, ADR-0004): nothing to
+                // watch there.
+                Ok(Address::Bech32 { .. }) => {}
+                Err(e) => return Err(SpvError::Watch(e.to_string())),
+            }
         }
         // P6-V41a (finding 057 item 3): the ledger rows through the
         // runtime's open connection — no second `Ledger` (a fresh
@@ -12313,10 +12346,12 @@ pub(crate) mod tests {
         let before = WatchSet {
             hash160s: vec![h1],
             outpoints: vec![o],
+            pubkeys: Vec::new(),
         };
         let after = WatchSet {
             hash160s: vec![h1, h2],
             outpoints: vec![o],
+            pubkeys: Vec::new(),
         };
         let added = diff_watch(&before, &after);
         assert_eq!(added, vec![WatchElement::Hash160(h2)]);
@@ -12442,6 +12477,7 @@ pub(crate) mod tests {
                 Ok(WatchSet {
                     hash160s: vec![Hash160::of(&[9u8; 20])],
                     outpoints: Vec::new(),
+                    pubkeys: Vec::new(),
                 })
             }
 
@@ -19036,6 +19072,7 @@ mod v41a_tests {
         let set = |hs: &[u8], os: &[u8]| WatchSet {
             hash160s: hs.iter().map(|n| h(*n)).collect(),
             outpoints: os.iter().map(|n| o(*n)).collect(),
+            pubkeys: Vec::new(),
         };
         let have = set(&[1, 2, 3], &[10, 11, 12]);
         assert!(!watch_gained(&have, &have), "equal");

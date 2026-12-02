@@ -77,6 +77,7 @@ impl WalletWatch for GrowWallet {
         Ok(WatchSet {
             hash160s,
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
 
@@ -366,6 +367,7 @@ impl WalletWatch for CoinWallet {
         Ok(WatchSet {
             hash160s: self.chain[..self.known.load(Ordering::SeqCst)].to_vec(),
             outpoints,
+            pubkeys: Vec::new(),
         })
     }
 

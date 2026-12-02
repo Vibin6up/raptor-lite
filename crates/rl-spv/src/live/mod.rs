@@ -1319,6 +1319,207 @@ impl ScanSink for BatchSink<'_> {
     }
 }
 
+/// P6-X157: the events a batch hands over, in an order the wallet can book.
+///
+/// The peers serve their shares at their own pace, so the scanner's
+/// delivery order is not the chain's: a key's spend, matched by its pubkey
+/// on one peer, can arrive before the coin it spends, matched by the key's
+/// hash160 on another. The ledger books a spend only of a coin it holds,
+/// so a spend booked first was dropped and the balance ran high until the
+/// re-check found it.
+///
+/// - Unless `all` (the last batch, or one closed by the event cap), a `Tx`
+///   above `frontier` stays in `events` for the next batch: every height up
+///   to the frontier has all its matched txs delivered, a higher one may
+///   still owe the coin a spend in it needs. Nothing is lost: the resume
+///   point is the frontier, so a session torn down re-scans those heights.
+/// - The `Tx` events handed over are sorted by height (stable); within a
+///   height a tx that spends another's output comes after it (a block lists
+///   its txs in that order). The other events keep their places.
+fn delivery_order(events: &mut Vec<ScanEvent>, frontier: u64, all: bool) -> Vec<ScanEvent> {
+    let mut out = std::mem::take(events);
+    if !all {
+        let (keep, go): (Vec<ScanEvent>, Vec<ScanEvent>) = out
+            .into_iter()
+            .partition(|ev| matches!(ev, ScanEvent::Tx { height, .. } if *height > frontier));
+        *events = keep;
+        out = go;
+    }
+    if out
+        .iter()
+        .filter(|ev| matches!(ev, ScanEvent::Tx { .. }))
+        .nth(1)
+        .is_none()
+    {
+        return out;
+    }
+    // The txs leave their cells (height, depth, event); the others stay.
+    let mut cells: Vec<Option<ScanEvent>> = out.into_iter().map(Some).collect();
+    let mut slots: Vec<usize> = Vec::new();
+    let mut txs: Vec<(u64, u32, ScanEvent)> = Vec::new();
+    for (i, cell) in cells.iter_mut().enumerate() {
+        if let Some(ScanEvent::Tx { height, .. }) = cell {
+            let height = *height;
+            if let Some(ev) = cell.take() {
+                slots.push(i);
+                txs.push((height, 0, ev));
+            }
+        }
+    }
+    txs.sort_by_key(|(h, _, _)| *h);
+    // Within one height: a tx's depth is one more than the deepest tx of the
+    // same height whose output it spends. Relaxed until nothing moves (one
+    // round per link of the longest chain; a block's chains are short).
+    let mut start = 0;
+    while start < txs.len() {
+        let end = start
+            + txs[start..]
+                .iter()
+                .take_while(|t| t.0 == txs[start].0)
+                .count();
+        if end - start > 1 {
+            let ids: HashMap<Hash256, usize> = txs[start..end]
+                .iter()
+                .enumerate()
+                .filter_map(|(k, t)| match &t.2 {
+                    ScanEvent::Tx { tx, .. } => Some((tx.txid(), k)),
+                    _ => None,
+                })
+                .collect();
+            for _ in 0..(end - start) {
+                let mut moved = false;
+                for k in 0..(end - start) {
+                    let deepest = match &txs[start + k].2 {
+                        ScanEvent::Tx { tx, .. } => tx
+                            .inputs
+                            .iter()
+                            .filter_map(|i| ids.get(&i.prev_out.txid))
+                            .filter(|&&j| j != k)
+                            .map(|&j| txs[start + j].1 + 1)
+                            .max(),
+                        _ => None,
+                    };
+                    if let Some(d) = deepest
+                        && d > txs[start + k].1
+                    {
+                        txs[start + k].1 = d;
+                        moved = true;
+                    }
+                }
+                if !moved {
+                    break;
+                }
+            }
+            txs[start..end].sort_by_key(|t| t.1);
+        }
+        start = end;
+    }
+    for (&i, (_, _, ev)) in slots.iter().zip(txs) {
+        cells[i] = Some(ev);
+    }
+    cells.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod x157_order_tests {
+    //! P6-X157: a batch hands its txs over in block order.
+
+    use super::*;
+    use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+
+    /// A tx spending `prev:0`, paying `tag` to a dummy script.
+    fn tx(prev: Hash256, tag: u8) -> RawTx {
+        RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: vec![TxIn {
+                prev_out: OutPoint {
+                    txid: prev,
+                    vout: 0,
+                },
+                script_sig: Vec::new(),
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                script: vec![0x51, tag],
+                value: 1_000,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    fn at(tx: &RawTx, height: u64) -> ScanEvent {
+        ScanEvent::Tx {
+            tx: tx.clone(),
+            height,
+            block_hash: Hash256::ZERO,
+        }
+    }
+
+    /// What the events are, in order: a tx by (height, its tag), the rest
+    /// by kind.
+    fn shape(evs: &[ScanEvent]) -> Vec<String> {
+        evs.iter()
+            .map(|ev| match ev {
+                ScanEvent::Tx { tx, height, .. } => format!("{height}:{}", tx.outputs[0].script[1]),
+                ScanEvent::Progress { height } => format!("p{height}"),
+                ScanEvent::Warning { .. } => "w".to_owned(),
+                ScanEvent::Done => "done".to_owned(),
+            })
+            .collect()
+    }
+
+    /// The spend at 13 (one peer) arrives before its coin at 10 (another
+    /// peer): handed over coin first. A tx above the frontier waits for the
+    /// next batch; the other events keep their places. Within one height a
+    /// tx that spends another's output comes after it.
+    #[test]
+    fn x157_a_spend_delivered_before_its_coin_is_handed_after_it() {
+        let coin = tx(Hash256::from_stored([1; 32]), 1);
+        let spend = tx(coin.txid(), 2);
+        let later = tx(Hash256::from_stored([3; 32]), 3);
+        let parent = tx(Hash256::from_stored([4; 32]), 4);
+        let child = tx(parent.txid(), 5);
+        let grandchild = tx(child.txid(), 6);
+        let mut events = vec![
+            at(&spend, 13),
+            ScanEvent::Progress { height: 9 },
+            at(&later, 20),
+            ScanEvent::Warning {
+                message: "x".to_owned(),
+            },
+            at(&coin, 10),
+        ];
+        let out = delivery_order(&mut events, 15, false);
+        assert_eq!(shape(&out), ["10:1", "p9", "w", "13:2"]);
+        assert_eq!(
+            shape(&events),
+            ["20:3"],
+            "above the frontier: the next batch's"
+        );
+
+        events.extend([at(&grandchild, 22), at(&child, 22), at(&parent, 22)]);
+        let out = delivery_order(&mut events, 30, false);
+        assert_eq!(shape(&out), ["20:3", "22:4", "22:5", "22:6"]);
+        assert!(events.is_empty());
+
+        let mut events = vec![
+            at(&spend, 13),
+            at(&later, 40),
+            at(&coin, 10),
+            ScanEvent::Done,
+        ];
+        let out = delivery_order(&mut events, 15, true);
+        assert_eq!(
+            shape(&out),
+            ["10:1", "13:2", "40:3", "done"],
+            "the last batch hands all"
+        );
+        assert!(events.is_empty());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // P6-A2e: per-phase freshness (finding 023) — a relaunched process skips
 // work that is still valid. Two phases carry state that outlives the
@@ -4719,8 +4920,10 @@ impl LiveNet {
             outer.hash160s.iter().collect();
         let outer_o: std::collections::HashSet<&rl_primitives::tx::OutPoint> =
             outer.outpoints.iter().collect();
+        let outer_p: HashSet<&[u8]> = outer.pubkeys.iter().map(Vec::as_slice).collect();
         inner.hash160s.iter().all(|h| outer_h.contains(h))
             && inner.outpoints.iter().all(|o| outer_o.contains(o))
+            && inner.pubkeys.iter().all(|p| outer_p.contains(p.as_slice()))
     }
 
     /// Drive the open batch to its boundary: step the scanner until the
@@ -4773,11 +4976,9 @@ impl LiveNet {
             // out-of-order progress crosses it; the close reports the
             // frontier as-is (a persistence ahead of the mark is safe —
             // every block below it is fully scanned and booked).
-            if done
-                || blocks_done >= SCAN_PERSIST_BLOCKS
-                || sess.events.len() >= SCAN_BATCH_MAX_EVENTS
-            {
-                return Ok(self.close_batch(sess, done));
+            let capped = sess.events.len() >= SCAN_BATCH_MAX_EVENTS;
+            if done || blocks_done >= SCAN_PERSIST_BLOCKS || capped {
+                return Ok(self.close_batch(sess, done, capped));
             }
             // P6-X107: a peer that says nothing lets no batch complete, so
             // no boundary comes by.
@@ -5388,7 +5589,7 @@ impl LiveNet {
     /// take its events, and — on the final batch — persist the session's
     /// bans to the address book (P3-H7, F22, the same persistence the
     /// one-shot scan did at its end).
-    fn close_batch(&self, sess: &mut ScanSession, done: bool) -> LiveScanBatch {
+    fn close_batch(&self, sess: &mut ScanSession, done: bool, capped: bool) -> LiveScanBatch {
         // A withheld entry lands in the scanner's list before its
         // height's Progress, so every entry at or below the frontier is
         // already present; a higher entry (its height still processing)
@@ -5405,7 +5606,10 @@ impl LiveNet {
         for w in &withheld {
             sess.handed.insert(*w);
         }
-        let events = std::mem::take(&mut sess.events);
+        // P6-X157: the batch hands its txs over in block order, up to the
+        // frontier (see `delivery_order`). The rest stay for the next batch;
+        // the last batch and one closed by the event cap hand everything.
+        let events = delivery_order(&mut sess.events, sess.frontier, done || capped);
         // P4F-14 (finding 024): bans persist at EVERY batch boundary,
         // not just the final one — a session that errors mid-scan keeps
         // them in the address book (`ScanSession::drop` is the last line
@@ -8785,6 +8989,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         };
         let peers: Vec<Box<dyn ScanPeer>> = vec![
             Box::new(AutoPeer::new(blocks.clone())),
@@ -9090,6 +9295,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![watch_h],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         };
         let loads = std::sync::Arc::new(AtomicUsize::new(0));
         let adds = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9158,6 +9364,7 @@ mod tests {
                         txid: Hash256::from_stored([42u8; 32]),
                         vout: 0,
                     }],
+                    pubkeys: Vec::new(),
                 };
                 sess.scanner.extend_watch(&grown).unwrap();
                 sess.watch = grown;
@@ -9261,6 +9468,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![watch_h],
             outpoints: vec![rx_outpoint],
+            pubkeys: Vec::new(),
         };
         let loads = std::sync::Arc::new(AtomicUsize::new(0));
         let adds = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9403,6 +9611,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![watch_h],
             outpoints: vec![rx1_op],
+            pubkeys: Vec::new(),
         };
         let loads = std::sync::Arc::new(AtomicUsize::new(0));
         let adds = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9530,6 +9739,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         };
         let flag = Arc::new(AtomicBool::new(false));
         let trip = Arc::new(AtomicUsize::new(usize::MAX)); // trip later
@@ -9576,6 +9786,7 @@ mod tests {
             watch: WatchSet {
                 hash160s: vec![Hash160::from_stored([9u8; 20])],
                 outpoints: Vec::new(),
+                pubkeys: Vec::new(),
             },
             batch_base: 1,
             frontier: 0,
@@ -9683,6 +9894,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         };
         let net = LiveNet::new(
             Chain::Regtest,
@@ -9895,6 +10107,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         };
         let net = LiveNet::new(
             Chain::Regtest,
@@ -10553,6 +10766,7 @@ mod tests {
                 watch: WatchSet {
                     hash160s: vec![mine],
                     outpoints: Vec::new(),
+                    pubkeys: Vec::new(),
                 },
                 paces,
                 clock_ms,

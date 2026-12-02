@@ -54,6 +54,7 @@ impl WalletWatch for OneWallet {
         Ok(WatchSet {
             hash160s: vec![self.0],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
 
@@ -588,6 +589,7 @@ impl WalletWatch for BookWallet {
         Ok(WatchSet {
             hash160s: self.hashes.lock().unwrap().clone(),
             outpoints,
+            pubkeys: Vec::new(),
         })
     }
 

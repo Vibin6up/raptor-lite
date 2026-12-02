@@ -5,7 +5,9 @@
 //! single peer ever sees the full element set:
 //!
 //! - [`crate::bloom::policy::WatchSet`] — the elements to watch: the hash160 of each watched
-//!   pubkey plus our unspent outpoints (`txid ‖ vout`, wire bytes, 36 bytes).
+//!   pubkey plus our unspent outpoints (`txid ‖ vout`, wire bytes, 36 bytes),
+//!   plus each watched key's serialized pubkey (P6-X157: a spend in blocks
+//!   already in flight matches by its scriptSig's pubkey).
 //!   rl-spv never sees rl-wallet; rl-core fills this in later.
 //! - [`crate::bloom::policy::partition`] — assigns each real element to exactly one of the given
 //!   peers — the peer whose index is HMAC-SHA256(wallet partition key, element) mod
@@ -42,6 +44,7 @@ use bitcoin::hashes::sha256::Hash as Sha256;
 use bitcoin::hashes::{Hash, HashEngine};
 use rand::TryRng;
 use rl_primitives::Hash160;
+use rl_primitives::hash::hash160;
 use rl_primitives::tx::OutPoint;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
@@ -169,7 +172,19 @@ pub const LAG_SECS: u32 = 30;
 ///
 /// - `hash160s` — the hash160 of each watched pubkey (20 bytes each);
 /// - `outpoints` — our unspent outpoints; each contributes its wire bytes
-///   (`txid ‖ vout`: 32-byte txid + 4-byte little-endian vout, 36 bytes).
+///   (`txid ‖ vout`: 32-byte txid + 4-byte little-endian vout, 36 bytes);
+/// - `pubkeys` — each watched key's serialized public key (P6-X157), 33
+///   bytes compressed or 65 bytes uncompressed, exactly the form the key's
+///   address hashes (so `hash160(pubkey)` is one of `hash160s`).
+///
+/// Why the pubkeys (P6-X157, owner decision 12-01): a coin found in block N
+/// has its outpoint in the filters only from the next reload, and the
+/// batches already in flight were requested under the old filter. A P2PKH
+/// spend's input carries the outpoint and a scriptSig of sig + pubkey; Core's
+/// matcher (`CBloomFilter::IsRelevantAndUpdate`, src/bloom.cpp @458a069)
+/// tests every scriptSig push, so with the pubkey in a filter the spend
+/// matches whatever the outpoint's state, and the scan books it in the same
+/// pass as the coin.
 ///
 /// rl-spv never sees rl-wallet; rl-core fills this in later.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -178,13 +193,16 @@ pub struct WatchSet {
     pub hash160s: Vec<Hash160>,
     /// Our unspent outpoints (`txid ‖ vout`, wire bytes).
     pub outpoints: Vec<OutPoint>,
+    /// Each watched key's serialized pubkey (33 or 65 bytes, the form its
+    /// address hashes; P6-X157).
+    pub pubkeys: Vec<Vec<u8>>,
 }
 
 impl WatchSet {
-    /// Total number of elements (hash160s + outpoints).
+    /// Total number of elements (hash160s + outpoints + pubkeys).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.hash160s.len() + self.outpoints.len()
+        self.hash160s.len() + self.outpoints.len() + self.pubkeys.len()
     }
 
     /// Whether the watch set has no elements at all.
@@ -204,16 +222,26 @@ pub struct Share<I> {
     pub hash160s: Vec<Hash160>,
     /// Real outpoint elements assigned to this peer.
     pub outpoints: Vec<OutPoint>,
+    /// Real pubkey elements assigned to this peer (P6-X157): never the
+    /// peer that holds the same key's hash160 ([`pubkey_share_of`]).
+    pub pubkeys: Vec<Vec<u8>>,
     /// Random decoy hash160s — never equal to any real element of the
     /// watch set, and unique across all shares of the load.
     pub decoys: Vec<Hash160>,
 }
 
 impl<I> Share<I> {
+    /// Number of real elements in this share (hash160s + outpoints +
+    /// pubkeys; the decoys not counted).
+    #[must_use]
+    pub fn real_count(&self) -> usize {
+        self.hash160s.len() + self.outpoints.len() + self.pubkeys.len()
+    }
+
     /// Number of filter elements in this share (reals + decoys).
     #[must_use]
     pub fn element_count(&self) -> usize {
-        self.hash160s.len() + self.outpoints.len() + self.decoys.len()
+        self.real_count() + self.decoys.len()
     }
 
     /// Build this share's BIP37 filter for the given `n_tweak` and
@@ -262,6 +290,9 @@ impl<I> Share<I> {
         }
         for o in &self.outpoints {
             filter.insert(&outpoint_bytes(o));
+        }
+        for p in &self.pubkeys {
+            filter.insert(p);
         }
         for d in &self.decoys {
             filter.insert(d.as_bytes());
@@ -353,6 +384,41 @@ pub fn share_of(key: &PartitionKey, element: &[u8], n: usize) -> usize {
     (v % n as u64) as usize
 }
 
+/// Whether `len` is a serialized pubkey's length (33 compressed, 65
+/// uncompressed). The other filter elements are 20 (hash160) and 36
+/// (outpoint) bytes, so the length alone tells a pubkey apart.
+#[must_use]
+pub fn is_pubkey_len(len: usize) -> bool {
+    len == 33 || len == 65
+}
+
+/// The index (mod `n`) of the peer that carries the pubkey element `pubkey`
+/// (P6-X157, owner decision 12-01): the peer AFTER the one that carries the
+/// same key's hash160, `(share_of(key, hash160(pubkey), n) + 1) % n`. A key's
+/// pubkey and its hash160 never sit in one filter (n ≥ 2 always, see
+/// [`MIN_SCAN_PEERS`]). Like [`share_of`] it depends only on `(key, element,
+/// n)`, so the split is stable across loads and runs (P4-A2-3). The pubkey's
+/// hash160 is the key's watched hash160 (the address hashes exactly this
+/// serialization), so no pairing has to be carried.
+#[must_use]
+pub fn pubkey_share_of(key: &PartitionKey, pubkey: &[u8], n: usize) -> usize {
+    (share_of(key, &hash160(pubkey), n) + 1) % n
+}
+
+/// The scan-load holder index of any filter element by its bytes: a pubkey
+/// (33 or 65 bytes) goes to [`pubkey_share_of`], a hash160 or an outpoint to
+/// [`share_of`]. The scanner's mid-scan `filteradd`s and the audit's holder
+/// lookup use it, so they place every element exactly where [`partition`]
+/// does.
+#[must_use]
+pub fn element_share_of(key: &PartitionKey, element: &[u8], n: usize) -> usize {
+    if is_pubkey_len(element.len()) {
+        pubkey_share_of(key, element, n)
+    } else {
+        share_of(key, element, n)
+    }
+}
+
 /// The audit pass's re-salt (P4F-14, finding 023, option 2):
 /// HMAC-SHA256(`key`, `"rl-spv-audit-v1"`) — derived from the session
 /// partition key, so the audit pass's split differs from the main
@@ -409,6 +475,10 @@ pub fn canonical_order(key: &PartitionKey, endpoints: &[String]) -> Vec<usize> {
 ///   is [`share_of`](HMAC of the partition key over the element). The split
 ///   is therefore **stable** for a fixed `key` and peer count — a reload or a
 ///   fresh process run re-derives the very same shares (P4-A2-3, Fable F24).
+/// - A pubkey (P6-X157) lands on the peer after its key's hash160
+///   ([`pubkey_share_of`]), so no filter holds both forms of one key. With
+///   two peers both then hold one form of each key (a pubkey's holder can
+///   hash it): accepted, the spends must be caught (owner decision 12-01).
 /// - Every share is padded with random decoy hash160s up to the fullest
 ///   share's real-element count, so all shares carry the same element count
 ///   and the real/decoy ratio is not observable from size.
@@ -440,6 +510,7 @@ pub fn partition<I: Clone, R: RandomSource>(
             peer: p.clone(),
             hash160s: Vec::new(),
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
             decoys: Vec::new(),
         })
         .collect();
@@ -453,21 +524,29 @@ pub fn partition<I: Clone, R: RandomSource>(
         let bytes = outpoint_bytes(o);
         shares[share_of(key, &bytes, n)].outpoints.push(*o);
     }
+    // P6-X157: each pubkey on the peer after its hash160's (privacy: a peer
+    // never holds both forms of one key).
+    for p in &set.pubkeys {
+        shares[pubkey_share_of(key, p, n)].pubkeys.push(p.clone());
+    }
 
     // Common element count = the fullest share's real elements, raised to
     // [`MIN_SCAN_FILTER_ELEMENTS`] so a small wallet's filters stay large
     // enough to realize the per-transaction budget (P3-A4-8).
     let target: usize = shares
         .iter()
-        .map(|s| s.hash160s.len() + s.outpoints.len())
+        .map(Share::real_count)
         .max()
         .unwrap_or(0)
         .max(MIN_SCAN_FILTER_ELEMENTS as usize);
 
-    // Decoys: globally unique, never equal to any real hash160 element.
+    // Decoys: globally unique, never equal to any real hash160 element (a
+    // 20-byte decoy can never equal a 36-byte outpoint or a 33/65-byte
+    // pubkey; a filter does not show element lengths, so decoys stay
+    // hash160-sized).
     let mut used: HashSet<[u8; 20]> = set.hash160s.iter().map(|h| *h.as_bytes()).collect();
     for s in &mut shares {
-        while s.hash160s.len() + s.outpoints.len() + s.decoys.len() < target {
+        while s.element_count() < target {
             let mut b = [0u8; 20];
             rng.fill_bytes(&mut b);
             if used.insert(b) {
@@ -572,9 +651,15 @@ pub fn mempool_load_in<R: RandomSource>(
             peer: i,
             hash160s: Vec::new(),
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
             decoys: Vec::new(),
         })
         .collect();
+    for pk in &watch.pubkeys {
+        shares[mempool_pubkey_holder(key, pk, n, k)]
+            .pubkeys
+            .push(pk.clone());
+    }
     for h in &watch.hash160s {
         if n == 2 {
             shares[share_of(key, h.as_bytes(), n)].hash160s.push(*h);
@@ -600,13 +685,13 @@ pub fn mempool_load_in<R: RandomSource>(
     // (P3-A4-8), exactly like [`partition`].
     let target: usize = shares
         .iter()
-        .map(|s| s.hash160s.len() + s.outpoints.len())
+        .map(Share::real_count)
         .max()
         .unwrap_or(0)
         .max(MIN_SCAN_FILTER_ELEMENTS as usize);
     let mut used: HashSet<[u8; 20]> = watch.hash160s.iter().map(|h| *h.as_bytes()).collect();
     for s in &mut shares {
-        while s.hash160s.len() + s.outpoints.len() + s.decoys.len() < target {
+        while s.element_count() < target {
             let mut b = [0u8; 20];
             rng.fill_bytes(&mut b);
             if used.insert(b) {
@@ -618,6 +703,28 @@ pub fn mempool_load_in<R: RandomSource>(
         n_tweak: rng.next_u32(),
         shares,
     }
+}
+
+/// P6-X157: the mempool peer that carries a key's pubkey. The key's hash160
+/// sits on `p = share_of(hash160)` alone with two peers, and on `p` and
+/// `(p + k) % n` with more ([`mempool_load_in`]); the pubkey goes to the
+/// first peer after `p` that holds neither copy of the hash160. With more
+/// than two peers that is a third peer. With two it is the other peer, so
+/// both peers then hold one form of every key (a pubkey's holder can hash
+/// it to the address). That is placed anyway (owner decision 12-01): the
+/// spends of the key's coins must be caught. Like the hash160's holders it
+/// is a function of `(key, element, peer set)`, stable across loads
+/// (P4-A2-3).
+fn mempool_pubkey_holder(key: &PartitionKey, pubkey: &[u8], n: usize, k: usize) -> usize {
+    let p = share_of(key, &hash160(pubkey), n);
+    let second = if n == 2 { p } else { (p + k) % n };
+    (1..n)
+        .map(|j| (p + j) % n)
+        .find(|&q| q != p && q != second)
+        // No peer free of the hash160 (the split above never leaves none):
+        // the pubkey goes next to its hash160 rather than nowhere, because
+        // spends must be caught, and that peer already knows the key.
+        .unwrap_or((p + 1) % n)
 }
 
 /// P6-V43 (finding 049): for each share of a mempool load (share index =
@@ -633,6 +740,7 @@ pub fn mempool_relay_partners(load: &ScanLoad<usize>) -> Vec<Vec<usize>> {
     let n = load.shares.len();
     let mut by_hash: HashMap<[u8; 20], Vec<usize>> = HashMap::new();
     let mut by_outpoint: HashMap<[u8; 36], Vec<usize>> = HashMap::new();
+    let mut by_pubkey: HashMap<&[u8], Vec<usize>> = HashMap::new();
     for (i, s) in load.shares.iter().enumerate() {
         for h in &s.hash160s {
             by_hash.entry(*h.as_bytes()).or_default().push(i);
@@ -640,9 +748,16 @@ pub fn mempool_relay_partners(load: &ScanLoad<usize>) -> Vec<Vec<usize>> {
         for o in &s.outpoints {
             by_outpoint.entry(outpoint_bytes(o)).or_default().push(i);
         }
+        for p in &s.pubkeys {
+            by_pubkey.entry(p.as_slice()).or_default().push(i);
+        }
     }
     let mut partners: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    for holders in by_hash.values().chain(by_outpoint.values()) {
+    for holders in by_hash
+        .values()
+        .chain(by_outpoint.values())
+        .chain(by_pubkey.values())
+    {
         for &a in holders {
             for &b in holders {
                 if a != b {
@@ -662,4 +777,161 @@ pub fn mempool_relay_partners(load: &ScanLoad<usize>) -> Vec<Vec<usize>> {
 #[must_use]
 pub fn reload_due(blocks_since_load: u64, reconnected: bool) -> bool {
     reconnected || blocks_since_load >= RELOAD_EVERY_BLOCKS
+}
+
+#[cfg(test)]
+mod x157_tests {
+    //! P6-X157: the watched keys' pubkeys in the scan and mempool filters.
+
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use rl_primitives::hash::Hash256;
+
+    const KEY: PartitionKey = [0x5a; 32];
+
+    /// `n` keys (every fourth one uncompressed, 65 bytes) with their
+    /// hash160s in the same order, plus `outs` outpoints.
+    fn keyed_set(n: u8, outs: u8) -> WatchSet {
+        let pubkeys: Vec<Vec<u8>> = (0..n)
+            .map(|i| match i % 4 {
+                3 => [vec![0x04], vec![i; 64]].concat(),
+                _ => [vec![0x02 | (i & 1)], vec![i; 32]].concat(),
+            })
+            .collect();
+        WatchSet {
+            hash160s: pubkeys
+                .iter()
+                .map(|p| Hash160::from_stored(hash160(p)))
+                .collect(),
+            outpoints: (0..outs)
+                .map(|i| OutPoint {
+                    txid: Hash256::from_stored([i; 32]),
+                    vout: u32::from(i),
+                })
+                .collect(),
+            pubkeys,
+        }
+    }
+
+    fn holders(shares: &[Share<usize>], hit: impl Fn(&Share<usize>) -> bool) -> Vec<usize> {
+        shares.iter().filter(|s| hit(s)).map(|s| s.peer).collect()
+    }
+
+    /// The pubkeys count in the set, in every share's real and element
+    /// counts and so in the filter's size, and each one is in its share's
+    /// filter.
+    #[test]
+    fn x157_pubkeys_are_counted_and_sized() {
+        let set = keyed_set(60, 10);
+        assert_eq!(set.len(), 130, "hash160s + outpoints + pubkeys");
+        let peers = [0usize, 1, 2];
+        let load = load(&set, &peers, &KEY, &mut StdRng::seed_from_u64(1)).unwrap();
+        let reals: usize = load.shares.iter().map(Share::real_count).sum();
+        assert_eq!(reals, set.len(), "every real element in exactly one share");
+        let placed: usize = load.shares.iter().map(|s| s.pubkeys.len()).sum();
+        assert_eq!(placed, 60, "every pubkey placed once");
+        let fullest = load.shares.iter().map(Share::real_count).max().unwrap();
+        assert!(
+            fullest > MIN_SCAN_FILTER_ELEMENTS as usize,
+            "past the padding"
+        );
+        for s in &load.shares {
+            assert_eq!(
+                s.element_count(),
+                fullest,
+                "padded to the fullest share, pubkeys counted"
+            );
+        }
+        let filters = load.filters();
+        for (s, f) in load.shares.iter().zip(&filters) {
+            let sized = BloomFilter::new(
+                s.element_count() as u32,
+                per_element_fp_rate(peers.len()),
+                load.n_tweak,
+                BLOOM_UPDATE_NONE,
+            );
+            assert_eq!(
+                f.data().len(),
+                sized.data().len(),
+                "sized for the reals incl. pubkeys"
+            );
+            for p in &s.pubkeys {
+                assert!(f.contains(p), "a placed pubkey is in its peer's filter");
+            }
+        }
+    }
+
+    /// A key's pubkey never shares a peer with its hash160: it sits on the
+    /// next peer, for every peer count.
+    #[test]
+    fn x157_pubkey_sits_on_the_peer_after_its_hash160() {
+        let set = keyed_set(40, 0);
+        for n in 2..=4usize {
+            let peers: Vec<usize> = (0..n).collect();
+            let shares = partition(&set, &peers, &KEY, &mut StdRng::seed_from_u64(2)).unwrap();
+            for (h, p) in set.hash160s.iter().zip(&set.pubkeys) {
+                let hs = holders(&shares, |s| s.hash160s.contains(h));
+                let ps = holders(&shares, |s| s.pubkeys.contains(p));
+                assert_eq!(hs.len(), 1, "n={n}");
+                assert_eq!(ps, vec![(hs[0] + 1) % n], "n={n}: the next peer");
+                assert_eq!(ps[0], pubkey_share_of(&KEY, p, n));
+                assert_eq!(ps[0], element_share_of(&KEY, p, n));
+            }
+        }
+    }
+
+    /// The pubkey split is a function of the key: two loads with different
+    /// randomness carry the same real elements on the same peers (only the
+    /// tweak and the decoys move).
+    #[test]
+    fn x157_pubkey_split_is_stable_across_loads() {
+        let set = keyed_set(30, 5);
+        let peers = [0usize, 1, 2, 3];
+        let a = load(&set, &peers, &KEY, &mut StdRng::seed_from_u64(3)).unwrap();
+        let b = load(&set, &peers, &KEY, &mut StdRng::seed_from_u64(4)).unwrap();
+        assert_ne!(a.n_tweak, b.n_tweak);
+        for (x, y) in a.shares.iter().zip(&b.shares) {
+            assert_eq!(x.pubkeys, y.pubkeys);
+            assert_eq!(x.hash160s, y.hash160s);
+            assert_eq!(x.outpoints, y.outpoints);
+        }
+        let m1 = mempool_load(&set, 3, &KEY, &mut StdRng::seed_from_u64(5));
+        let m2 = mempool_load(&set, 3, &KEY, &mut StdRng::seed_from_u64(6));
+        for (x, y) in m1.shares.iter().zip(&m2.shares) {
+            assert_eq!(x.pubkeys, y.pubkeys);
+        }
+    }
+
+    /// The mempool split: each pubkey on exactly one peer, never one that
+    /// holds a copy of its hash160 (one copy with two peers, two with more,
+    /// any /16 mix), and it counts in the shares' sizes.
+    #[test]
+    fn x157_mempool_pubkey_avoids_both_hash160_copies() {
+        let set = keyed_set(40, 4);
+        let cohorts: [&[u64]; 5] = [
+            &[1, 2],
+            &[1, 2, 3],
+            &[1, 1, 2],
+            &[1, 2, 3, 4],
+            &[7, 7, 8, 8, 9],
+        ];
+        for nets in cohorts {
+            let load = mempool_load_in(&set, nets, &KEY, &mut StdRng::seed_from_u64(7));
+            for (h, p) in set.hash160s.iter().zip(&set.pubkeys) {
+                let hs = holders(&load.shares, |s| s.hash160s.contains(h));
+                let ps = holders(&load.shares, |s| s.pubkeys.contains(p));
+                assert_eq!(hs.len(), if nets.len() == 2 { 1 } else { 2 }, "{nets:?}");
+                assert_eq!(ps.len(), 1, "{nets:?}: one holder");
+                assert!(!hs.contains(&ps[0]), "{nets:?}: not beside its hash160");
+            }
+            let fullest = load.shares.iter().map(Share::real_count).max().unwrap();
+            for s in &load.shares {
+                assert_eq!(
+                    s.element_count(),
+                    fullest.max(MIN_SCAN_FILTER_ELEMENTS as usize)
+                );
+            }
+        }
+    }
 }

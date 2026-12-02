@@ -708,6 +708,7 @@ impl WalletWatch for MainnetWallet {
         Ok(WatchSet {
             hash160s,
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
 

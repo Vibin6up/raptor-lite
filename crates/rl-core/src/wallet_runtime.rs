@@ -2054,24 +2054,39 @@ fn store_xpub_rows(db: &WalletDb, xpub: &str) -> Result<(), CoreError> {
 /// `restore_wallet` writes the vault WIFs in that same `keys()` order.
 /// Without the rows the ledger's relevance gate (`relevant_on`) records
 /// no coin paid to an imported address, and `watch_set` (spv.rs) watches
-/// nothing while the vault is locked. `INSERT OR IGNORE` keeps re-runs
-/// idempotent (UNIQUE(address)): the restore writes them, and every
-/// `unlock` re-writes them (healing wallets restored before this card).
+/// nothing while the vault is locked. Re-runs are idempotent
+/// (UNIQUE(address)): the restore writes them, and every `unlock` re-writes
+/// them (healing wallets restored before this card).
+///
+/// P6-X157: each row also keeps the key's public key (`pubkey`, schema v12),
+/// in the form its address hashes (`ImportedKey::public_key_bytes`: 33 bytes
+/// compressed, 65 uncompressed), so `watch_set` puts it in the scan filters
+/// locked or unlocked. A row written before v12 gets it at the next unlock:
+/// the upsert fills a NULL (or a different) pubkey of an
+/// [`IMPORTED_ACCOUNT`] row and leaves everything else as it was. A
+/// conflicting row of another account (the same address under the HD chain)
+/// is left alone, as the old `INSERT OR IGNORE` did.
 fn persist_imported_addresses(
     db: &WalletDb,
     imported: &ImportedAccount,
     params: &Params,
 ) -> Result<(), CoreError> {
     for (n, k) in imported.keys().enumerate() {
-        let addr = k.address(params).map_err(map_key)?;
+        let pubkey = k.public_key_bytes();
+        let addr = Address::p2pkh(Hash160::from_stored(hash160(&pubkey))).display(params);
         db.conn()
             .execute(
-                "INSERT OR IGNORE INTO addresses (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO addresses (account, chain, derivation_index, address, pubkey)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (address) DO UPDATE SET pubkey = excluded.pubkey
+                 WHERE addresses.account = excluded.account
+                   AND addresses.pubkey IS NOT excluded.pubkey",
                 rusqlite::params![
                     IMPORTED_ACCOUNT as i64,
                     CHAIN_EXTERNAL,
                     n as i64,
-                    addr
+                    addr,
+                    pubkey
                 ],
             )
             .map_err(|e| map_store(StoreError::Db(e)))?;
@@ -4580,6 +4595,131 @@ mod tests {
             Ok(())
         })
         .expect("check");
+        shutdown();
+        test_reset();
+    }
+
+    /// P6-X157: an older (v11) wallet file opens as v12. Its imported rows
+    /// have no pubkey until the next unlock re-writes them; from then on the
+    /// LOCKED watch set carries each imported key's pubkey too (read from the
+    /// row, the vault closed). The watch cache's key moves with the column.
+    #[test]
+    fn x157_v11_file_gets_imported_pubkeys_on_unlock_for_the_locked_watch() {
+        let _g = guard();
+        let dir = new_dir("x157-v12");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        let req = RestoreWallet {
+            name: "wif".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::Wif(wif_encode(&[1u8; 32], true, &Params::REGTEST)),
+            birthday: None,
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore wif");
+        let want: Vec<Vec<u8>> = with_runtime(|rt| {
+            Ok(rt
+                .imported
+                .as_ref()
+                .expect("unlocked after the restore")
+                .keys()
+                .map(|k| k.public_key_bytes())
+                .collect())
+        })
+        .expect("keys");
+        assert_eq!(want.len(), 1);
+        assert_eq!(want[0].len(), 33, "a compressed WIF");
+        let h = Hash160::from_stored(hash160(&want[0]));
+
+        let row_pubkeys = |rt: &CoreRuntime| -> Vec<Option<Vec<u8>>> {
+            let conn = rt.db.as_ref().expect("db").conn();
+            let mut stmt = conn
+                .prepare("SELECT pubkey FROM addresses WHERE account = ?1")
+                .expect("prepare");
+            stmt.query_map([IMPORTED_ACCOUNT as i64], |r| r.get(0))
+                .expect("query")
+                .collect::<Result<_, _>>()
+                .expect("rows")
+        };
+
+        // A v12 restore writes the pubkey with the row; then lock and turn
+        // the file into a true v11 one (no column, no v12 record).
+        with_runtime(|rt| {
+            assert_eq!(row_pubkeys(rt), vec![Some(want[0].clone())], "restore");
+            rt.lock();
+            rt.db
+                .as_ref()
+                .expect("db")
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE addresses DROP COLUMN pubkey;
+                     DELETE FROM schema_version WHERE version = 12;",
+                )
+                .expect("make v11");
+            assert_eq!(
+                rl_store::migrations::current_version(rt.db.as_ref().expect("db").conn())
+                    .expect("version"),
+                11
+            );
+            Ok(())
+        })
+        .expect("v11");
+        shutdown();
+
+        // Reopened: v12, the column is there and NULL, the locked watch set
+        // has the imported hash160 and no pubkey.
+        start(cfg(dir.clone(), Chain::Regtest)).expect("restart");
+        with_runtime(|rt| {
+            assert_eq!(
+                rl_store::migrations::current_version(rt.db.as_ref().expect("db").conn())
+                    .expect("version"),
+                12
+            );
+            assert!(rt.imported.is_none(), "locked");
+            assert_eq!(row_pubkeys(rt), vec![None], "a v11 row before the unlock");
+            let ws = crate::spv::watch_set(rt).expect("watch");
+            assert!(ws.hash160s.contains(&h), "the imported hash160 is watched");
+            assert!(ws.pubkeys.is_empty(), "a NULL row gives no pubkey");
+
+            // The cache follows the column: a pubkey appearing in a row (and
+            // nothing else changing) rebuilds the set.
+            let before = crate::spv::cached_watch_set(rt).expect("cached");
+            assert!(before.pubkeys.is_empty());
+            rt.db
+                .as_ref()
+                .expect("db")
+                .conn()
+                .execute(
+                    "UPDATE addresses SET pubkey = ?1 WHERE account = ?2",
+                    rusqlite::params![want[0], IMPORTED_ACCOUNT as i64],
+                )
+                .expect("set");
+            let after = crate::spv::cached_watch_set(rt).expect("cached");
+            assert_eq!(after.pubkeys, want, "the cache key moved with the pubkey");
+            rt.db
+                .as_ref()
+                .expect("db")
+                .conn()
+                .execute(
+                    "UPDATE addresses SET pubkey = NULL WHERE account = ?1",
+                    [IMPORTED_ACCOUNT as i64],
+                )
+                .expect("clear");
+            Ok(())
+        })
+        .expect("v12 locked");
+
+        // The unlock fills the rows; locked again, the set carries the
+        // pubkey from the row alone.
+        with_runtime(|rt| rt.unlock(TEST_PW.as_bytes())).expect("unlock");
+        with_runtime(|rt| {
+            assert_eq!(row_pubkeys(rt), vec![Some(want[0].clone())], "unlock");
+            rt.lock();
+            assert!(rt.imported.is_none(), "locked");
+            let ws = crate::spv::watch_set(rt).expect("watch");
+            assert!(ws.hash160s.contains(&h));
+            assert_eq!(ws.pubkeys, want, "the locked set carries the row's pubkey");
+            Ok(())
+        })
+        .expect("after unlock");
         shutdown();
         test_reset();
     }

@@ -352,6 +352,7 @@ impl WalletWatch for WatchedWallet {
         Ok(WatchSet {
             hash160s: vec![self.0],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
@@ -1572,6 +1573,7 @@ impl WalletWatch for EdgeWallet {
         Ok(WatchSet {
             hash160s: self.addrs[..n].to_vec(),
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
 
@@ -1602,6 +1604,7 @@ impl WalletWatch for UnboundedWallet {
         Ok(WatchSet {
             hash160s: self.inner.lock().unwrap().clone(),
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
 

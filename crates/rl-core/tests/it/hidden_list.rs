@@ -324,6 +324,7 @@ impl WalletWatch for Wallet {
         Ok(WatchSet {
             hash160s: self.window.lock().unwrap().clone(),
             outpoints,
+            pubkeys: Vec::new(),
         })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {

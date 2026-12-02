@@ -1464,6 +1464,7 @@ mod tests {
         *side.last_watch.lock().unwrap() = WatchSet {
             hash160s: vec![rl_primitives::hash::Hash160::of(&[7u8; 20])],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         };
 
         // Scanned through base - 10: the next start is below the base.

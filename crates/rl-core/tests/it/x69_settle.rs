@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 use rl_core::api::Event;
 use rl_core::spv::{
     ClPhase, HeaderPhase, HiddenBlockFetcher, MempoolPhase, PumpRound, PumpScanBatch, ScanBatch,
@@ -32,9 +34,10 @@ use rl_core::spv::{
 };
 use rl_core::{Address, Chain, Params};
 use rl_primitives::block::Block;
-use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::hash::{Hash160, Hash256, hash160};
 use rl_primitives::tx::{OutPoint, RawTx, Txid};
-use rl_spv::bloom::policy::WatchSet;
+use rl_spv::bloom::policy::{self, WatchSet};
+use rl_spv::scan::scanner::script_pushes;
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, TxStatus};
 
@@ -86,6 +89,15 @@ struct X69e {
     /// by a session that a switch ended; only a second ask (the re-check)
     /// runs there with the set the runtime hands over.
     session1: Mutex<Option<(u64, WatchSet)>>,
+    /// P6-X157: match through the real two-peer split's filters with the
+    /// items Core tests ([`core_match`]) instead of the watch's lists.
+    filters: AtomicBool,
+    /// P6-X157: the ledger whose state [`Self::at_recheck`] records.
+    ledger: Mutex<Option<PathBuf>>,
+    /// P6-X157: the ledger's (unspent sum, tx rows) at the first ask over
+    /// heights already asked for (the re-check), before it is served: what
+    /// the main pass left.
+    at_recheck: Mutex<Option<(i64, i64)>>,
 }
 
 impl X69e {
@@ -103,13 +115,19 @@ impl X69e {
             _ => &*last,
         };
         let (mut events, mut withheld) = (Vec::new(), Vec::new());
+        let filters = self.filters.load(Ordering::SeqCst);
         for (height, tx, held) in self.txs.lock().unwrap().iter() {
-            let pays = watch.hash160s.iter().any(|h| pays(tx, h));
-            let spends = tx
-                .inputs
-                .iter()
-                .any(|i| watch.outpoints.contains(&i.prev_out));
-            if !(start..=end).contains(height) || !(pays || spends) {
+            let matched = if filters {
+                core_match(watch, tx)
+            } else {
+                let pays = watch.hash160s.iter().any(|h| pays(tx, h));
+                let spends = tx
+                    .inputs
+                    .iter()
+                    .any(|i| watch.outpoints.contains(&i.prev_out));
+                pays || spends
+            };
+            if !(start..=end).contains(height) || !matched {
                 continue;
             }
             match *held {
@@ -119,6 +137,63 @@ impl X69e {
         }
         (events, withheld)
     }
+
+    /// P6-X157: record what the main pass left, once, at the re-check's
+    /// first ask.
+    fn snap_recheck(&self) {
+        let mut at = self.at_recheck.lock().unwrap();
+        if at.is_none()
+            && let Some(path) = &*self.ledger.lock().unwrap()
+        {
+            *at = Some(book_state(path));
+        }
+    }
+}
+
+/// P6-X157: a peer's view of `tx`, as Core's BIP37 matcher sees it
+/// (`CBloomFilter::IsRelevantAndUpdate`, `BLOOM_UPDATE_NONE`): the txid,
+/// every output script's data pushes, every input's prevout and every
+/// scriptSig push, tested against each share filter of the real two-peer
+/// split of `watch` (`policy::load`, fixed key and seed). Delivered when
+/// any peer's filter matches.
+fn core_match(watch: &WatchSet, tx: &RawTx) -> bool {
+    let load = policy::load(
+        watch,
+        &[0usize, 1],
+        &[0x57; 32],
+        &mut StdRng::seed_from_u64(157),
+    )
+    .unwrap();
+    let mut items: Vec<Vec<u8>> = vec![tx.txid().as_bytes().to_vec()];
+    for o in &tx.outputs {
+        items.extend(script_pushes(&o.script).map(<[u8]>::to_vec));
+    }
+    for i in &tx.inputs {
+        let mut prevout = i.prev_out.txid.as_bytes().to_vec();
+        prevout.extend(i.prev_out.vout.to_le_bytes());
+        items.push(prevout);
+        items.extend(script_pushes(&i.script_sig).map(<[u8]>::to_vec));
+    }
+    load.filters()
+        .iter()
+        .any(|f| items.iter().any(|item| f.contains(item)))
+}
+
+/// P6-X157: the ledger's unspent sum and its tx row count.
+fn book_state(ledger_path: &Path) -> (i64, i64) {
+    let ledger = Ledger::open(ledger_path, Params::REGTEST).unwrap();
+    let conn = ledger.db().conn();
+    let unspent = conn
+        .query_row(
+            "SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE spent_by_txid IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let txs = conn
+        .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    (unspent, txs)
 }
 
 fn pays(tx: &RawTx, h: &Hash160) -> bool {
@@ -201,6 +276,9 @@ impl SpvSide for RoundSide {
             let nth = asks.iter().filter(|(step2, _)| !*step2).count() as u64;
             (nth, again)
         };
+        if again {
+            self.x69e.snap_recheck();
+        }
         if nth == self.fail_on_ask.load(Ordering::SeqCst) {
             return Err(SpvError::Phase {
                 phase: "scan",
@@ -745,6 +823,13 @@ struct BookWallet {
     /// The process dies at this many marks (0: never).
     dies_at_mark: AtomicU64,
     marks: AtomicU64,
+    /// P6-X157: the addresses' serialized pubkeys (the product's
+    /// `watch_set` lists them beside the hash160s).
+    pubkeys: Mutex<Vec<Vec<u8>>>,
+    /// P6-X157: read the coins as the product's `watch_set` does
+    /// (`Ledger::watched_outpoints_on`: a spent coin stays watched until its
+    /// spend is Final, P6-M5) instead of the unspent ones only.
+    product_outpoints: AtomicBool,
 }
 
 impl BookWallet {
@@ -763,6 +848,8 @@ impl BookWallet {
             hashes: Mutex::new(vec![PAYEE]),
             dies_at_mark: AtomicU64::new(0),
             marks: AtomicU64::new(0),
+            pubkeys: Mutex::new(Vec::new()),
+            product_outpoints: AtomicBool::new(false),
         }
     }
 }
@@ -770,6 +857,13 @@ impl BookWallet {
 impl WalletWatch for BookWallet {
     fn watch(&self) -> Result<WatchSet, SpvError> {
         let ledger = Ledger::open(&self.ledger_path, Params::REGTEST).unwrap();
+        if self.product_outpoints.load(Ordering::SeqCst) {
+            return Ok(WatchSet {
+                hash160s: self.hashes.lock().unwrap().clone(),
+                outpoints: Ledger::watched_outpoints_on(ledger.db().conn()).unwrap(),
+                pubkeys: self.pubkeys.lock().unwrap().clone(),
+            });
+        }
         let outpoints = ledger
             .db()
             .conn()
@@ -788,6 +882,7 @@ impl WalletWatch for BookWallet {
         Ok(WatchSet {
             hash160s: self.hashes.lock().unwrap().clone(),
             outpoints,
+            pubkeys: self.pubkeys.lock().unwrap().clone(),
         })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
@@ -1177,4 +1272,87 @@ fn x69e_f2_a_recheck_below_the_tip_ends_at_its_top() {
     assert_eq!(rig.scan_starts(), vec![51, 61, 71, 81]);
     assert_eq!(growth_floor(&rig.db_path), None);
     assert_eq!(rig.marker(), 90);
+}
+
+/// P6-X157: the generator point's compressed key, a real secp256k1 key, so
+/// the coin pays its true hash160.
+const KEY_PK: [u8; 33] = [
+    0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87, 0x0B,
+    0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16, 0xF8, 0x17,
+    0x98,
+];
+
+/// P6-X157 (option C, 12-01): a coin at 5 and its spend at 8 with no
+/// change, both in the first in-flight span (blocks 1..=10, asked with the
+/// watch read before the coin was booked, so the coin's outpoint is not in
+/// it). The spend pays none of our addresses; what a peer can match it by
+/// is the coin's pubkey in its scriptSig, which the split puts in the
+/// filters (on the other peer than the hash160). So the main pass books the
+/// coin, then its spend, and the balance it leaves is the final one: a
+/// re-check of the coin's range adds nothing. Before the card the spend was
+/// found only by the re-check ("Checking for spent coins"): the scan showed
+/// the coin's balance, then took it away.
+#[test]
+fn x157_a_pubkey_spend_in_the_coins_span_is_booked_by_the_main_pass() {
+    for startup in [true, false] {
+        let fp = third_party_tx();
+        let shape = Shape {
+            step: 10,
+            ..Shape::default()
+        };
+        let mut rig = Rig::build("x157-pk", 12, &fp, None, false, true, shape);
+        let wallet = BookWallet::new(&rig, false);
+        let key_h = Hash160::from_stored(hash160(&KEY_PK));
+        rig.ledger_conn(|c| {
+            c.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 2, ?1)",
+                rusqlite::params![Address::p2pkh(key_h).display(&Params::REGTEST)],
+            )
+            .unwrap()
+        });
+        wallet.hashes.lock().unwrap().push(key_h);
+        *wallet.pubkeys.lock().unwrap() = vec![KEY_PK.to_vec()];
+        let coin = pay_tx(&key_h, 0x57);
+        let mut spend = spend_of(&coin);
+        // A P2PKH scriptSig: <71-byte signature> <33-byte pubkey>.
+        spend.inputs[0].script_sig = [&[0x47][..], &[0x30; 71], &[0x21], &KEY_PK].concat();
+        rig.txs(&[(5, &coin, false), (8, &spend, false)]);
+        // The product's coin read: the coin stays watched after its spend
+        // (not Final), so the booked coin is a watch gain and its range
+        // gets the "checking for spent coins" re-check.
+        wallet.product_outpoints.store(true, Ordering::SeqCst);
+        rig.side.x69e.filters.store(true, Ordering::SeqCst);
+        *rig.side.x69e.ledger.lock().unwrap() = Some(rig.ledger_path.clone());
+
+        match startup {
+            true => rig.rt.startup(&wallet),
+            false => rig.rt.pump(&wallet),
+        }
+        .expect("the scan completes");
+
+        let starts = rig.scan_starts();
+        assert_eq!(
+            starts[..4],
+            [1, 11, 21, 31],
+            "startup {startup}: the main pass"
+        );
+        assert_eq!(
+            starts[4..],
+            [1, 11, 21, 31],
+            "startup {startup}: the coin's range is re-checked"
+        );
+        assert!(rig.booked(&coin), "startup {startup}");
+        assert!(rig.booked(&spend), "startup {startup}: the spend is booked");
+        let end = book_state(&rig.ledger_path);
+        assert_eq!(end, (0, 2), "startup {startup}: the coin is spent");
+        assert_eq!(
+            *rig.side.x69e.at_recheck.lock().unwrap(),
+            Some(end),
+            "startup {startup}: when the main pass was done its balance and txs were already \
+             the final ones; the re-check found nothing new"
+        );
+        assert_eq!(growth_floor(&rig.db_path), None, "startup {startup}");
+        assert_eq!(rig.marker(), 40, "startup {startup}");
+    }
 }

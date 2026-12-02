@@ -7,6 +7,7 @@
 
 pub mod v10_hot_query_indexes;
 pub mod v11_large_wallet_indexes;
+pub mod v12_address_pubkey;
 pub mod v1_initial;
 pub mod v2_ledger;
 pub mod v3_assets;
@@ -43,6 +44,7 @@ pub const MIGRATIONS: &[Migration] = &[
     v9_second_factor::MIGRATION,
     v10_hot_query_indexes::MIGRATION,
     v11_large_wallet_indexes::MIGRATION,
+    v12_address_pubkey::MIGRATION,
 ];
 
 const SCHEMA_VERSION_DDL: &str = "

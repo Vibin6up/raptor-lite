@@ -98,6 +98,7 @@ fn watch_set() -> impl Strategy<Value = WatchSet> {
                     vout: v,
                 })
                 .collect(),
+            pubkeys: Vec::new(),
         })
 }
 
@@ -110,6 +111,7 @@ fn fixed_set() -> WatchSet {
                 vout: i,
             })
             .collect(),
+        pubkeys: Vec::new(),
     }
 }
 
@@ -518,6 +520,7 @@ fn wide_set() -> WatchSet {
                 vout: i,
             })
             .collect(),
+        pubkeys: Vec::new(),
     }
 }
 

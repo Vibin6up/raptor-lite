@@ -503,6 +503,7 @@ fn run_disagreement(seed: u64) -> (usize, bool, usize) {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
 
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -596,6 +597,7 @@ fn disagreement_warns_and_triggers_extra_pass() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&header_blocks),
@@ -775,6 +777,7 @@ fn audit_catches_a_withhold_outside_the_defence_window() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored(ELEM)],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
 
     // Peer 0 (the main-pass holder of `ELEM`) strips the match out of
@@ -922,6 +925,7 @@ fn audit_catch_fires(seed: u64) -> bool {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored(elem)],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let holder = rl_spv::bloom::policy::share_of(&PART_KEY, &elem, 3);
     let chain = chain_with_extras(n, &extras);
@@ -997,6 +1001,7 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
     let watch = WatchSet {
         hash160s: hash160s.clone(),
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
 
     let header_blocks = chain_with_extras(8, &extras);
@@ -1092,6 +1097,7 @@ fn fp_tx_for(seed: u64) -> Option<RawTx> {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let mut rng = StdRng::seed_from_u64(seed);
     let init = rl_spv::bloom::policy::load(&watch, &[0usize, 1, 2], &PART_KEY, &mut rng).ok()?;
@@ -1152,6 +1158,7 @@ fn defence_false_positive_is_counted_not_warned() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&header_blocks),
@@ -1246,6 +1253,7 @@ fn growth_filteradd_and_rescan() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([1u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),
@@ -1265,6 +1273,7 @@ fn growth_filteradd_and_rescan() {
     let grown = WatchSet {
         hash160s: vec![Hash160::from_stored([4u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     scanner.extend_watch(&grown).unwrap();
 
@@ -1351,6 +1360,7 @@ fn reload_cadence_every_500_blocks() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([1u8; 20])],
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
         mem_headers(&blocks),

@@ -59,6 +59,12 @@ pub struct AddrIndex {
     ext: Vec<Hash160>,
     /// Hash160s of `int_chain/{i}`, in index order.
     int: Vec<Hash160>,
+    /// P6-X157: the compressed pubkeys of `ext_chain/{i}` (the 33 bytes
+    /// [`Self::ext`] hashes), in index order — kept from the same
+    /// derivation, so the scan filters get them without a second one.
+    ext_pks: Vec<[u8; 33]>,
+    /// P6-X157: the compressed pubkeys of `int_chain/{i}`, in index order.
+    int_pks: Vec<[u8; 33]>,
     /// Every derived hash → (internal, index). The first chain to reach a
     /// hash wins (callers extend external first), mirroring the old
     /// from-scratch walk's match order.
@@ -103,6 +109,8 @@ impl AddrIndex {
                 .map_err(KeyError::XKey)?,
             ext: Vec::new(),
             int: Vec::new(),
+            ext_pks: Vec::new(),
+            int_pks: Vec::new(),
             map: HashMap::new(),
         })
     }
@@ -124,10 +132,10 @@ impl AddrIndex {
             return Err(KeyError::IndexLimit);
         }
         let secp = Secp256k1::new();
-        let (chain, hashes) = if internal {
-            (&self.int_chain, &mut self.int)
+        let (chain, hashes, pks) = if internal {
+            (&self.int_chain, &mut self.int, &mut self.int_pks)
         } else {
-            (&self.ext_chain, &mut self.ext)
+            (&self.ext_chain, &mut self.ext, &mut self.ext_pks)
         };
         let from = hashes.len() as u32;
         for i in from..end {
@@ -138,8 +146,10 @@ impl AddrIndex {
                 .ckd_pub(&secp, child)
                 .map_err(KeyError::XKey)?
                 .public_key;
-            let h = Hash160::from_stored(hash160(&pk.serialize()));
+            let ser = pk.serialize();
+            let h = Hash160::from_stored(hash160(&ser));
             hashes.push(h);
+            pks.push(ser);
             self.map.entry(h).or_insert((internal, i));
         }
         Ok(())
@@ -157,6 +167,17 @@ impl AddrIndex {
     #[inline]
     pub fn window_hashes(&self, internal: bool) -> &[Hash160] {
         if internal { &self.int } else { &self.ext }
+    }
+
+    /// P6-X157: the chain's derived compressed pubkeys, in the order of
+    /// [`Self::window_hashes`] (entry `i` hashes to its entry `i`).
+    #[inline]
+    pub fn window_pubkeys(&self, internal: bool) -> &[[u8; 33]] {
+        if internal {
+            &self.int_pks
+        } else {
+            &self.ext_pks
+        }
     }
 
     /// The P2PKH address string at `{chain}/{index}` — a base58 encode of
@@ -354,6 +375,14 @@ impl WatchOnly {
     /// round-tripping and quadratic de-duplicating per address.
     pub fn window_hashes(&self, internal: bool) -> Vec<Hash160> {
         self.cache.borrow().window_hashes(internal).to_vec()
+    }
+
+    /// P6-X157: the chain's derived compressed pubkeys in index order, the
+    /// keys [`Self::window_hashes`] hashes (same length, same order), kept
+    /// from the index's one derivation. `watch_set` puts them in the scan
+    /// filters, so a spend matches by its scriptSig's pubkey.
+    pub fn window_pubkeys(&self, internal: bool) -> Vec<[u8; 33]> {
+        self.cache.borrow().window_pubkeys(internal).to_vec()
     }
 
     /// P6-F016: which `(internal, index)` this hash belongs to, if the
@@ -762,5 +791,36 @@ mod tests {
             kc.address(0, false, 4, &Params::MAINNET)
                 .expect("keychain 4")
         );
+    }
+
+    /// P6-X157: the index keeps each derived pubkey beside its hash — the
+    /// same 33 bytes a from-scratch derivation gives, hashing to the hash
+    /// at the same position — and keeps them in step as the window grows.
+    #[test]
+    fn x157_window_pubkeys_are_the_keys_the_hashes_hash() {
+        let kc = keychain_mainnet();
+        let wo = WatchOnly::from_xpub(
+            &kc.xpub_for_account(0).expect("xpub").to_string(),
+            0,
+            &MAINNET,
+        )
+        .expect("import");
+        for end in [5u32, 30] {
+            for internal in [false, true] {
+                wo.extend_window(internal, end).expect("extend");
+                let hs = wo.window_hashes(internal);
+                let pks = wo.window_pubkeys(internal);
+                assert_eq!(pks.len(), hs.len(), "chain {internal} to {end}");
+                for (i, (pk, h)) in pks.iter().zip(&hs).enumerate() {
+                    assert_eq!(Hash160::from_stored(hash160(pk)), *h, "index {i}");
+                    let want = wo
+                        .derive_pub_key(internal, i as u32)
+                        .expect("scratch derive")
+                        .public_key
+                        .serialize();
+                    assert_eq!(*pk, want, "chain {internal} index {i}");
+                }
+            }
+        }
     }
 }
