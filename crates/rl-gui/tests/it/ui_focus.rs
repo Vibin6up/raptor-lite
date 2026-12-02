@@ -912,16 +912,18 @@ fn import_boxes_are_one_tab_press_apart() {
     let (app, _vm) = app_at(Screen::OnboardingImportChoose, 1024.0, 1200.0);
     // P6-X165: the source cards left the form — each page opens on one
     // source (the chooser's row), and the form's Cancel comes back for
-    // the next. The checklist's four stops sit where they did.
+    // the next. After the passwords come the source's own stops (the
+    // Choose button, or its box and the date row), then Private, Fast and
+    // Cancel ("" = a stop that is no text box).
     for (row, rest) in [
-        ("Dump file", &["Choose dump file…"][..]),
-        ("WIF", &["WIF private key", ""][..]),
-        ("xpub", &["Account xpub (watch-only)"][..]),
+        ("Dump file", &["", "", "", ""][..]),
+        ("WIF", &["WIF private key", "", "", "", "", ""][..]),
+        ("xpub", &["Account xpub (watch-only)", "", "", "", ""][..]),
     ] {
         click(app.as_ref(), &control(app.as_ref(), row));
         pump();
         let head = ["Wallet name", "Vault password", "Repeat the password"];
-        tab_walk(&app, &[&head[..], &[""; 4][..], rest].concat());
+        tab_walk(&app, &[&head[..], rest].concat());
         click(app.as_ref(), &control(app.as_ref(), "Cancel"));
         pump();
     }

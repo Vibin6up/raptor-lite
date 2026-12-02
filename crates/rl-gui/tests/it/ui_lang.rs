@@ -275,11 +275,17 @@ fn welcome_picker_translates_the_welcome() {
         Language::German
     );
 
-    // A line the VM wrote at the start follows too.
+    // A line the VM wrote at the start follows too. P6-X165: Welcome's
+    // import button opens the chooser; its backup row opens the page.
     click(
         &*app,
-        "Aus Sicherungsdatei wiederherstellen",
+        "Schlüssel oder Wallet importieren",
         AccessibleRole::Button,
+    );
+    click(
+        &*app,
+        "Raptor-Lite-Sicherungsdatei",
+        AccessibleRole::ListItem,
     );
     assert_eq!(
         app.global::<rl_gui::OnboardingRestoreBackup>()

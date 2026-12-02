@@ -1040,7 +1040,8 @@ fn restore_box_is_empty_after_back_and_a_refusal() {
     type_into(app.as_ref(), &field(&app, "Backup password"), PW);
     press(&app, "Back");
     tick(2);
-    assert_eq!(route(&vm), Screen::OnboardingWelcome);
+    // P6-X165: the page is entered through the chooser; Back returns there.
+    assert_eq!(route(&vm), Screen::OnboardingImportChoose);
     assert!(
         app.global::<OnboardingRestoreBackup>()
             .get_password()
@@ -1048,7 +1049,12 @@ fn restore_box_is_empty_after_back_and_a_refusal() {
         "Back: the box is empty"
     );
 
-    open_restore(&app, &vm);
+    click(
+        app.as_ref(),
+        &get(&app, "Raptor Lite backup file", AccessibleRole::ListItem),
+    );
+    tick(2);
+    assert_eq!(route(&vm), Screen::OnboardingRestoreBackup);
     restore(
         &app,
         &vm,
