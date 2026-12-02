@@ -288,7 +288,8 @@ fn replies_to_our_getdata_are_not_counted() {
     );
     let mut txs = 0;
     while let Some(m) = peer.next_message() {
-        if matches!(m, ScanMessage::Tx(_)) {
+        // P6-X162: the TCP peer reports a received tx as TxWithId.
+        if matches!(m, ScanMessage::Tx(_) | ScanMessage::TxWithId { .. }) {
             txs += 1;
         }
     }

@@ -177,6 +177,7 @@ crates/rl-spv/src/sync/driver.rs
 crates/rl-spv/tests/it/bloom_policy.rs
 crates/rl-spv/tests/it/mempool_rescan.rs
 crates/rl-spv/tests/it/mempool_two_peers.rs
+crates/rl-spv/tests/it/peer_limits.rs
 crates/rl-spv/tests/it/pow_policy.rs
 crates/rl-spv/tests/it/scan_core.rs
 crates/rl-spv/tests/it/scan_hardening.rs
