@@ -912,6 +912,62 @@ struct SwitchState {
     /// They served slowly in this scan, whatever they show in a speed check:
     /// the last ones to dial.
     back: BTreeSet<String>,
+    /// P6-X167: the stall limit of the session's scanners (it outlives a
+    /// change of peers; a new session starts at [`policy::STALL_SECS`]).
+    stall: StallBackoff,
+}
+
+/// P6-X167: a scan session's stall limit. On a stretch of heavy blocks (the
+/// rc3l restore: full ~2 MB blocks at mainnet ~921,550-922,000) a peer whose
+/// filter matches many of their txs takes longer than [`policy::STALL_SECS`]
+/// for one block and is retired; the scanner that replaces it starts at the
+/// same blocks with the same limit, and loses its peers there again. So each
+/// stall retirement near the one that raised the limit doubles it, up to
+/// [`policy::STALL_MAX_SECS`]; one elsewhere starts over at twice
+/// [`policy::STALL_SECS`] (the first stall at a place costs 10 s, as before,
+/// and its replacement gets 20 s); and the limit drops back once the frontier
+/// is [`policy::STALL_RESET`] blocks past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StallBackoff {
+    /// The height of the stall retirement that raised the limit last from
+    /// [`policy::STALL_SECS`].
+    at: u64,
+    /// The limit, in seconds.
+    secs: u32,
+}
+
+impl Default for StallBackoff {
+    fn default() -> Self {
+        Self {
+            at: 0,
+            secs: policy::STALL_SECS,
+        }
+    }
+}
+
+impl StallBackoff {
+    /// A round of stall retirements at `height`; `true` when the limit grew.
+    /// Near `at` counts only while the limit is raised: otherwise this is
+    /// the first stall of a stretch, wherever `at` was.
+    fn stalled(&mut self, height: u64) -> bool {
+        let before = self.secs;
+        if self.secs > policy::STALL_SECS && height.abs_diff(self.at) <= policy::STALL_NEAR {
+            self.secs = self.secs.saturating_mul(2).min(policy::STALL_MAX_SECS);
+        } else {
+            self.at = height;
+            self.secs = policy::STALL_SECS * 2;
+        }
+        self.secs > before
+    }
+
+    /// The contiguous frontier is at `frontier`: past `at` +
+    /// [`policy::STALL_RESET`] the limit drops back to
+    /// [`policy::STALL_SECS`].
+    fn passed(&mut self, frontier: u64) {
+        if frontier > self.at.saturating_add(policy::STALL_RESET) {
+            self.secs = policy::STALL_SECS;
+        }
+    }
 }
 
 /// P6-X107: the parts of a scan session that outlive a change of peers: the
@@ -5114,6 +5170,7 @@ impl LiveNet {
             while progress.contains(&(sess.frontier + 1)) {
                 sess.frontier += 1;
             }
+            Self::note_stalls(sess);
             let blocks_done = if sess.frontier >= sess.batch_base {
                 sess.frontier - sess.batch_base + 1
             } else {
@@ -5176,6 +5233,25 @@ impl LiveNet {
                 // A switch drops events: count afresh.
                 count = HeldCount::default();
             }
+        }
+    }
+
+    /// P6-X167: after a scanner step, the session's stall limit (see
+    /// [`StallBackoff`]) takes the step's stall retirements and the frontier,
+    /// and the running scanner gets it. One line when it grows.
+    fn note_stalls(sess: &mut ScanSession) {
+        let stall = &mut sess.switch.stall;
+        stall.passed(sess.frontier);
+        for height in sess.scanner.take_stalls() {
+            if stall.stalled(height) {
+                eprintln!(
+                    "live scan: heavy blocks near height {}: stall limit now {} s",
+                    stall.at, stall.secs
+                );
+            }
+        }
+        if sess.scanner.stall_secs() != stall.secs {
+            sess.scanner.set_stall_secs(stall.secs);
         }
     }
 
@@ -5322,6 +5398,9 @@ impl LiveNet {
         }
         sess.scanner = scanner;
         sess.scanner.set_reserve(fastest(&sess.switch.bench));
+        // P6-X167: the new peers start at the same blocks: they get the limit
+        // the old ones grew to.
+        sess.scanner.set_stall_secs(sess.switch.stall.secs);
         sess.peer_eps = eps;
         // P6-X157-f1: the new scanner delivers every height above the
         // frontier again, so a tx the old one delivered there (held back by
@@ -10836,7 +10915,11 @@ mod tests {
                     .get()
                     .is_some_and(|(a, b)| (a..b).contains(&next));
                 let factor = if dense { 6 } else { 1 };
-                self.due_ms = now + factor * self.pace.gap_ms;
+                // P6-X167: the block it serves next (asked again after a
+                // re-partition, it need not be the one after this).
+                let upcoming = self.asked.front().copied().unwrap_or(next);
+                let heavy = self.time.heavy_ms(&self.host, upcoming);
+                self.due_ms = now + heavy.unwrap_or(factor * self.pace.gap_ms);
             }
             Some(msg)
         }
@@ -10858,6 +10941,21 @@ mod tests {
         kept: std::cell::RefCell<BTreeSet<Hash256>>,
         /// The next message of these is an `inv`.
         inv: std::cell::RefCell<BTreeSet<String>>,
+        /// P6-X167: see [`HeavyStretch`].
+        heavy: std::cell::RefCell<Option<HeavyStretch>>,
+    }
+
+    /// P6-X167: a stretch of heavy blocks `[from, to)`, and how long one of
+    /// them takes each host named (the others serve it at their pace).
+    type HeavyStretch = (u64, u64, BTreeMap<String, u64>);
+
+    impl RigTime {
+        /// P6-X167: how long block `h` takes `host`, if it is heavy for it.
+        fn heavy_ms(&self, host: &str, h: u64) -> Option<u64> {
+            let heavy = self.heavy.borrow();
+            let (from, to, ms) = heavy.as_ref()?;
+            (*from..*to).contains(&h).then(|| ms.get(host).copied())?
+        }
     }
 
     /// The peers dialed so far: host, and whether it was dropped.
@@ -10953,6 +11051,7 @@ mod tests {
                 dense: std::cell::Cell::new(None),
                 kept: std::cell::RefCell::default(),
                 inv: std::cell::RefCell::default(),
+                heavy: std::cell::RefCell::default(),
             });
             let peers = Rc::new(std::cell::RefCell::new(Vec::new()));
             let dial = {
@@ -12058,6 +12157,238 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ----------------------------------------------------------------
+    // P6-X167 — the stall limit grows on a stretch of heavy blocks
+    // ----------------------------------------------------------------
+
+    /// P6-X167: a scan peer that keeps its session alive (an empty `inv` on
+    /// every poll) and answers nothing.
+    struct MutePeer {
+        gone: Rc<std::cell::Cell<bool>>,
+    }
+
+    impl ScanPeer for MutePeer {
+        fn load_filter(&mut self, _filter: &BloomFilter) -> Result<(), PeerError> {
+            Ok(())
+        }
+        fn request_filtered_blocks(&mut self, _heights: &[u64]) -> Result<(), PeerError> {
+            Ok(())
+        }
+        fn request_txs(&mut self, _txids: &[Hash256]) -> Result<(), PeerError> {
+            Ok(())
+        }
+        fn add_elements(&mut self, _items: &[Vec<u8>]) -> Result<(), PeerError> {
+            Ok(())
+        }
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            (!self.gone.get()).then(|| ScanMessage::Inv(Vec::new()))
+        }
+        fn exhausted(&self) -> bool {
+            self.gone.get()
+        }
+        fn disconnect(&mut self) {
+            self.gone.set(true);
+        }
+    }
+
+    /// P6-X167: two peers that answer at once and a mute one, over 50 blocks,
+    /// on a clock that moves one second per step, with the scanner's stall
+    /// limit set to `stall_secs` (or left alone). The second at which the
+    /// mute one loses its range (`None`: not within 40 s), and the heights of
+    /// the stall rounds the scanner reported.
+    fn mute_retired_at(stall_secs: Option<u32>) -> (Option<u32>, Vec<u64>) {
+        let dir = repro_temp_dir("x167-mute");
+        let blocks = repro_build_chain(50);
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        let gone = Rc::new(std::cell::Cell::new(false));
+        let peers: Vec<Box<dyn ScanPeer>> = vec![
+            Box::new(AutoPeer::new(blocks.clone())),
+            Box::new(AutoPeer::new(blocks.clone())),
+            Box::new(MutePeer {
+                gone: Rc::clone(&gone),
+            }),
+        ];
+        let t0 = 1_700_000_000u32;
+        let now = Rc::new(std::cell::Cell::new(t0));
+        let clock = Rc::clone(&now);
+        let mut scanner = Scanner::new(
+            StoreHeaders {
+                store: Rc::new(store),
+            },
+            peers,
+            WatchSet {
+                hash160s: vec![Hash160::from_stored([9u8; 20])],
+                outpoints: Vec::new(),
+                pubkeys: Vec::new(),
+            },
+            [9u8; 32],
+            StdRng::seed_from_u64(1),
+            Box::new(move || clock.get()),
+            1,
+            ScanControl::default(),
+        )
+        .unwrap();
+        if let Some(secs) = stall_secs {
+            scanner.set_stall_secs(secs);
+        }
+        let mut sink = crate::scan::scanner::VecSink(Vec::new());
+        let (mut retired, mut stalls) = (None, Vec::new());
+        for s in 0..=40 {
+            now.set(t0 + s);
+            scanner.step(&mut sink).unwrap();
+            stalls.extend(scanner.take_stalls());
+            if gone.get() {
+                retired = Some(s);
+                break;
+            }
+        }
+        drop(scanner);
+        std::fs::remove_dir_all(&dir).ok();
+        (retired, stalls)
+    }
+
+    /// P6-X167: with a stall limit of 30 s a peer silent for 20 s keeps its
+    /// range, and at 30 s it loses it, in one stall round. Left alone the
+    /// limit is still STALL_SECS.
+    #[test]
+    fn the_scanner_waits_its_own_stall_limit() {
+        let (at, stalls) = mute_retired_at(Some(30));
+        assert_eq!(at, Some(30), "kept at 20 s, retired at 30 s");
+        assert_eq!(stalls.len(), 1, "{stalls:?}");
+        let (at, stalls) = mute_retired_at(None);
+        assert_eq!(at, Some(policy::STALL_SECS));
+        assert_eq!(stalls.len(), 1, "{stalls:?}");
+    }
+
+    /// P6-X167: two stall rounds on one stretch (rc3l: 921,706, then 921,710)
+    /// give 20 s, then 40 s; a third gives 60 s, and it stays there. One 600
+    /// blocks on starts over at 20 s, and a frontier past it + 500 is back at
+    /// 10 s.
+    #[test]
+    fn the_stall_limit_doubles_on_one_stretch() {
+        let mut stall = StallBackoff::default();
+        assert_eq!(stall.secs, policy::STALL_SECS);
+        assert!(stall.stalled(921_706));
+        assert_eq!((stall.at, stall.secs), (921_706, 20));
+        assert!(stall.stalled(921_710));
+        assert_eq!(stall.secs, 40);
+        assert!(stall.stalled(921_712));
+        assert_eq!(stall.secs, 60);
+        assert!(!stall.stalled(921_715), "no growth past the top");
+        assert_eq!((stall.at, stall.secs), (921_706, 60));
+        stall.passed(922_206);
+        assert_eq!(stall.secs, 60, "at + 500 is not past it");
+        assert!(!stall.stalled(922_306), "600 blocks on");
+        assert_eq!((stall.at, stall.secs), (922_306, 20));
+        stall.passed(922_807);
+        assert_eq!(stall.secs, policy::STALL_SECS);
+        // A first stall low in the chain (regtest) is not "near" the
+        // default anchor: it anchors the stretch itself.
+        let mut stall = StallBackoff::default();
+        assert!(stall.stalled(30));
+        assert_eq!((stall.at, stall.secs), (30, 20));
+    }
+
+    const F: &str = "10.6.0.1";
+
+    /// P6-X167: `f` on the scan session in the slot.
+    fn with_session<T>(f: impl FnOnce(&mut ScanSession) -> T) -> T {
+        SCAN_SESSION.with(|slot| {
+            let mut sess = slot.take().unwrap();
+            let t = f(&mut sess);
+            slot.set(Some(sess));
+            t
+        })
+    }
+
+    /// P6-X167: the rc3l stretch in small. A session of A to D (E and F are
+    /// up for a refill) scans three batches; then ten blocks around the next
+    /// batch boundary are heavy (seven up to it, three after): A and B serve
+    /// one of them in 8 s, every other peer in 15 s. The rig, and the first
+    /// heavy block.
+    fn heavy_rig(tag: &str) -> (SwitchRig, u64) {
+        let hosts = [A, B, C, D, E, F].map(|h| (h, Some(QUICK)));
+        let mut rig = SwitchRig::new(tag, &hosts);
+        let first = [A, B, C, D].map(|h| Endpoint::new(h.to_string(), 22));
+        SCRIPTED_DIALS.with_borrow_mut(|d| d.as_mut().unwrap().up = first.to_vec());
+        for _ in 0..3 {
+            assert!(!rig.batch());
+        }
+        assert_eq!(rig.slots(), [A, B, C, D]);
+        let from = rig.next + SCAN_PERSIST_BLOCKS - 1 - 6;
+        let ms = [A, B, C, D, E, F].map(|h| {
+            let light = h == A || h == B;
+            (h.to_string(), if light { 8_000 } else { 15_000 })
+        });
+        *rig.time.heavy.borrow_mut() = Some((from, from + 10, BTreeMap::from(ms)));
+        (rig, from)
+    }
+
+    /// P6-X167: the stall round at the first heavy block raises the session's
+    /// limit to 20 s, and the refill at the boundary inside the stretch builds
+    /// its new scanner with it (that one used to start at the same blocks
+    /// with 10 s).
+    #[test]
+    fn a_swap_after_a_stall_starts_at_the_grown_limit() {
+        let (mut rig, from) = heavy_rig("x167-swap");
+        assert!(!rig.batch());
+        assert_eq!(rig.next, from + 7, "the boundary inside the stretch");
+        let before = rig.slots();
+        let (stall, secs) = with_session(|sess| {
+            let stall = sess.switch.stall;
+            rig.net.switch_peers(sess, true);
+            (stall, sess.scanner.stall_secs())
+        });
+        assert_eq!(stall, StallBackoff { at: from, secs: 20 });
+        assert_ne!(rig.slots(), before, "{:?}", rig.dials());
+        assert_eq!(secs, 20);
+    }
+
+    /// P6-X167: the rc3l counts in small. With 10 s for every scanner (the
+    /// old rule) the 15 s peers C and D are retired at the first heavy block,
+    /// the refill at the boundary inside the stretch brings E and F, and they
+    /// are retired two blocks on: two stall rounds, four peers marked slow,
+    /// and the scan goes on with two. Now the first round raises the limit to
+    /// 20 s: E and F get through and stay, and past the stretch the limit is
+    /// 10 s again. (When C and D fall a step apart, the second is kept at
+    /// 20 s and the lag rule takes it: one stall round all the same.)
+    #[test]
+    fn heavy_blocks_cost_one_stall_round() {
+        let (mut rig, from) = heavy_rig("x167-heavy");
+        let (mut slow, mut limits) = (BTreeSet::new(), Vec::new());
+        while rig.next <= from + 1500 {
+            assert!(!rig.batch());
+            let next = rig.next;
+            with_session(|sess| {
+                slow.extend(sess.switch.marked.iter().cloned());
+                limits.push((next, sess.switch.stall.secs));
+            });
+        }
+        let c_d = BTreeSet::from([C, D].map(|h| format!("{h}:22")));
+        assert!(!slow.is_empty() && slow.is_subset(&c_d), "{slow:?}");
+        let mut live: Vec<String> = with_session(|sess| {
+            let live = sess.scanner.live_peers().into_iter();
+            live.map(|i| sess.peer_eps[i].host.clone()).collect()
+        });
+        live.sort();
+        assert_eq!(live, [A, B, E, F], "{:?}", rig.dials());
+        assert_eq!(limits[0], (from + 7, 20), "{limits:?}");
+        assert!(
+            limits[1..].iter().all(|l| l.1 == policy::STALL_SECS),
+            "{limits:?}"
+        );
+        // The rest of the scan, nothing lost. The audit pass may ask the
+        // stretch again, and it keeps STALL_SECS (as before this card): a
+        // peer it retires there leaves its heights open until every other
+        // audit peer's session ends (a real one's read timeout, 60 s; never,
+        // for this rig's peers). So the stretch is light by then.
+        *rig.time.heavy.borrow_mut() = None;
+        rig.finish();
     }
 
     // P5-FX-RESTORE-R (F1/F2): the pass's driver starts where the store

@@ -142,6 +142,29 @@ pub const MIN_SCAN_PEERS: usize = 2;
 /// without this rule.
 pub const STALL_SECS: u32 = 10;
 
+/// P6-X167: a stall retirement within this many blocks of the one that
+/// raised a scan session's stall limit is the same stretch of heavy
+/// blocks, and doubles the limit again. The rc3l restore met full ~2 MB
+/// blocks at mainnet ~921,550-922,000: a peer whose filter matched many
+/// of their ~70 KB txs needed more than [`STALL_SECS`] for one block, was
+/// retired at 921,706, and the peers that replaced it were retired again
+/// at 921,710. 50 blocks holds both, and a stall far from them starts over.
+pub const STALL_NEAR: u64 = 50;
+
+/// P6-X167: the most a scan session's stall limit grows to (see
+/// [`STALL_NEAR`]). Three stalls on one stretch take it from
+/// [`STALL_SECS`] over 20 s and 40 s to 60 s: a peer that serves a heavy
+/// block in under a minute gets through, and one that has truly gone
+/// quiet there still loses its range within a minute.
+pub const STALL_MAX_SECS: u32 = 60;
+
+/// P6-X167: once a scan session's contiguous frontier is this many blocks
+/// past the stall that raised its limit, the limit drops back to
+/// [`STALL_SECS`]. The rc3l stretch was ~450 blocks long; past it the
+/// blocks are nearly empty again, and a peer that falls silent there is
+/// retired after 10 s, as before.
+pub const STALL_RESET: u64 = 500;
+
 /// The share, in percent, of a peer's still-unconfirmed heights that
 /// [`MIN_SCAN_PEERS`] other live peers (the only other one, with two)
 /// must each have confirmed before the peer counts as lagging the group
