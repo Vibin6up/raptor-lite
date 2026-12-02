@@ -557,9 +557,6 @@ msgstr "Kontrollerar några block en gång till"
 msgid "Checking for spent coins"
 msgstr "Kontrollerar om mynt har spenderats"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Kontrollerar om mynt har spenderats, {} av {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Kontrollerar betalning {} av {}"
 
@@ -949,9 +946,6 @@ msgstr "Hämta blockhuvuden"
 
 msgid "Downloading headers"
 msgstr "Hämtar blockhuvuden"
-
-msgid "Downloading headers, {}"
-msgstr "Hämtar blockhuvuden, {}"
 
 msgid "Downloading older headers"
 msgstr "Hämtar äldre blockhuvuden"
@@ -2293,9 +2287,6 @@ msgstr "Skanna block för denna plånbok"
 
 msgid "Scan paused"
 msgstr "Skanning pausad"
-
-msgid "Scanned {} blocks"
-msgstr "Skannat {} block"
 
 msgid "Scanning blocks"
 msgstr "Skannar block"

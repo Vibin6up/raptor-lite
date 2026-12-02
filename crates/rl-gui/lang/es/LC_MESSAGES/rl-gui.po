@@ -566,9 +566,6 @@ msgstr "Volviendo a comprobar algunos bloques"
 msgid "Checking for spent coins"
 msgstr "Comprobando si hay monedas gastadas"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Comprobando si hay monedas gastadas, {} de {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Comprobando el pago {} de {}"
 
@@ -961,9 +958,6 @@ msgstr "Descargar encabezados de bloques"
 
 msgid "Downloading headers"
 msgstr "Descargando encabezados"
-
-msgid "Downloading headers, {}"
-msgstr "Descargando encabezados, {}"
 
 msgid "Downloading older headers"
 msgstr "Descargando encabezados anteriores"
@@ -2296,9 +2290,6 @@ msgstr "Escanear bloques para esta billetera"
 
 msgid "Scan paused"
 msgstr "Escaneo pausado"
-
-msgid "Scanned {} blocks"
-msgstr "Bloques escaneados: {}"
 
 msgid "Scanning blocks"
 msgstr "Escaneando bloques"

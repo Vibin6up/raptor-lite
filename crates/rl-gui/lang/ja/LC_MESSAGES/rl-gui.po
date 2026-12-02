@@ -563,9 +563,6 @@ msgstr "数ブロックをもう一度確認しています"
 msgid "Checking for spent coins"
 msgstr "使用済みコインを確認中"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "使用済みコインを確認中、{}/{}"
-
 msgid "Checking payment {} of {}"
 msgstr "支払い {} / {} を確認中"
 
@@ -961,9 +958,6 @@ msgstr "ブロックヘッダーをダウンロード"
 
 msgid "Downloading headers"
 msgstr "ヘッダーをダウンロード中"
-
-msgid "Downloading headers, {}"
-msgstr "ヘッダーをダウンロード中、{}"
 
 msgid "Downloading older headers"
 msgstr "古いヘッダーをダウンロード中"
@@ -2311,9 +2305,6 @@ msgstr "ブロックをスキャンして、このウォレットの取引を探
 
 msgid "Scan paused"
 msgstr "スキャン一時停止"
-
-msgid "Scanned {} blocks"
-msgstr "{} ブロックをスキャンしました"
 
 msgid "Scanning blocks"
 msgstr "ブロックをスキャン中"

@@ -566,9 +566,6 @@ msgstr "Tarkistetaan muutama lohko uudelleen"
 msgid "Checking for spent coins"
 msgstr "Tarkistetaan, mitkä kolikot on käytetty"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Tarkistetaan, mitkä kolikot on käytetty ({} / {})"
-
 msgid "Checking payment {} of {}"
 msgstr "Tarkistetaan maksu {} / {}"
 
@@ -961,9 +958,6 @@ msgstr "Lataa lohko-otsakkeet"
 
 msgid "Downloading headers"
 msgstr "Ladataan lohko-otsakkeita"
-
-msgid "Downloading headers, {}"
-msgstr "Ladataan lohko-otsakkeita, {}"
 
 msgid "Downloading older headers"
 msgstr "Ladataan vanhempia lohko-otsakkeita"
@@ -2314,9 +2308,6 @@ msgstr "Etsi lohkoista tämän lompakon tiedot"
 
 msgid "Scan paused"
 msgstr "Läpikäynti keskeytetty"
-
-msgid "Scanned {} blocks"
-msgstr "Tarkistettu {} lohkoa"
 
 msgid "Scanning blocks"
 msgstr "Tarkistetaan lohkoja"

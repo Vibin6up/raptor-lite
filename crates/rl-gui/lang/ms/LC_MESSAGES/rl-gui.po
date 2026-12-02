@@ -557,9 +557,6 @@ msgstr "Menyemak beberapa blok sekali lagi"
 msgid "Checking for spent coins"
 msgstr "Menyemak syiling yang telah dibelanjakan"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Menyemak syiling yang telah dibelanjakan, {} daripada {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Menyemak bayaran {} daripada {}"
 
@@ -952,9 +949,6 @@ msgstr "Muat turun pengepala blok"
 
 msgid "Downloading headers"
 msgstr "Memuat turun pengepala"
-
-msgid "Downloading headers, {}"
-msgstr "Memuat turun pengepala, {}"
 
 msgid "Downloading older headers"
 msgstr "Memuat turun pengepala lama"
@@ -2278,9 +2272,6 @@ msgstr "Imbas blok untuk dompet ini"
 
 msgid "Scan paused"
 msgstr "Imbasan dijeda"
-
-msgid "Scanned {} blocks"
-msgstr "{} blok telah diimbas"
 
 msgid "Scanning blocks"
 msgstr "Mengimbas blok"

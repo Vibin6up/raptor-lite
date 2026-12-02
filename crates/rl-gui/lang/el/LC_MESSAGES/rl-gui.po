@@ -566,9 +566,6 @@ msgstr "Επανέλεγχος μερικών μπλοκ"
 msgid "Checking for spent coins"
 msgstr "Έλεγχος για νομίσματα που έχουν ξοδευτεί"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Έλεγχος για νομίσματα που έχουν ξοδευτεί, {} από {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Έλεγχος πληρωμής {} από {}"
 
@@ -964,9 +961,6 @@ msgstr "Λήψη κεφαλίδων μπλοκ"
 
 msgid "Downloading headers"
 msgstr "Λήψη κεφαλίδων"
-
-msgid "Downloading headers, {}"
-msgstr "Λήψη κεφαλίδων, {}"
 
 msgid "Downloading older headers"
 msgstr "Λήψη παλαιότερων κεφαλίδων"
@@ -2311,9 +2305,6 @@ msgstr "Σάρωση μπλοκ για αυτό το πορτοφόλι"
 
 msgid "Scan paused"
 msgstr "Η σάρωση έχει διακοπεί προσωρινά"
-
-msgid "Scanned {} blocks"
-msgstr "Σαρώθηκαν {} μπλοκ"
 
 msgid "Scanning blocks"
 msgstr "Σάρωση μπλοκ"

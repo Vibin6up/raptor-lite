@@ -438,7 +438,7 @@ msgid "Block height: {}"
 msgstr "Taas ng block: {}"
 
 msgid "Block {} of {}"
-msgstr "Block {} sa {}"
+msgstr "Block {} ng {}"
 
 msgid "Blocks"
 msgstr "Mga block"
@@ -508,9 +508,6 @@ msgstr "Sinusuri ulit ang ilang block"
 
 msgid "Checking for spent coins"
 msgstr "Tinitingnan kung aling mga coin ang nagastos na"
-
-msgid "Checking for spent coins, {} of {}"
-msgstr "Tinitingnan kung aling mga coin ang nagastos na, {} sa {}"
 
 msgid "Checking payment {} of {}"
 msgstr "Sinusuri ang ika-{} sa {} bayad"
@@ -880,9 +877,6 @@ msgstr "I-download ang mga block header"
 
 msgid "Downloading headers"
 msgstr "Nagda-download ng mga header"
-
-msgid "Downloading headers, {}"
-msgstr "Nagda-download ng mga header, {}"
 
 msgid "Downloading older headers"
 msgstr "Nagda-download ng mas lumang mga header"
@@ -2104,9 +2098,6 @@ msgstr "I-scan ang mga block para sa wallet na ito"
 
 msgid "Scan paused"
 msgstr "Naka-pause ang scan"
-
-msgid "Scanned {} blocks"
-msgstr "{} block ang na-scan"
 
 msgid "Scanning blocks"
 msgstr "Nagsa-scan ng mga block"

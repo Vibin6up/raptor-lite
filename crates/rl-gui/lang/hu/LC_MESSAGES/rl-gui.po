@@ -569,9 +569,6 @@ msgstr "Néhány blokk ellenőrzése még egyszer"
 msgid "Checking for spent coins"
 msgstr "Elköltött érmék ellenőrzése"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Elköltött érmék ellenőrzése, {} / {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Fizetés ellenőrzése: {} / {}"
 
@@ -964,9 +961,6 @@ msgstr "Blokkfejlécek letöltése"
 
 msgid "Downloading headers"
 msgstr "Fejlécek letöltése"
-
-msgid "Downloading headers, {}"
-msgstr "Fejlécek letöltése, {}"
 
 msgid "Downloading older headers"
 msgstr "Régebbi fejlécek letöltése"
@@ -2314,9 +2308,6 @@ msgstr "Blokkok átvizsgálása a tárcához tartozó tranzakciókért"
 
 msgid "Scan paused"
 msgstr "A blokklánc átvizsgálása szünetel"
-
-msgid "Scanned {} blocks"
-msgstr "{} blokk átvizsgálva"
 
 msgid "Scanning blocks"
 msgstr "Blokkok átvizsgálása"

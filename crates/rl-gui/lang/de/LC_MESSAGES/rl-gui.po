@@ -551,9 +551,6 @@ msgstr "Prüfe noch einmal einige Blöcke"
 msgid "Checking for spent coins"
 msgstr "Prüfe auf ausgegebene Coins"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Prüfe auf ausgegebene Coins, {} von {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Prüfe Zahlung {} von {}"
 
@@ -940,9 +937,6 @@ msgstr "Blockheader herunterladen"
 
 msgid "Downloading headers"
 msgstr "Blockheader werden heruntergeladen"
-
-msgid "Downloading headers, {}"
-msgstr "Blockheader werden heruntergeladen, {}"
 
 msgid "Downloading older headers"
 msgstr "Ältere Blockheader werden heruntergeladen"
@@ -2248,9 +2242,6 @@ msgstr "Blöcke für dieses Wallet scannen"
 
 msgid "Scan paused"
 msgstr "Scan pausiert"
-
-msgid "Scanned {} blocks"
-msgstr "{} Blöcke gescannt"
 
 msgid "Scanning blocks"
 msgstr "Blöcke werden gescannt"

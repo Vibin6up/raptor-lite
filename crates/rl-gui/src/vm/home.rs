@@ -179,10 +179,11 @@ pub const SCAN_NOTICE_BLOCKS: u32 = 20_000;
 /// - `Initial`: the first scan is running → [`UNSETTLED_NOTE`] only (its
 ///   progress is the sync bar's, P6-X110).
 /// - `Recheck`: the balance is not final → [`UNSETTLED_NOTE`], plus the
-///   re-check's real numbers "Checking for spent coins, X of Y" (X = the
-///   cursor, Y = the marker — the sync progress the re-check emits per
-///   batch); without a `Scanning` progress yet, the bare words (never a
-///   lie about numbers that are not there).
+///   re-check's words and its real numbers on a second line ([`recheck_lines`]:
+///   "Checking for spent coins" / "Block X of Y", X = the cursor, Y = the
+///   marker — the sync progress the re-check emits per batch); without a
+///   `Scanning` progress yet, the bare words (never a lie about numbers
+///   that are not there).
 /// - `CatchUp`: everything stored is final → no note; while new blocks are
 ///   being added (a `Scanning` progress below its target) the transient
 ///   "Catching up N new blocks" (N = the gap; "Catching up 1 new block" for
@@ -196,17 +197,11 @@ pub fn scan_note_lines(state: Option<ScanState>, sync: Option<&SyncProgress>) ->
     match state {
         Some(ScanState::Initial) => (crate::i18n::tr(UNSETTLED_NOTE).into_owned(), String::new()),
         Some(ScanState::Recheck) => {
-            let words = match sync {
-                Some(s) if s.phase == SyncPhase::Scanning && s.target_height > 0 => {
-                    crate::i18n::tr_args(
-                        "Checking for spent coins, {} of {}",
-                        &[
-                            format::group_digits(u64::from(s.height)).as_str(),
-                            format::group_digits(u64::from(s.target_height)).as_str(),
-                        ],
-                    )
-                }
-                _ => crate::i18n::tr("Checking for spent coins").into_owned(),
+            let (title, count) = recheck_lines(state, sync).unwrap_or_default();
+            let words = if count.is_empty() {
+                title
+            } else {
+                format!("{title}\n{count}")
             };
             (crate::i18n::tr(UNSETTLED_NOTE).into_owned(), words)
         }
@@ -681,15 +676,25 @@ impl HomeVm {
         &mut self.bar
     }
 
-    /// P6-X110: the bar's left text (the re-check's words, which stand under
-    /// the card otherwise, included).
+    /// P6-X110, P6-X155: the bar's two texts: what is happening (above the
+    /// bar) and the count (under it, left). The re-check's, which stand under
+    /// the card otherwise, included.
     #[must_use]
-    pub fn bar_left(&self) -> String {
-        let recheck = match self.scan_state {
-            Some(ScanState::Recheck) => scan_note_lines(self.scan_state, self.sync.as_ref()).1,
-            _ => String::new(),
-        };
-        self.bar.left(self.sync.as_ref(), &recheck)
+    pub fn bar_lines(&self) -> (String, String) {
+        let recheck = recheck_lines(self.scan_state, self.sync.as_ref());
+        self.bar.lines(self.sync.as_ref(), recheck)
+    }
+
+    /// The bar's title (what is happening, above it).
+    #[must_use]
+    pub fn bar_title(&self) -> String {
+        self.bar_lines().0
+    }
+
+    /// The bar's count (under it, left: "Block X of Y" or "").
+    #[must_use]
+    pub fn bar_count(&self) -> String {
+        self.bar_lines().1
     }
 
     /// P6-X110: the bar's right text and its ", ready ..." tail.
@@ -743,6 +748,28 @@ pub fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// P6-X155 (the owner, 12-01): the re-check's words and its count apart —
+/// "Checking for spent coins" above the bar, "Block X of Y" under it (the
+/// count only while a `Scanning` progress with a target is in; else "").
+/// `None` outside a re-check.
+#[must_use]
+pub fn recheck_lines(
+    state: Option<ScanState>,
+    sync: Option<&SyncProgress>,
+) -> Option<(String, String)> {
+    if state != Some(ScanState::Recheck) {
+        return None;
+    }
+    let count = match sync {
+        Some(s) if s.phase == SyncPhase::Scanning => super::sync_bar::block_count(s),
+        _ => String::new(),
+    };
+    Some((
+        crate::i18n::tr("Checking for spent coins").into_owned(),
+        count,
+    ))
+}
+
 /// P6-X110: the sync pill, the sync bar and the scan lines (the bar's 200 ms
 /// tick writes only these; Slint repaints only what changed).
 pub fn write_sync_lines(app: &App, vm: &HomeVm) {
@@ -757,7 +784,9 @@ pub fn write_sync_lines(app: &App, vm: &HomeVm) {
     g.set_bar_percent(i32::from(bar.percent().unwrap_or(0)));
     g.set_bar_done(bar.done());
     g.set_bar_fading(bar.fading());
-    g.set_bar_left(SharedString::from(vm.bar_left()));
+    let (title, count) = vm.bar_lines();
+    g.set_bar_title(SharedString::from(title));
+    g.set_bar_count(SharedString::from(count));
     let (right, tail) = vm.bar_right();
     g.set_bar_right(SharedString::from(right));
     g.set_bar_right_tail(SharedString::from(tail));
@@ -1243,7 +1272,7 @@ mod tests {
             ),
             (
                 UNSETTLED_NOTE.to_owned(),
-                "Checking for spent coins, 12,345 of 31,000,000".to_owned()
+                "Checking for spent coins\nBlock 12,345 of 31,000,000".to_owned()
             )
         );
         // No progress flushed yet (or a stale steady-state one before the
@@ -1319,7 +1348,7 @@ mod tests {
             scan_note_lines(vm.scan_state(), Some(&sp(SyncPhase::Scanning, 5, 10))),
             (
                 UNSETTLED_NOTE.to_owned(),
-                "Checking for spent coins, 5 of 10".to_owned()
+                "Checking for spent coins\nBlock 5 of 10".to_owned()
             )
         );
     }

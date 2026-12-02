@@ -563,9 +563,6 @@ msgstr "Tjekker nogle blokke én gang til"
 msgid "Checking for spent coins"
 msgstr "Tjekker for brugte mønter"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Tjekker for brugte mønter, {} af {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Tjekker betaling {} af {}"
 
@@ -955,9 +952,6 @@ msgstr "Hent blokhoveder"
 
 msgid "Downloading headers"
 msgstr "Henter blokhoveder"
-
-msgid "Downloading headers, {}"
-msgstr "Henter blokhoveder, {}"
 
 msgid "Downloading older headers"
 msgstr "Henter ældre blokhoveder"
@@ -2281,9 +2275,6 @@ msgstr "Scan blokke for denne tegnebog"
 
 msgid "Scan paused"
 msgstr "Scanning sat på pause"
-
-msgid "Scanned {} blocks"
-msgstr "{} blokke scannet"
 
 msgid "Scanning blocks"
 msgstr "Scanner blokke"

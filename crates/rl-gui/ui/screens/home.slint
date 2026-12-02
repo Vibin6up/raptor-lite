@@ -88,7 +88,9 @@ export global Home {
     in property<int> bar-percent: 0;
     in property<bool> bar-done: false;
     in property<bool> bar-fading: false;
-    in property<string> bar-left: "";
+    // P6-X155: above the bar what is happening, under it the count.
+    in property<string> bar-title: "";
+    in property<string> bar-count: "";
     in property<string> bar-right: "";
     in property<string> bar-right-tail: "";
     // The "Scan paused — Resume" banner (P5-FX-004b, the owner D5): true after
@@ -100,7 +102,8 @@ export global Home {
     // settled-state slot is unsettled (the VM owns the strings —
     // `home::scan_note_lines`; "" removes the line): the plain note ("Still
     // scanning. This balance is not final yet. …", home::UNSETTLED_NOTE) and the
-    // reopen words ("Checking for spent coins, X of Y" / "Catching up N new blocks").
+    // reopen words ("Checking for spent coins" and "Block X of Y" / "Catching up
+    // N new blocks").
     in property<string> scan-note-text: "";
     in property<string> scan-progress-text: "";
     // P6-X118: the notice of a long first scan (app.slint draws it over Home).
@@ -681,7 +684,8 @@ export component HomeScreen inherits Rectangle {
                     percent: Home.bar-percent;
                     done: Home.bar-done;
                     fading: Home.bar-fading;
-                    left: Home.bar-left;
+                    title: Home.bar-title;
+                    left: Home.bar-count;
                     right: Home.bar-right;
                     right-tail: Home.bar-right-tail;
                     narrow: page-col.width < 560px;
@@ -767,7 +771,7 @@ export component HomeScreen inherits Rectangle {
                 // P6-X69c: the status lines under the balance while X69's
                 // settled-state slot is unsettled — the plain note ("Still
                 // scanning. This balance is not final yet. …") and the reopen
-                // words ("Checking for spent coins, X of Y" / "Catching up N
+                // words ("Checking for spent coins" + "Block X of Y" / "Catching up N
                 // new blocks"). The VM owns the strings (home::scan_note_lines,
                 // from the slot only — never a timer or the balance); an empty
                 // string removes the line. Fixed section above the rows

@@ -566,9 +566,6 @@ msgstr "Se verifică din nou câteva blocuri"
 msgid "Checking for spent coins"
 msgstr "Se verifică monedele cheltuite"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Se verifică monedele cheltuite · {} din {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Se verifică plata {} din {}"
 
@@ -958,9 +955,6 @@ msgstr "Descărcarea antetelor blocurilor"
 
 msgid "Downloading headers"
 msgstr "Se descarcă antetele"
-
-msgid "Downloading headers, {}"
-msgstr "Se descarcă antetele · {}"
 
 msgid "Downloading older headers"
 msgstr "Se descarcă antete mai vechi"
@@ -2290,9 +2284,6 @@ msgstr "Scanarea blocurilor pentru acest portofel"
 
 msgid "Scan paused"
 msgstr "Scanare întreruptă temporar"
-
-msgid "Scanned {} blocks"
-msgstr "Blocuri scanate: {}"
 
 msgid "Scanning blocks"
 msgstr "Se scanează blocurile"

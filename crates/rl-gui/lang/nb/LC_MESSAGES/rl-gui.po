@@ -569,9 +569,6 @@ msgstr "Sjekker noen blokker én gang til"
 msgid "Checking for spent coins"
 msgstr "Ser etter brukte mynter"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Ser etter brukte mynter, {} av {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Sjekker betaling {} av {}"
 
@@ -961,9 +958,6 @@ msgstr "Last ned blokkhoder"
 
 msgid "Downloading headers"
 msgstr "Laster ned blokkhoder"
-
-msgid "Downloading headers, {}"
-msgstr "Laster ned blokkhoder, {}"
 
 msgid "Downloading older headers"
 msgstr "Laster ned eldre blokkhoder"
@@ -2302,9 +2296,6 @@ msgstr "Skann blokker for denne lommeboken"
 
 msgid "Scan paused"
 msgstr "Skanning pauset"
-
-msgid "Scanned {} blocks"
-msgstr "Skannet {} blokker"
 
 msgid "Scanning blocks"
 msgstr "Skanner blokker"

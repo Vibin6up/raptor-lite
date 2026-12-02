@@ -566,9 +566,6 @@ msgstr "Verificando alguns blocos mais uma vez"
 msgid "Checking for spent coins"
 msgstr "Verificando quais moedas foram gastas"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Verificando quais moedas foram gastas, {} de {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Verificando pagamento {} de {}"
 
@@ -961,9 +958,6 @@ msgstr "Baixar cabeçalhos de bloco"
 
 msgid "Downloading headers"
 msgstr "Baixando cabeçalhos"
-
-msgid "Downloading headers, {}"
-msgstr "Baixando cabeçalhos, {}"
 
 msgid "Downloading older headers"
 msgstr "Baixando cabeçalhos antigos"
@@ -2281,9 +2275,6 @@ msgstr "Varrer blocos para esta carteira"
 
 msgid "Scan paused"
 msgstr "Varredura pausada"
-
-msgid "Scanned {} blocks"
-msgstr "Blocos varridos: {}"
 
 msgid "Scanning blocks"
 msgstr "Varrendo blocos"

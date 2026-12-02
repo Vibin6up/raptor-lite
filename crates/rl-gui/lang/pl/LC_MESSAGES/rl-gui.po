@@ -566,9 +566,6 @@ msgstr "Ponowne sprawdzanie kilku bloków"
 msgid "Checking for spent coins"
 msgstr "Sprawdzanie, które monety zostały wydane"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Sprawdzanie, które monety zostały wydane ({}/{})"
-
 msgid "Checking payment {} of {}"
 msgstr "Sprawdzanie płatności {} z {}"
 
@@ -961,9 +958,6 @@ msgstr "Pobieranie nagłówków bloków"
 
 msgid "Downloading headers"
 msgstr "Pobieranie nagłówków"
-
-msgid "Downloading headers, {}"
-msgstr "Pobieranie nagłówków, {}"
 
 msgid "Downloading older headers"
 msgstr "Pobieranie starszych nagłówków"
@@ -2293,9 +2287,6 @@ msgstr "Skanowanie bloków pod kątem transakcji portfela"
 
 msgid "Scan paused"
 msgstr "Skanowanie wstrzymane"
-
-msgid "Scanned {} blocks"
-msgstr "Przeskanowane bloki: {}"
 
 msgid "Scanning blocks"
 msgstr "Skanowanie bloków"

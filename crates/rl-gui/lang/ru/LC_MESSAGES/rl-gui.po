@@ -563,9 +563,6 @@ msgstr "Проверяем несколько блоков ещё раз"
 msgid "Checking for spent coins"
 msgstr "Проверка потраченных монет"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Проверка потраченных монет, {} из {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Проверяем платёж {} из {}"
 
@@ -961,9 +958,6 @@ msgstr "Загрузка заголовков блоков"
 
 msgid "Downloading headers"
 msgstr "Загрузка заголовков"
-
-msgid "Downloading headers, {}"
-msgstr "Загрузка заголовков, {}"
 
 msgid "Downloading older headers"
 msgstr "Загружаем более ранние заголовки блоков"
@@ -2311,9 +2305,6 @@ msgstr "Сканирование блоков для этого кошелька
 
 msgid "Scan paused"
 msgstr "Сканирование приостановлено"
-
-msgid "Scanned {} blocks"
-msgstr "Просканировано блоков: {}"
 
 msgid "Scanning blocks"
 msgstr "Сканируем блоки"

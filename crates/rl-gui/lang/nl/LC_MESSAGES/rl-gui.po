@@ -551,9 +551,6 @@ msgstr "Een paar blokken nogmaals controleren"
 msgid "Checking for spent coins"
 msgstr "Controleren op uitgegeven munten"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Controleren op uitgegeven munten, {} van {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Betaling {} van {} controleren"
 
@@ -934,9 +931,6 @@ msgstr "Blokheaders downloaden"
 
 msgid "Downloading headers"
 msgstr "Headers downloaden"
-
-msgid "Downloading headers, {}"
-msgstr "Headers downloaden, {}"
 
 msgid "Downloading older headers"
 msgstr "Oudere headers downloaden"
@@ -2242,9 +2236,6 @@ msgstr "Blokken scannen voor deze wallet"
 
 msgid "Scan paused"
 msgstr "Scan gepauzeerd"
-
-msgid "Scanned {} blocks"
-msgstr "{} blokken gescand"
 
 msgid "Scanning blocks"
 msgstr "Blokken scannen"

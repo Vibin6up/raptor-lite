@@ -489,7 +489,7 @@ msgid "Block {}"
 msgstr "Blok {}"
 
 msgid "Block {} of {}"
-msgstr "{} / {} blok"
+msgstr "Blok {} / {}"
 
 msgid "Blocks"
 msgstr "Bloklar"
@@ -565,9 +565,6 @@ msgstr "Birkaç blok yeniden kontrol ediliyor"
 
 msgid "Checking for spent coins"
 msgstr "Harcanmış coinler kontrol ediliyor"
-
-msgid "Checking for spent coins, {} of {}"
-msgstr "Harcanmış coinler kontrol ediliyor, {} / {}"
 
 msgid "Checking payment {} of {}"
 msgstr "{} / {} ödeme kontrol ediliyor"
@@ -964,9 +961,6 @@ msgstr "Blok başlıklarını indir"
 
 msgid "Downloading headers"
 msgstr "Başlıklar indiriliyor"
-
-msgid "Downloading headers, {}"
-msgstr "Başlıklar indiriliyor, {}"
 
 msgid "Downloading older headers"
 msgstr "Eski başlıklar indiriliyor"
@@ -2308,9 +2302,6 @@ msgstr "Bu cüzdan için blokları tara"
 
 msgid "Scan paused"
 msgstr "Tarama duraklatıldı"
-
-msgid "Scanned {} blocks"
-msgstr "{} blok tarandı"
 
 msgid "Scanning blocks"
 msgstr "Bloklar taranıyor"

@@ -563,9 +563,6 @@ msgstr "Znovu se kontroluje několik bloků"
 msgid "Checking for spent coins"
 msgstr "Zjišťování, které mince už byly utraceny"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Zjišťování, které mince už byly utraceny, {} z {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Kontrola platby {} z {}"
 
@@ -955,9 +952,6 @@ msgstr "Stahování hlaviček bloků"
 
 msgid "Downloading headers"
 msgstr "Stahování hlaviček"
-
-msgid "Downloading headers, {}"
-msgstr "Stahování hlaviček, {}"
 
 msgid "Downloading older headers"
 msgstr "Stahování starších hlaviček"
@@ -2293,9 +2287,6 @@ msgstr "Prohledání bloků pro tuto peněženku"
 
 msgid "Scan paused"
 msgstr "Prohledávání pozastaveno"
-
-msgid "Scanned {} blocks"
-msgstr "Počet prohledaných bloků: {}"
 
 msgid "Scanning blocks"
 msgstr "Prohledávání bloků"

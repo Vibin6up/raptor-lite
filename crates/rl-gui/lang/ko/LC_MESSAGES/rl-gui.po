@@ -563,9 +563,6 @@ msgstr "블록 몇 개를 다시 확인하는 중"
 msgid "Checking for spent coins"
 msgstr "지출된 코인 확인 중"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "지출된 코인 확인 중 ({}/{})"
-
 msgid "Checking payment {} of {}"
 msgstr "결제 {} / {} 확인 중"
 
@@ -961,9 +958,6 @@ msgstr "블록 헤더 다운로드"
 
 msgid "Downloading headers"
 msgstr "헤더 다운로드 중"
-
-msgid "Downloading headers, {}"
-msgstr "헤더 다운로드 중, {}"
 
 msgid "Downloading older headers"
 msgstr "이전 헤더 다운로드 중"
@@ -2314,9 +2308,6 @@ msgstr "블록에서 이 지갑의 내역 검색"
 
 msgid "Scan paused"
 msgstr "스캔 일시 중지됨"
-
-msgid "Scanned {} blocks"
-msgstr "블록 {}개 스캔 완료"
 
 msgid "Scanning blocks"
 msgstr "블록 스캔 중"

@@ -566,9 +566,6 @@ msgstr "Перевіряємо кілька блоків ще раз"
 msgid "Checking for spent coins"
 msgstr "Перевіряємо, які монети вже витрачено"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Перевіряємо, які монети вже витрачено, {} із {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Перевірка платежу {} з {}"
 
@@ -964,9 +961,6 @@ msgstr "Завантажити заголовки блоків"
 
 msgid "Downloading headers"
 msgstr "Завантаження заголовків"
-
-msgid "Downloading headers, {}"
-msgstr "Завантаження заголовків, {}"
 
 msgid "Downloading older headers"
 msgstr "Завантаження раніших заголовків"
@@ -2317,9 +2311,6 @@ msgstr "Сканувати блоки для цього гаманця"
 
 msgid "Scan paused"
 msgstr "Сканування призупинено"
-
-msgid "Scanned {} blocks"
-msgstr "Проскановано блоків: {}"
 
 msgid "Scanning blocks"
 msgstr "Сканування блоків"

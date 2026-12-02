@@ -560,9 +560,6 @@ msgstr "Nuovo controllo di alcuni blocchi"
 msgid "Checking for spent coins"
 msgstr "Ricerca di monete già spese"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Ricerca di monete già spese, {} di {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Controllo del pagamento {} di {}"
 
@@ -955,9 +952,6 @@ msgstr "Download delle intestazioni dei blocchi"
 
 msgid "Downloading headers"
 msgstr "Download delle intestazioni"
-
-msgid "Downloading headers, {}"
-msgstr "Download delle intestazioni, {}"
 
 msgid "Downloading older headers"
 msgstr "Download di intestazioni precedenti"
@@ -2275,9 +2269,6 @@ msgstr "Scansione dei blocchi per questo portafoglio"
 
 msgid "Scan paused"
 msgstr "Scansione in pausa"
-
-msgid "Scanned {} blocks"
-msgstr "Scansionati {} blocchi"
 
 msgid "Scanning blocks"
 msgstr "Scansione dei blocchi"

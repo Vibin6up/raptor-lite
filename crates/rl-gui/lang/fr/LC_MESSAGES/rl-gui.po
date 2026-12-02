@@ -563,9 +563,6 @@ msgstr "Nouvelle vérification de quelques blocs"
 msgid "Checking for spent coins"
 msgstr "Recherche des pièces déjà dépensées"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Recherche des pièces déjà dépensées, {} sur {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Vérification du paiement {} sur {}"
 
@@ -955,9 +952,6 @@ msgstr "Télécharger les en-têtes de blocs"
 
 msgid "Downloading headers"
 msgstr "Téléchargement des en-têtes"
-
-msgid "Downloading headers, {}"
-msgstr "Téléchargement des en-têtes, {}"
 
 msgid "Downloading older headers"
 msgstr "Téléchargement des en-têtes antérieurs"
@@ -2290,9 +2284,6 @@ msgstr "Analyser les blocs pour ce portefeuille"
 
 msgid "Scan paused"
 msgstr "Analyse en pause"
-
-msgid "Scanned {} blocks"
-msgstr "{} blocs analysés"
 
 msgid "Scanning blocks"
 msgstr "Analyse des blocs"

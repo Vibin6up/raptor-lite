@@ -486,7 +486,7 @@ msgid "Block {}"
 msgstr "Khối {}"
 
 msgid "Block {} of {}"
-msgstr "Khối {} trong số {}"
+msgstr "Khối {} / {}"
 
 msgid "Blocks"
 msgstr "Khối"
@@ -562,9 +562,6 @@ msgstr "Đang kiểm tra lại một vài khối"
 
 msgid "Checking for spent coins"
 msgstr "Đang kiểm tra các coin đã chi"
-
-msgid "Checking for spent coins, {} of {}"
-msgstr "Đang kiểm tra các coin đã chi, {} trong số {}"
 
 msgid "Checking payment {} of {}"
 msgstr "Đang kiểm tra khoản thanh toán {} trong số {}"
@@ -958,9 +955,6 @@ msgstr "Tải tiêu đề khối"
 
 msgid "Downloading headers"
 msgstr "Đang tải tiêu đề khối"
-
-msgid "Downloading headers, {}"
-msgstr "Đang tải tiêu đề khối, {}"
 
 msgid "Downloading older headers"
 msgstr "Đang tải các tiêu đề khối cũ hơn"
@@ -2308,9 +2302,6 @@ msgstr "Quét khối cho ví này"
 
 msgid "Scan paused"
 msgstr "Đã tạm dừng quét"
-
-msgid "Scanned {} blocks"
-msgstr "Đã quét {} khối"
 
 msgid "Scanning blocks"
 msgstr "Đang quét khối"

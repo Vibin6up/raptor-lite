@@ -486,7 +486,7 @@ msgid "Block {}"
 msgstr "区块 {}"
 
 msgid "Block {} of {}"
-msgstr "第 {} 个区块，共 {} 个"
+msgstr "区块 {} / {}"
 
 msgid "Blocks"
 msgstr "区块"
@@ -565,9 +565,6 @@ msgstr "再次检查几个区块"
 
 msgid "Checking for spent coins"
 msgstr "正在检查哪些币已被花费"
-
-msgid "Checking for spent coins, {} of {}"
-msgstr "正在检查哪些币已被花费，{}/{}"
 
 msgid "Checking payment {} of {}"
 msgstr "正在检查第 {} 笔付款，共 {} 笔"
@@ -964,9 +961,6 @@ msgstr "下载区块头"
 
 msgid "Downloading headers"
 msgstr "正在下载区块头"
-
-msgid "Downloading headers, {}"
-msgstr "正在下载区块头，{}"
 
 msgid "Downloading older headers"
 msgstr "正在下载旧区块头"
@@ -2323,9 +2317,6 @@ msgstr "扫描区块，查找此钱包的交易"
 
 msgid "Scan paused"
 msgstr "扫描已暂停"
-
-msgid "Scanned {} blocks"
-msgstr "已扫描 {} 个区块"
 
 msgid "Scanning blocks"
 msgstr "正在扫描区块"

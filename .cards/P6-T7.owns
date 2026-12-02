@@ -56,11 +56,13 @@ crates/rl-gui/src/vm/onboarding_import.rs
 crates/rl-gui/src/vm/onboarding_restore.rs
 crates/rl-gui/src/vm/scan_steps.rs
 crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/sync_bar.rs
 crates/rl-gui/tests/it/ui_activity.rs
 crates/rl-gui/tests/it/ui_asset_create.rs
 crates/rl-gui/tests/it/ui_assets.rs
 crates/rl-gui/tests/it/ui_components.rs
 crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_home.rs
 crates/rl-gui/tests/it/ui_onboarding_create.rs
 crates/rl-gui/tests/it/ui_onboarding_import.rs
 crates/rl-gui/tests/it/ui_send_form.rs
@@ -70,6 +72,7 @@ crates/rl-gui/ui/components/kit.slint
 crates/rl-gui/ui/components/notice.slint
 crates/rl-gui/ui/components/off-button.slint
 crates/rl-gui/ui/components/select.slint
+crates/rl-gui/ui/components/sync-bar.slint
 crates/rl-gui/ui/screens/activity.slint
 crates/rl-gui/ui/screens/asset-create.slint
 crates/rl-gui/ui/screens/asset-detail.slint

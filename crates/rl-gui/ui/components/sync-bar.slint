@@ -1,5 +1,11 @@
 // Kit SyncBar (P6-X110, owner decision 11-29): Home's sync progress bar, with
-// one caption line under it (left: what is happening, right: the time left).
+// one caption line under it (left: the count, right: the time left).
+//
+// P6-X155 (the owner, 12-01: "it's clear that we're counting blocks while
+// checking for spent coins"): what is happening stands ABOVE the bar
+// ("Checking for spent coins", "Scanning blocks"), the count under it, left
+// ("Block 217,500 of 737,000"), so the two can't be read as one number of
+// coins.
 //
 // The bar: 12 px, fully rounded, `Theme.accent` on a `Theme.surface` track with
 // a `Theme.border` hairline. When the wallet is synced the line goes, the bar
@@ -18,6 +24,9 @@ export component KitSyncBar inherits Rectangle {
     // "Fully synchronized" (the fade included).
     in property<bool> done: false;
     in property<bool> fading: false;
+    // P6-X155: what is happening, above the bar ("" = no line, no space).
+    in property<string> title: "";
+    // The count under the bar ("Block X of Y"; "" keeps the line's height).
     in property<string> left: "";
     in property<string> right: "";
     // ", ready around 3:08 PM": dropped in a narrow window.
@@ -25,8 +34,12 @@ export component KitSyncBar inherits Rectangle {
     in property<bool> narrow: false;
 
     property<length> bar-h: root.done ? 24px : 12px;
+    // In a narrow window (the 480x360 minimum) the words and the count share
+    // the line under the bar, so the balance note under the card still fits.
+    property<bool> stacked: !root.done && root.title != "" && !root.narrow;
+    property<length> title-h: root.stacked ? title-t.preferred-height + Theme.s1 : 0px;
 
-    height: root.done ? root.bar-h : root.bar-h + Theme.s1 + line.preferred-height;
+    height: root.done ? root.bar-h : root.title-h + root.bar-h + Theme.s1 + line.preferred-height;
 
     states [
         fade-out when root.fading: {
@@ -37,9 +50,23 @@ export component KitSyncBar inherits Rectangle {
         }
     ]
 
-    track := Rectangle {
+    title-t := Text {
         x: 0;
         y: 0;
+        width: parent.width;
+        visible: root.stacked;
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.t-body;
+        font-weight: 600;
+        overflow: elide;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+    }
+
+    track := Rectangle {
+        x: 0;
+        y: root.title-h;
         width: parent.width;
         height: root.bar-h;
         border-radius: self.height / 2;
@@ -81,13 +108,15 @@ export component KitSyncBar inherits Rectangle {
 
     line := HorizontalLayout {
         x: 0;
-        y: root.bar-h + Theme.s1;
+        y: root.title-h + root.bar-h + Theme.s1;
         width: parent.width;
         spacing: Theme.s3;
         visible: !root.done;
 
         left-t := Text {
-            text: root.left;
+            text: root.narrow && root.title != ""
+                ? (root.left == "" ? root.title : root.title + " · " + root.left)
+                : root.left;
             color: Theme.muted;
             font-size: Theme.t-caption;
             horizontal-stretch: 1;
