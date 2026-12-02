@@ -764,6 +764,9 @@ msgstr "Copiar ID de la transacción"
 msgid "Copy {}"
 msgstr "Copiar {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Restaurar archivo de billetera de Core"
+
 msgid "Core wallet file"
 msgstr "Archivo de billetera de Core"
 
@@ -967,6 +970,9 @@ msgstr "Descarga una imagen de vista previa desde la pasarela de IPFS solo cuand
 
 msgid "Dropped"
 msgstr "Descartado"
+
+msgid "Dump File Import"
+msgstr "Importar archivo de volcado"
 
 msgid "Dump file"
 msgstr "Archivo de volcado"
@@ -1301,11 +1307,8 @@ msgstr "Si pierde el archivo de esta billetera y no tiene una copia de seguridad
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Si desactiva esta opción, cualquiera que use este equipo puede realizar envíos mientras la billetera esté desbloqueada."
 
-msgid "Import a dump file"
-msgstr "Importar un archivo de volcado"
-
-msgid "Import a private key"
-msgstr "Importar una clave privada"
+msgid "Import a Key or Wallet"
+msgstr "Importar una clave o billetera"
 
 msgid "Import a wallet"
 msgstr "Importar una billetera"
@@ -1760,6 +1763,9 @@ msgstr "Ningún activo seleccionado"
 msgid "No assets yet"
 msgstr "Sin activos aún"
 
+msgid "No file chosen"
+msgstr "Ningún archivo elegido"
+
 msgid "No file chosen yet."
 msgstr "Aún no se ha elegido ningún archivo."
 
@@ -2072,6 +2078,9 @@ msgstr "Prioridad · {} sat/vB"
 msgid "Private"
 msgstr "Privado"
 
+msgid "Private Key (WIF) Import"
+msgstr "Importar clave privada (WIF)"
+
 msgid "Private mode note"
 msgstr "Nota sobre el modo privado"
 
@@ -2089,6 +2098,9 @@ msgstr "Excedente de RTM {} sats absorbido en la comisión (forma sin cambio)"
 
 msgid "Raptor Lite backup"
 msgstr "Copia de seguridad de Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Archivo de copia de seguridad de Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite no pudo leer su archivo de configuración (gui.toml): {}."
@@ -2198,20 +2210,11 @@ msgstr "Restablecer la configuración de red"
 msgid "Restore"
 msgstr "Restaurar"
 
-msgid "Restore a wallet"
-msgstr "Restaurar una billetera"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Restauración cancelada. Se borraron las palabras de recuperación introducidas"
 
-msgid "Restore from a Core wallet file"
-msgstr "Restaurar desde un archivo de billetera de Core"
-
 msgid "Restore from a backup file"
 msgstr "Restaurar desde un archivo de copia de seguridad"
-
-msgid "Restore from words"
-msgstr "Restaurar con palabras"
 
 msgid "Restore progress"
 msgstr "Progreso de la restauración"
@@ -2317,6 +2320,12 @@ msgstr "Seguridad"
 
 msgid "See all"
 msgstr "Ver todo"
+
+msgid "Seed Word Restore"
+msgstr "Restaurar con palabras semilla"
+
+msgid "Seed word restore"
+msgstr "Restaurar con palabras semilla"
 
 msgid "Send"
 msgstr "Enviar"
@@ -3437,6 +3446,9 @@ msgstr "Advertencia: Algunas salidas estaban por debajo del umbral de consolidac
 msgid "Warning: {}"
 msgstr "Advertencia: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Importar xpub de solo lectura"
+
 msgid "Watch-only notice"
 msgstr "Aviso de solo lectura"
 
@@ -3676,9 +3688,6 @@ msgstr "cerrar el panel"
 
 msgid "draft is stale"
 msgstr "el borrador ya no está actualizado"
-
-msgid "dumpwallet file path"
-msgstr "ruta del archivo dumpwallet"
 
 msgid "e.g. main"
 msgstr "p. ej. principal"
@@ -3968,6 +3977,9 @@ msgstr "subred"
 msgid "subnets"
 msgstr "subredes"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "el archivo de copia de seguridad cifrado que crea Herramientas"
+
 msgid "the name contains a control character"
 msgstr "el nombre contiene un carácter de control"
 
@@ -4030,9 +4042,6 @@ msgstr "esperando confirmación"
 
 msgid "waiting for confirmation time"
 msgstr "a la espera de conocer la hora de confirmación"
-
-msgid "wallet.dat file path"
-msgstr "ruta del archivo wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "solo lectura — puede ver saldos, no puede enviar"

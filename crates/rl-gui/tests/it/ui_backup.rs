@@ -288,9 +288,16 @@ fn choose(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>, dialog: &ScriptedDialog, answer:
     });
 }
 
-/// Welcome → "Restore from a backup file".
+/// Welcome → "Import a Key or Wallet" → the chooser's backup row (P6-X165:
+/// the backup choice left the welcome screen for the chooser page).
 fn open_restore(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
-    press(app, "Restore from a backup file");
+    press(app, "Import a Key or Wallet");
+    tick(2);
+    assert_eq!(route(vm), Screen::OnboardingImportChoose);
+    click(
+        app.as_ref(),
+        &get(app, "Raptor Lite backup file", AccessibleRole::ListItem),
+    );
     tick(2);
     assert_eq!(route(vm), Screen::OnboardingRestoreBackup);
 }

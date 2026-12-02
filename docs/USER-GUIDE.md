@@ -139,8 +139,10 @@ wallet file sits in that folder's `wallets` folder.
 
 ## First run — create a wallet
 
-On first launch the welcome screen offers **Create a new wallet**, **Restore from words**,
-**Import a private key**, **Import a dump file** and **Restore from a backup file**. Its
+On first launch the welcome screen offers **Create a new wallet**, **Seed word restore**
+and **Import a Key or Wallet** — the last one opens a page with one choice per type:
+**WIF** (a private key from another wallet), **Core wallet file**, **Dump file**, **xpub**
+and **Raptor Lite backup file**. Its
 **Language** list changes the language at once (see [Settings](#settings)). Creating a wallet
 takes three steps.
 
@@ -224,26 +226,27 @@ the process list for the process's life):
 
 ## Restore and import
 
-Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
-them apart: **Restore from words** takes your recovery words, **Import a private key** a WIF key
-or an xpub, and **Import a dump file** a `dumpwallet` file; both import buttons open the same
-screen, where **Choose dump file…** opens the system's file dialog, so you pick the `dumpwallet`
-file with your operating system instead of typing its path. **Restore from a Core wallet file**
-opens that same screen on the **Core wallet file** row: **Choose wallet file…** picks Raptoreum
+Restore a wallet you created before, or import keys from another tool. The welcome screen
+keeps them apart: **Seed word restore** takes your recovery words, and **Import a Key or
+Wallet** opens a page with one choice per type — **WIF**, **Core wallet file**, **Dump
+file**, **xpub** and **Raptor Lite backup file** — each on its own page. On the **Dump file**
+page, **Choose dump file…** opens the system's file dialog, so you pick the `dumpwallet`
+file with your operating system instead of typing its path. The **Core wallet file** page:
+**Choose wallet file…** picks Raptoreum
 Core's `wallet.dat`, and the form asks for the file's own **Raptoreum Core password** (leave it
 empty if the wallet has none). **Use this password for Raptor Lite too** keeps that password for
 the wallet here; switch it off to choose a new one, which a password too weak for Raptor Lite
 always needs. The file itself is never changed. Close Core before the import, and use only one of
 the two wallets afterwards, because coins Core receives on new keys are not seen here. A file of up
-to 4 GB can be read; a wallet with a very long history takes its time to scan. **Restore from a
-backup file** opens a backup file made under **Tools** (see
+to 4 GB can be read; a wallet with a very long history takes its time to scan. The
+**Raptor Lite backup file** row opens a backup file made under **Tools** (see
 [Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
 
 ![Restore](../reports/p5-shots/onboarding-restore-light-1024x700.png)
 
-The **Restore a wallet** screen asks for a **Wallet name**, a **Vault password** (typed again
+The **Seed Word Restore** screen asks for a **Wallet name**, a **Vault password** (typed again
 in **Repeat the password**), **Your 12 or 24 words** (pick **12 words** or **24 words**), and
 **Passphrase (optional)** if your words had one. Then it asks **When was it created?** (see
 *Birthday* below) and how to scan:
@@ -309,15 +312,16 @@ received tokens from other people, in transactions that paid it no RTM, sees tho
 **I don't know** scans the full history (slower, and the app shows what that costs before you
 start).
 
-### Import a private key
+### Import a key or wallet
 
-The **Import a wallet** screen
-([`onboarding-import`](../reports/p5-shots/onboarding-import-light-1024x700.png)) asks for a
-**Wallet name** and a **Vault password** (typed again in **Repeat the password**), then the
-source:
+Each type's page under **Import a Key or Wallet** (the router names them
+**Import a wallet**; [`onboarding-import`](../reports/p5-shots/onboarding-import-light-1024x700.png)) asks for a
+**Wallet name** and a **Vault password** (typed again in **Repeat the password**), then its own
+fields:
 
-- **Dump file** — a Raptoreum Core `dumpwallet` export; type its location in
-  **dumpwallet file path**.
+- **Dump file** — a Raptoreum Core `dumpwallet` export; **Choose dump file…** opens the
+  system's file dialog, so you pick the file with your operating system instead of typing its
+  path.
 - **WIF** — one private key from another wallet, in **WIF private key**.
 - **xpub** — a watch-only account key, in **Account xpub (watch-only)**. The wallet can receive
   and follow balances, but it cannot spend.
@@ -1166,7 +1170,8 @@ wallet password to open its vault with their own tool. The code is asked when yo
 backup and when the restored wallet unlocks in Raptor Lite, but that protects the app, not the
 file.
 
-To restore it, choose **Restore from a backup file** on the welcome screen. Under **Backup
+To restore it, choose **Import a Key or Wallet** on the welcome screen, then the
+**Raptor Lite backup file** row. Under **Backup
 file**, press **Choose wallet file…** (the keyboard focus starts on it): the system's Open
 dialog lists backup files (**Raptor Lite backup**, the `.rlbackup` ending). If your backup has
 another name, switch the dialog's file type to **All files**. Then enter a
@@ -1252,8 +1257,8 @@ bring them back. The page says so. What gets your coins back there is what you k
 
 1. Close Raptor Lite and move its data folder somewhere safe (don't delete it: you may remember
    the password; see [Data directory](#data-directory)).
-2. Start Raptor Lite and, on the Welcome page, use **Import a private key**, **Import a dump
-   file** or **Restore from a backup file** (a backup file asks for the password it was made
+2. Start Raptor Lite and, on the Welcome page, use **Import a Key or Wallet** (a backup
+   file asks for the password it was made
    with).
 
 Labels and contacts of the old folder don't come with a private key or a dump file; a backup

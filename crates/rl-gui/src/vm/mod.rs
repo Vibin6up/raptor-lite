@@ -87,10 +87,11 @@ use crate::{
     About as AboutGlobal, Activity as ActivityGlobal, AddressBook as AddressBookGlobal, App,
     Assets as AssetsGlobal, AutoLock, Futures as FuturesGlobal, Home as HomeGlobal,
     Lock as LockGlobal, Nav as NavGlobal, Onboarding as OnboardingGlobal,
-    OnboardingImport as OnboardingImportGlobal, OnboardingRestore as OnboardingRestoreGlobal,
-    OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
-    Receive as ReceiveGlobal, Router as RouterGlobal, RowMenu, RowMenuItemId,
-    Security as SecurityGlobal, SendReview, Settings as SettingsGlobal,
+    OnboardingImport as OnboardingImportGlobal,
+    OnboardingImportChoose as OnboardingImportChooseGlobal,
+    OnboardingRestore as OnboardingRestoreGlobal, OnboardingServices as OnboardingServicesGlobal,
+    OnboardingWelcome as OnboardingWelcomeGlobal, Receive as ReceiveGlobal, Router as RouterGlobal,
+    RowMenu, RowMenuItemId, Security as SecurityGlobal, SendReview, Settings as SettingsGlobal,
     SettingsNetwork as SettingsNetworkGlobal, Toasts, Tools as ToolsGlobal,
     TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
 };
@@ -2699,10 +2700,11 @@ impl AppVm {
         }
     }
 
-    /// One of the Welcome screen's import buttons (P6-X139, and P7-W3's
-    /// third, the Core wallet file): the other one than last time starts
-    /// its own form (P6-R14 F1): the first one's path, xpub and mode go;
-    /// the name stays.
+    /// A source row on the import chooser (P6-X165; before, one of
+    /// Welcome's import buttons, P6-X139, and P7-W3's third, the Core
+    /// wallet file): the other type than last time starts its own form
+    /// (P6-R14 F1): the first one's path, xpub and mode go; the name
+    /// stays.
     fn import_selected(&mut self, source: i32) {
         let before = self.onboarding_import.source_sel();
         self.onboarding_import_mut().source_selected(source);
@@ -2717,6 +2719,21 @@ impl AppVm {
             self.onboarding_import.reset_dat_password();
         }
         self.navigate(Screen::OnboardingImport);
+    }
+
+    /// The import chooser's Back button (or Escape, through the router):
+    /// back to Welcome (P6-X165). A chooser opened at the root — a cold
+    /// start — lands on Welcome, as the restore form's Cancel (P6-X164)
+    /// does.
+    fn cancel_import_choose(&mut self) {
+        if self.router.current() == Screen::OnboardingImportChoose {
+            if self.router.can_go_back() {
+                let _ = self.router.go_back();
+            } else {
+                self.router.reset_root(Screen::OnboardingWelcome);
+            }
+        }
+        self.sync_all();
     }
 
     /// The Unlock button fired (pointer click, Space or Return): run
@@ -8600,6 +8617,16 @@ impl AppVm {
         // translated).
         o.set_choose_busy(oi.choose_busy());
         o.set_dump_choice_seq(oi.dump_choice_seq());
+        // P6-X165: the picked file's name (the read-only line under the
+        // Choose button; the typed field is gone — the dialog is the only
+        // way in). Derived from `dump-path` (the single source of truth):
+        // its last path component; empty until the answer lands.
+        let path = o.get_dump_path().to_string();
+        let file_name = std::path::Path::new(&path)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        o.set_dump_file_name(file_name.into());
         o.set_dump_placeholder(onboarding_import::OnboardingImportVm::dump_placeholder().into());
         // P7-W3: the wallet file's placeholder (the dump's twin, set from
         // Rust) and its password field's error and focus sequence (the
@@ -9607,11 +9634,27 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_restore_selected(move || {
             with_vm(&v, |vm| vm.navigate(Screen::OnboardingRestore));
         });
+    // P6-X165: the third welcome button — "Import a Key or Wallet" — opens
+    // the chooser page; each of its rows then takes `import_selected` (or
+    // the backup file's screen), and its Back / Escape come back here.
     let v = vm.clone();
     app.global::<OnboardingWelcomeGlobal>()
-        .on_import_selected(move |source: i32| {
+        .on_import_choose_selected(move || {
+            with_vm(&v, |vm| vm.navigate(Screen::OnboardingImportChoose));
+        });
+    // P6-X165: the import chooser's rows. A type's row opens the import
+    // form on that source (the existing `import_selected` — the chooser is
+    // the form's only entrance now); the Raptor Lite backup file's row
+    // opens the backup-restore screen (wired in backup.rs); Back returns
+    // to Welcome (Escape pops the same way, through the root's handler).
+    let v = vm.clone();
+    app.global::<OnboardingImportChooseGlobal>()
+        .on_source_selected(move |source: i32| {
             with_vm(&v, |vm| vm.import_selected(source));
         });
+    let v = vm.clone();
+    app.global::<OnboardingImportChooseGlobal>()
+        .on_cancel_requested(move || with_vm(&v, AppVm::cancel_import_choose));
     // Nav rail / menu panel (P5-FX-002a items 2–3): a pick resets the stack
     // to [Home] or [Home, X] (vm.nav_to — never a push, so a pick never
     // lands deeper than one step from Home). The callback carries the

@@ -8,8 +8,10 @@
 //!   button. P6-V48 (the owner, 11-24): the button opens the system's Save
 //!   dialog ([`super::file_dialog`]) on the suggested file name; the chosen
 //!   file is then written. Cancel writes nothing and says nothing.
-//! - **Welcome → "Restore from a backup file"** ([`RestoreBackupVm`], the
-//!   `OnboardingRestoreBackup` global, `Screen::OnboardingRestoreBackup`):
+//! - **Welcome → "Import a Key or Wallet" → "Raptor Lite backup file"**
+//!   ([`RestoreBackupVm`], the
+//!   `OnboardingRestoreBackup` global, `Screen::OnboardingRestoreBackup`;
+//!   P6-X165 moved the entry onto the chooser page):
 //!   "Choose wallet file…" (the system's Open dialog, P6-V48), the wallet
 //!   name, the backup's password. Success opens the wallet LOCKED on the
 //!   lock screen.
@@ -52,8 +54,8 @@ use super::lock::unlock_error_message;
 use super::router::Screen;
 use super::{AppVm, VmResult, flatten_result, with_vm};
 use crate::{
-    App, OnboardingRestoreBackup as RestoreBackupGlobal, OnboardingWelcome as WelcomeGlobal,
-    ToolsBackup as ToolsBackupGlobal,
+    App, OnboardingImportChoose as ImportChooseGlobal,
+    OnboardingRestoreBackup as RestoreBackupGlobal, ToolsBackup as ToolsBackupGlobal,
 };
 
 /// The backup file's extension (PLAN §4.7 names none; Core's tests use it).
@@ -841,16 +843,17 @@ impl AppVm {
     }
 }
 
-/// Wire the Tools backup section, the welcome screen's "Restore from a
-/// backup file" and the restore screen to the app VM.
+/// Wire the Tools backup section, the import chooser's "Raptor Lite
+/// backup file" row (P6-X165; before, the welcome screen's "Restore
+/// from a backup file") and the restore screen to the app VM.
 pub fn wire_backup(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let g = app.global::<ToolsBackupGlobal>();
     let v = vm.clone();
     g.on_backup_pressed(move || with_vm(&v, AppVm::backup_pressed));
 
     let v = vm.clone();
-    app.global::<WelcomeGlobal>()
-        .on_restore_backup_selected(move || {
+    app.global::<ImportChooseGlobal>()
+        .on_backup_selected(move || {
             with_vm(&v, |vm| vm.navigate(Screen::OnboardingRestoreBackup));
         });
 

@@ -761,6 +761,9 @@ msgstr "Kopiér transaktions-id"
 msgid "Copy {}"
 msgstr "Kopiér {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Gendannelse fra Core-tegnebogsfil"
+
 msgid "Core wallet file"
 msgstr "Core-tegnebogsfil"
 
@@ -961,6 +964,9 @@ msgstr "Henter kun et forhåndsvisningsbillede fra IPFS-gatewayen, når du åbne
 
 msgid "Dropped"
 msgstr "Bortfaldet"
+
+msgid "Dump File Import"
+msgstr "Import af dumpfil"
 
 msgid "Dump file"
 msgstr "Dumpfil"
@@ -1295,11 +1301,8 @@ msgstr "Hvis du mister denne tegnebogsfil og ikke har en sikkerhedskopi af den, 
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Hvis du slår det fra, kan enhver ved denne computer sende, mens tegnebogen er ulåst."
 
-msgid "Import a dump file"
-msgstr "Importér en dumpfil"
-
-msgid "Import a private key"
-msgstr "Importer en privat nøgle"
+msgid "Import a Key or Wallet"
+msgstr "Importér en nøgle eller tegnebog"
 
 msgid "Import a wallet"
 msgstr "Importér en tegnebog"
@@ -1748,6 +1751,9 @@ msgstr "Intet aktiv valgt"
 msgid "No assets yet"
 msgstr "Ingen aktiver endnu"
 
+msgid "No file chosen"
+msgstr "Ingen fil valgt"
+
 msgid "No file chosen yet."
 msgstr "Ingen fil er valgt endnu."
 
@@ -2057,6 +2063,9 @@ msgstr "Prioritet · {} sat/vB"
 msgid "Private"
 msgstr "Privat"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import af privat nøgle (WIF)"
+
 msgid "Private mode note"
 msgstr "Bemærkning om privat tilstand"
 
@@ -2074,6 +2083,9 @@ msgstr "RTM-overskud på {} sat lagt til gebyret (intet restbeløb)"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-sikkerhedskopi"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite-sikkerhedskopifil"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite kunne ikke læse sin konfigurationsfil (gui.toml): {}."
@@ -2183,20 +2195,11 @@ msgstr "Nulstil netværksindstillinger"
 msgid "Restore"
 msgstr "Gendan"
 
-msgid "Restore a wallet"
-msgstr "Gendan en tegnebog"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Gendannelsen blev annulleret. De indtastede gendannelsesord blev fjernet"
 
-msgid "Restore from a Core wallet file"
-msgstr "Gendan fra en Core-tegnebogsfil"
-
 msgid "Restore from a backup file"
 msgstr "Gendan fra en sikkerhedskopifil"
-
-msgid "Restore from words"
-msgstr "Gendan med gendannelsesord"
 
 msgid "Restore progress"
 msgstr "Status for gendannelse"
@@ -2302,6 +2305,12 @@ msgstr "Sikkerhed"
 
 msgid "See all"
 msgstr "Se alle"
+
+msgid "Seed Word Restore"
+msgstr "Gendannelse med gendannelsesord"
+
+msgid "Seed word restore"
+msgstr "Gendan med gendannelsesord"
 
 msgid "Send a future"
 msgstr "Send en Future"
@@ -3416,6 +3425,9 @@ msgstr "Advarsel: Nogle output lå under den grænse, du valgte for samling af i
 msgid "Warning: {}"
 msgstr "Advarsel: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import af xpub (kun visning)"
+
 msgid "Watch-only notice"
 msgstr "Bemærkning om tilstanden Kun visning"
 
@@ -3655,9 +3667,6 @@ msgstr "luk panelet"
 
 msgid "draft is stale"
 msgstr "udkastet er forældet"
-
-msgid "dumpwallet file path"
-msgstr "dumpwallet-filsti"
 
 msgid "e.g. main"
 msgstr "f.eks. Primær"
@@ -3941,6 +3950,9 @@ msgstr "Byttepengene på {} sat er under støvgrænsen og lægges til gebyret"
 msgid "subnets"
 msgstr "subnet"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "den krypterede sikkerhedskopifil, som Værktøjer laver"
+
 msgid "the name contains a control character"
 msgstr "navnet indeholder et kontroltegn"
 
@@ -4003,9 +4015,6 @@ msgstr "venter på bekræftelse"
 
 msgid "waiting for confirmation time"
 msgstr "venter på tidspunktet for bekræftelsen"
-
-msgid "wallet.dat file path"
-msgstr "wallet.dat-filsti"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "kun visning — kan se saldoer, kan ikke sende"

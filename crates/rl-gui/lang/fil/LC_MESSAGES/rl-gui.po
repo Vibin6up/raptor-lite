@@ -698,6 +698,9 @@ msgstr "Kopyahin ang ID ng transaksyon"
 msgid "Copy {}"
 msgstr "Kopyahin ang {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Pag-restore mula sa Core wallet file"
+
 msgid "Could not open the explorer: {}"
 msgstr "Hindi mabuksan ang explorer: {}"
 
@@ -886,6 +889,9 @@ msgstr "Nagda-download lang ng larawan para sa preview mula sa IPFS gateway kapa
 
 msgid "Dropped"
 msgstr "Inalis"
+
+msgid "Dump File Import"
+msgstr "Pag-import ng dump file"
 
 msgid "Duration is too large"
 msgstr "Lampas sa limitasyon ang tagal"
@@ -1202,11 +1208,8 @@ msgstr "Kung mawala ang file ng wallet na ito at wala kang backup nito, mawawala
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Kapag in-off mo ito, maaaring magpadala ang sinumang gumagamit ng kompyuter na ito habang naka-unlock ang wallet."
 
-msgid "Import a dump file"
-msgstr "I-import ang dump file"
-
-msgid "Import a private key"
-msgstr "I-import ang private key"
+msgid "Import a Key or Wallet"
+msgstr "Mag-import ng key o wallet"
 
 msgid "Import a wallet"
 msgstr "Mag-import ng wallet"
@@ -1613,6 +1616,9 @@ msgstr "Walang napiling asset"
 msgid "No assets yet"
 msgstr "Wala pang asset"
 
+msgid "No file chosen"
+msgstr "Walang napiling file"
+
 msgid "No file chosen yet."
 msgstr "Wala pang piniling file."
 
@@ -1907,6 +1913,9 @@ msgstr "Prayoridad · {} sat/vB"
 msgid "Private"
 msgstr "Pribado"
 
+msgid "Private Key (WIF) Import"
+msgstr "Pag-import ng private key (WIF)"
+
 msgid "Private mode note"
 msgstr "Paalala sa pribadong mode"
 
@@ -1918,6 +1927,9 @@ msgstr "Bilang ng desimal sa RTM"
 
 msgid "RTM surplus {} sats absorbed into the fee (no-change shape)"
 msgstr "RTM surplus {} sats ay inabsorb sa bayad (no-change shape)"
+
+msgid "Raptor Lite backup file"
+msgstr "Backup file ng Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Hindi nabasa ng Raptor Lite ang settings file nito (gui.toml): {}."
@@ -2012,20 +2024,11 @@ msgstr "I-reset ang mga setting ng network"
 msgid "Restore"
 msgstr "I-restore"
 
-msgid "Restore a wallet"
-msgstr "Mag-restore ng wallet"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Kinansela ang pag-restore. Nabura ang mga inilagay mong salita"
 
-msgid "Restore from a Core wallet file"
-msgstr "I-restore mula sa Core wallet file"
-
 msgid "Restore from a backup file"
 msgstr "I-restore mula sa backup file"
-
-msgid "Restore from words"
-msgstr "I-restore mula sa mga salita"
 
 msgid "Restore progress"
 msgstr "Progreso ng pag-restore"
@@ -2125,6 +2128,12 @@ msgstr "Seguridad"
 
 msgid "See all"
 msgstr "Tingnan ang lahat"
+
+msgid "Seed Word Restore"
+msgstr "Pag-restore gamit ang seed words"
+
+msgid "Seed word restore"
+msgstr "I-restore gamit ang seed words"
 
 msgid "Send"
 msgstr "Ipadala"
@@ -3230,6 +3239,9 @@ msgstr "Babala: May mga output na mas mababa sa napili mong threshold para sa co
 msgid "Warning: {}"
 msgstr "Babala: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Pag-import ng watch-only na xpub"
+
 msgid "Watch-only notice"
 msgstr "Paalala sa watch-only"
 
@@ -3466,9 +3478,6 @@ msgstr "isara ang sheet"
 
 msgid "draft is stale"
 msgstr "hindi na napapanahon ang draft"
-
-msgid "dumpwallet file path"
-msgstr "Path ng dumpwallet file"
 
 msgid "e.g. main"
 msgstr "hal. main"
@@ -3707,6 +3716,9 @@ msgstr "isinama sa bayad ang sukling {} sats dahil mas mababa ito sa dust thresh
 msgid "subnets"
 msgstr "subnet"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "ang naka-encrypt na backup file na ginagawa ng Mga Kagamitan"
+
 msgid "the name contains a control character"
 msgstr "ang pangalan ay may control character"
 
@@ -3769,9 +3781,6 @@ msgstr "naghihintay ng kumpirmasyon"
 
 msgid "waiting for confirmation time"
 msgstr "hinihintay ang oras ng kumpirmasyon"
-
-msgid "wallet.dat file path"
-msgstr "Path ng wallet.dat file"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "watch-only — makikita ang balanse, pero hindi puwedeng magpadala"

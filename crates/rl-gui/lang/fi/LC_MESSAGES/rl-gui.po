@@ -767,6 +767,9 @@ msgstr "Kopioi tapahtuman tunnus"
 msgid "Copy {}"
 msgstr "Kopioi {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Palautus Core-lompakkotiedostosta"
+
 msgid "Core wallet file"
 msgstr "Core-lompakkotiedosto"
 
@@ -967,6 +970,9 @@ msgstr "Lataa esikatselukuvan IPFS-yhdyskäytävästä vain, kun avaat omaisuuse
 
 msgid "Dropped"
 msgstr "Hylätty"
+
+msgid "Dump File Import"
+msgstr "Avainvientitiedoston tuonti"
 
 msgid "Dump file"
 msgstr "Avainvientitiedosto"
@@ -1313,11 +1319,8 @@ msgstr "Jos menetät tämän lompakkotiedoston ja sinulla ei ole varmuuskopiota,
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Jos poistat tämän käytöstä, kuka tahansa tätä tietokonetta käyttävä voi lähettää varoja, kun lompakon lukitus on avattu."
 
-msgid "Import a dump file"
-msgstr "Tuo avainvientitiedosto"
-
-msgid "Import a private key"
-msgstr "Tuo yksityinen avain"
+msgid "Import a Key or Wallet"
+msgstr "Tuo avain tai lompakko"
 
 msgid "Import a wallet"
 msgstr "Tuo lompakko"
@@ -1778,6 +1781,9 @@ msgstr "Omaisuuserää ei ole valittu"
 msgid "No assets yet"
 msgstr "Ei vielä omaisuuseriä"
 
+msgid "No file chosen"
+msgstr "Tiedostoa ei ole valittu"
+
 msgid "No file chosen yet."
 msgstr "Tiedostoa ei ole vielä valittu."
 
@@ -2090,6 +2096,9 @@ msgstr "Prioriteetti · {} sat/vB"
 msgid "Private"
 msgstr "Yksityinen"
 
+msgid "Private Key (WIF) Import"
+msgstr "Yksityisen avaimen (WIF) tuonti"
+
 msgid "Private mode note"
 msgstr "Yksityistä tilaa koskeva huomautus"
 
@@ -2107,6 +2116,9 @@ msgstr "RTM-ylijäämä ({} sat) sisällytettiin kuluun (ei vaihtorahaa)"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite -varmuuskopio"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Liten varmuuskopiotiedosto"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite ei voinut lukea asetustiedostoaan (gui.toml): {}."
@@ -2216,20 +2228,11 @@ msgstr "Nollaa verkkoasetukset"
 msgid "Restore"
 msgstr "Palauta"
 
-msgid "Restore a wallet"
-msgstr "Palauta lompakko"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Palautus peruutettiin. Syötetyt palautussanat poistettiin lomakkeelta."
 
-msgid "Restore from a Core wallet file"
-msgstr "Palauta Core-lompakkotiedostosta"
-
 msgid "Restore from a backup file"
 msgstr "Palauta varmuuskopiotiedostosta"
-
-msgid "Restore from words"
-msgstr "Palauta palautussanoista"
 
 msgid "Restore progress"
 msgstr "Palautuksen eteneminen"
@@ -2335,6 +2338,12 @@ msgstr "Turvallisuus"
 
 msgid "See all"
 msgstr "Näytä kaikki"
+
+msgid "Seed Word Restore"
+msgstr "Palautus palautussanoista"
+
+msgid "Seed word restore"
+msgstr "Palauta palautussanoista"
 
 msgid "Send"
 msgstr "Lähetä"
@@ -3461,6 +3470,9 @@ msgstr "Varoitus: Osa lähdöistä alitti valitsemasi yhdistämisrajan. Jos halu
 msgid "Warning: {}"
 msgstr "Varoitus: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Vain seurattavan xpubin tuonti"
+
 msgid "Watch-only notice"
 msgstr "Vain seuranta -tilan huomautus"
 
@@ -3700,9 +3712,6 @@ msgstr "sulje paneeli"
 
 msgid "draft is stale"
 msgstr "luonnos on vanhentunut"
-
-msgid "dumpwallet file path"
-msgstr "dumpwallet-tiedoston polku"
 
 msgid "e.g. main"
 msgstr "esim. päälompakko"
@@ -3995,6 +4004,9 @@ msgstr "aliverkko"
 msgid "subnets"
 msgstr "aliverkot"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "Työkalujen tekemä salattu varmuuskopiotiedosto"
+
 msgid "the name contains a control character"
 msgstr "nimi sisältää ohjausmerkin"
 
@@ -4057,9 +4069,6 @@ msgstr "odottaa vahvistusta"
 
 msgid "waiting for confirmation time"
 msgstr "odottaa vahvistusaikaa"
-
-msgid "wallet.dat file path"
-msgstr "wallet.dat-tiedoston polku"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "vain seuranta — saldot näkyvät, lähettäminen ei onnistu"

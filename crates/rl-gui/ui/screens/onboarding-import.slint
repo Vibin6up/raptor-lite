@@ -40,6 +40,13 @@ export global OnboardingImport {
     in property<string> confirm-error: "";
     in property<int> source-sel: 0; // 0 = dump file, 1 = WIF, 2 = xpub, 3 = wallet file
     in-out property<string> dump-path: "";
+    // P6-X165: the picked file's NAME (the read-only line under the Choose
+    // button on the file sources): the VM derives it from `dump-path` when
+    // it syncs (the field itself is gone — the dialog is the only way in).
+    // The line reads "No file chosen" while this is empty; the full path
+    // stays `dump-path` (the VM and the tests read it, and the line's
+    // accessible description carries it).
+    in property<string> dump-file-name: "";
     in-out property<string> wif: "";
     in-out property<string> xpub: "";
     // P5-FX-014 (Fable 014): the WIF is a secret — masked by default. The
@@ -241,13 +248,20 @@ export component OnboardingImportScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: @tr("Import a wallet");
+            // P6-X165: the page is entered on one source (the chooser's
+            // rows), so its title names the type — set here from
+            // `source-sel` (no Rust-side text). The router's screen name
+            // stays "Import a wallet".
+            text: OnboardingImport.source-sel == 1 ? @tr("Private Key (WIF) Import")
+                : OnboardingImport.source-sel == 2 ? @tr("Watch-Only xpub Import")
+                : OnboardingImport.source-sel == 3 ? @tr("Core Wallet File Restore")
+                : @tr("Dump File Import");
             color: Theme.text;
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: @tr("Import a wallet");
+            accessible-label: self.text;
         }
 
         // The steps scroll in a small window (min 480×360): the Flickable's
@@ -372,104 +386,39 @@ export component OnboardingImportScreen inherits FocusScope {
                         }
                         }
 
-                        // Which source the keys come from (decision 1): four
-                        // rows, the matching field below shows for the picked one.
-                        source-dump := KitListRow {
-                            title: @tr("Dump file");
-                            subtitle: @tr("Raptoreum Core dumpwallet output");
-                            selected: OnboardingImport.source-sel == 0;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingImport.source-selected(0);
-                            }
-                        }
+                        // P6-X165: the source cards are gone — the page is
+                        // entered on one source (the chooser's rows push
+                        // `import_selected(source)`), so only the picked
+                        // type's fields show below; nothing opens above or
+                        // below off screen. The `source-selected` callback
+                        // stays in the global (the VM API; tests drive it).
+                        // The picked source's fields: the dump and the
+                        // wallet file share the file row below (its label
+                        // follows the picked source); WIF / xpub theirs.
 
-                        source-wif := KitListRow {
-                            title: "WIF";
-                            subtitle: @tr("a private key from another wallet");
-                            selected: OnboardingImport.source-sel == 1;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingImport.source-selected(1);
-                            }
-                        }
-
-                        source-xpub := KitListRow {
-                            title: "xpub";
-                            subtitle: @tr("watch-only — can see balances, cannot send");
-                            selected: OnboardingImport.source-sel == 2;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingImport.source-selected(2);
-                            }
-                        }
-
-
-                        // P7-W3: the fourth source — a Raptoreum Core
-                        // `wallet.dat` file (plain or encrypted, with its own
-                        // password field). Its fields
-                        // are the dump row's (shared) plus its own password.
-                        source-dat := KitListRow {
-                            title: @tr("Core wallet file");
-                            subtitle: @tr("Raptoreum Core's wallet.dat");
-                            selected: OnboardingImport.source-sel == 3;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingImport.source-selected(3);
-                            }
-                        }
-
-                        // Only the picked source's field is in play. The dump
-                        // is a PATH field (Core reads it) with, under it, a
-                        // "Choose dump file…" button (P6-X145) that opens the
-                        // system's Open dialog — the backup form's
-                        // `choose-requested` pattern: a chosen file fills the
-                        // field (it stays editable), a cancel changes nothing,
-                        // the button and the field lock while the dialog is
-                        // up. Each is an `if` block, not a `visible:` element:
-                        // a hidden element keeps its layout slot (and its
-                        // spacing), so two phantom KitField rows pushed
-                        // "Import wallet" below the fold at 1024×700 (P5-V
-                        // F7); an absent `if` block takes no space at all —
-                        // the err-t pattern below. The ids stay (the tests
-                        // look the fields up while their row is picked).
-                        // P7-W3: the row serves BOTH file sources — the dump
-                        // file and the Core wallet file (the card's "the
-                        // dump source's file row, same component"): one path
-                        // field (the shared `dump-path`), the Choose button
-                        // (its filter follows the picked source in the VM),
-                        // and — for the wallet only — the close-Core line.
+                        // P6-X165: the typed path field is gone — the file
+                        // comes only from the system's Open dialog (the
+                        // backup form's `choose-requested` pattern,
+                        // P6-X145): a cancel changes nothing, the button
+                        // locks while the dialog is up. Under the button,
+                        // one read-only line — the picked file's NAME (the
+                        // full path is its accessible description, read
+                        // out by screen readers), "No file chosen" before a
+                        // pick. `dump-path` stays in the global (the
+                        // dialog's answer writes it; the VM and the tests
+                        // read it). An `if` block, not a `visible:`
+                        // element: an absent block takes no space at all —
+                        // the err-t pattern (the old phantom KitField rows
+                        // pushed "Import wallet" below the fold, P5-V F7).
+                        // P7-W3: the row serves BOTH file sources — the
+                        // dump file and the Core wallet file (same
+                        // component): the Choose button's filter follows
+                        // the picked source in the VM, and — for the
+                        // wallet only — the close-Core line.
                         if OnboardingImport.source-sel == 0 || OnboardingImport.source-sel == 3 : dump-row := VerticalLayout {
                             width: parent.width;
                             spacing: Theme.s2;
                             cross-axis-alignment: center;
-
-                            dump-field := KitField {
-                                // P7-W3: the label follows the picked source
-                                // (the field is shared by the two rows).
-                                label: OnboardingImport.source-sel == 3 ? @tr("wallet.dat file path") : @tr("dumpwallet file path");
-                                value <=> OnboardingImport.dump-path;
-                                // The row exists only for the two file
-                                // sources, so the line binds straight.
-                                error: OnboardingImport.source-error;
-                                // P6-X145 / P7-W3: set from Rust
-                                // (`cfg!(windows)`): `C:\path\to\dump.txt` /
-                                // `C:\path\to\wallet.dat` on Windows, the
-                                // `/path/…` twins elsewhere. Not
-                                // translated: a path, not a sentence.
-                                placeholder: OnboardingImport.source-sel == 3 ? OnboardingImport.dat-placeholder : OnboardingImport.dump-placeholder;
-                                // P6-X145: the dialog is open — the field is
-                                // locked until the answer lands.
-                                disabled: OnboardingImport.choose-busy;
-                                width: parent.width;
-                                property<int> focus-seq: OnboardingImport.source-focus-seq;
-                                changed focus-seq => {
-                                    dump-field.focus();
-                                    root.reveal(dump-field.absolute-position.y, dump-field.height);
-                                }
-                                edited => { OnboardingImport.source-edited(); }
-                                submitted => { root.submit(); }
-                            }
 
                             // P7-W3: the line before the button — always
                             // shown for the wallet source (never for the
@@ -484,10 +433,10 @@ export component OnboardingImportScreen inherits FocusScope {
                                 accessible-label: self.text;
                             }
 
-                            // P6-X145: "Choose dump file…" (or "Choose wallet
-                            // file…", P7-W3) — secondary, left-aligned (the
-                            // restore form's Choose row), only while one of
-                            // the file sources is picked.
+                            // P6-X145: "Choose dump file…" (or "Choose
+                            // wallet file…", P7-W3) — secondary, left-
+                            // aligned (the restore form's Choose row), only
+                            // while one of the file sources is picked.
                             HorizontalLayout {
                                 alignment: start;
                                 width: parent.width;
@@ -500,6 +449,40 @@ export component OnboardingImportScreen inherits FocusScope {
                                         OnboardingImport.choose-requested();
                                     }
                                 }
+                            }
+
+                            // P6-X165: the read-only line under the button.
+                            dump-file-t := Text {
+                                text: OnboardingImport.dump-file-name == ""
+                                    ? @tr("No file chosen")
+                                    : OnboardingImport.dump-file-name;
+                                color: OnboardingImport.dump-file-name == ""
+                                    ? Theme.muted
+                                    : Theme.text;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                width: parent.width;
+                                accessible-role: AccessibleRole.text;
+                                // The full path is the accessible
+                                // description (screen readers); the label
+                                // on screen is the name (or "No file
+                                // chosen").
+                                accessible-label: OnboardingImport.dump-file-name == ""
+                                    ? @tr("No file chosen")
+                                    : OnboardingImport.dump-path;
+                            }
+
+                            // The picked source's field error (the field
+                            // itself is gone, P6-X165): the red line stands
+                            // in the row where KitField's used to.
+                            if OnboardingImport.source-error != "" : Text {
+                                text: OnboardingImport.source-error;
+                                color: Theme.danger;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                width: parent.width;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: self.text;
                             }
                         }
 

@@ -767,6 +767,9 @@ msgstr "Kopier transaksjons-ID"
 msgid "Copy {}"
 msgstr "Kopier {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Gjenoppretting fra Core-lommebokfil"
+
 msgid "Core wallet file"
 msgstr "Core-lommebokfil"
 
@@ -967,6 +970,9 @@ msgstr "Laster ned et forhåndsvisningsbilde fra IPFS-gatewayen bare når du åp
 
 msgid "Dropped"
 msgstr "Fjernet"
+
+msgid "Dump File Import"
+msgstr "Import av dumpfil"
 
 msgid "Dump file"
 msgstr "Dumpfil"
@@ -1307,11 +1313,8 @@ msgstr "Hvis du mister denne lommebokfilen og ikke har noen sikkerhetskopi av de
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Hvis du slår dette av, kan alle ved denne datamaskinen sende mens lommeboken er ulåst."
 
-msgid "Import a dump file"
-msgstr "Importer en dumpfil"
-
-msgid "Import a private key"
-msgstr "Importer en privat nøkkel"
+msgid "Import a Key or Wallet"
+msgstr "Importer en nøkkel eller lommebok"
 
 msgid "Import a wallet"
 msgstr "Importer en lommebok"
@@ -1766,6 +1769,9 @@ msgstr "Det er ikke valgt noe aktivum"
 msgid "No assets yet"
 msgstr "Ingen aktiva ennå"
 
+msgid "No file chosen"
+msgstr "Ingen fil valgt"
+
 msgid "No file chosen yet."
 msgstr "Ingen fil er valgt ennå."
 
@@ -2075,6 +2081,9 @@ msgstr "Prioritet · {} sat/vB"
 msgid "Private"
 msgstr "Privat"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import av privat nøkkel (WIF)"
+
 msgid "Private mode note"
 msgstr "Merknad om privat modus"
 
@@ -2092,6 +2101,9 @@ msgstr "RTM-overskudd på {} sats lagt til gebyret (uten vekslepenger)"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-sikkerhetskopi"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite-sikkerhetskopifil"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite kunne ikke lese innstillingsfilen (gui.toml): {}."
@@ -2201,20 +2213,11 @@ msgstr "Tilbakestill nettverksinnstillinger"
 msgid "Restore"
 msgstr "Gjenopprett"
 
-msgid "Restore a wallet"
-msgstr "Gjenopprett en lommebok"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Gjenopprettingen ble avbrutt. Gjenopprettingsordene du skrev inn, er fjernet fra skjemaet"
 
-msgid "Restore from a Core wallet file"
-msgstr "Gjenopprett fra en Core-lommebokfil"
-
 msgid "Restore from a backup file"
 msgstr "Gjenopprett fra en sikkerhetskopi"
-
-msgid "Restore from words"
-msgstr "Gjenopprett med gjenopprettingsord"
 
 msgid "Restore progress"
 msgstr "Fremdrift for gjenoppretting"
@@ -2323,6 +2326,12 @@ msgstr "Sikkerhet"
 
 msgid "See all"
 msgstr "Se alle"
+
+msgid "Seed Word Restore"
+msgstr "Gjenoppretting med gjenopprettingsord"
+
+msgid "Seed word restore"
+msgstr "Gjenopprett med gjenopprettingsord"
 
 msgid "Send a future"
 msgstr "Send en tidslåst betaling"
@@ -3440,6 +3449,9 @@ msgstr "Advarsel: Noen utganger var under grensen du valgte for sammenslåing. H
 msgid "Warning: {}"
 msgstr "Advarsel: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import av xpub (bare visning)"
+
 msgid "Watch-only notice"
 msgstr "Merknad om lommebok for kun visning"
 
@@ -3679,9 +3691,6 @@ msgstr "lukk panelet"
 
 msgid "draft is stale"
 msgstr "utkastet er utdatert"
-
-msgid "dumpwallet file path"
-msgstr "Filsti til dumpwallet-filen"
 
 msgid "e.g. main"
 msgstr "f.eks. hoved"
@@ -3974,6 +3983,9 @@ msgstr "subnett"
 msgid "subnets"
 msgstr "subnett"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "den krypterte sikkerhetskopifilen som Verktøy lager"
+
 msgid "the name contains a control character"
 msgstr "navnet inneholder et kontrolltegn"
 
@@ -4036,9 +4048,6 @@ msgstr "venter på bekreftelse"
 
 msgid "waiting for confirmation time"
 msgstr "venter på bekreftelsestidspunkt"
-
-msgid "wallet.dat file path"
-msgstr "Filsti til wallet.dat-filen"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "kun visning — kan se saldoer, kan ikke sende"

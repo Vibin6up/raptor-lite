@@ -755,6 +755,9 @@ msgstr "Kopiera transaktions-ID"
 msgid "Copy {}"
 msgstr "Kopiera {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Återställning från Core-plånboksfil"
+
 msgid "Core wallet file"
 msgstr "Core-plånboksfil"
 
@@ -955,6 +958,9 @@ msgstr "Hämtar en förhandsvisningsbild från IPFS-gatewayen endast när du öp
 
 msgid "Dropped"
 msgstr "Borttagen"
+
+msgid "Dump File Import"
+msgstr "Import av dumpfil"
 
 msgid "Dump file"
 msgstr "Dumpfil"
@@ -1295,11 +1301,8 @@ msgstr "Om du förlorar plånboksfilen och saknar en säkerhetskopia av den går
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Om du stänger av detta kan vem som helst vid den här datorn skicka medan plånboken är olåst."
 
-msgid "Import a dump file"
-msgstr "Importera en dumpfil"
-
-msgid "Import a private key"
-msgstr "Importera en privat nyckel"
+msgid "Import a Key or Wallet"
+msgstr "Importera en nyckel eller plånbok"
 
 msgid "Import a wallet"
 msgstr "Importera en plånbok"
@@ -1754,6 +1757,9 @@ msgstr "Ingen tillgång vald"
 msgid "No assets yet"
 msgstr "Inga tillgångar ännu"
 
+msgid "No file chosen"
+msgstr "Ingen fil vald"
+
 msgid "No file chosen yet."
 msgstr "Ingen fil vald ännu."
 
@@ -2063,6 +2069,9 @@ msgstr "Prioritet · {} sat/vB"
 msgid "Private"
 msgstr "Privat"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import av privat nyckel (WIF)"
+
 msgid "Private mode note"
 msgstr "Information om privat läge"
 
@@ -2080,6 +2089,9 @@ msgstr "RTM-överskott på {} sats absorberades i avgiften (utan växelbelopp)"
 
 msgid "Raptor Lite backup"
 msgstr "Säkerhetskopia för Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite-säkerhetskopia"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite kunde inte läsa inställningsfilen (gui.toml): {}."
@@ -2189,20 +2201,11 @@ msgstr "Återställ nätverksinställningar"
 msgid "Restore"
 msgstr "Återställ"
 
-msgid "Restore a wallet"
-msgstr "Återställ en plånbok"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Återställningen avbröts. Återställningsorden du matade in rensades"
 
-msgid "Restore from a Core wallet file"
-msgstr "Återställ från en Core-plånboksfil"
-
 msgid "Restore from a backup file"
 msgstr "Återställ från en säkerhetskopia"
-
-msgid "Restore from words"
-msgstr "Återställ med återställningsord"
 
 msgid "Restore progress"
 msgstr "Återställningsförlopp"
@@ -2314,6 +2317,12 @@ msgstr "Säkerhet"
 
 msgid "See all"
 msgstr "Visa alla"
+
+msgid "Seed Word Restore"
+msgstr "Återställning med återställningsord"
+
+msgid "Seed word restore"
+msgstr "Återställ med återställningsord"
 
 msgid "Send"
 msgstr "Skicka"
@@ -3434,6 +3443,9 @@ msgstr "Varning: Vissa utgångar låg under gränsen du valde för konsolidering
 msgid "Warning: {}"
 msgstr "Varning: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import av xpub (endast bevakning)"
+
 msgid "Watch-only notice"
 msgstr "Information om bevakningsläget"
 
@@ -3670,9 +3682,6 @@ msgstr "stäng dialogrutan"
 
 msgid "draft is stale"
 msgstr "utkastet är inaktuellt"
-
-msgid "dumpwallet file path"
-msgstr "sökväg till dumpwallet-filen"
 
 msgid "e.g. main"
 msgstr "t.ex. huvud"
@@ -3962,6 +3971,9 @@ msgstr "delnät"
 msgid "subnets"
 msgstr "delnät"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "den krypterade säkerhetskopian som Verktyg skapar"
+
 msgid "the name contains a control character"
 msgstr "namnet innehåller ett styrtecken"
 
@@ -4024,9 +4036,6 @@ msgstr "väntar på bekräftelse"
 
 msgid "waiting for confirmation time"
 msgstr "väntar på tidpunkten för bekräftelsen"
-
-msgid "wallet.dat file path"
-msgstr "sökväg till wallet.dat-filen"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "endast bevakning – du kan se saldon men inte skicka"

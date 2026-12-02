@@ -826,23 +826,79 @@ const WELCOME: Page = Page {
     bar: "OnboardingWelcomeScreen::welcome-bar",
 };
 
-/// Welcome's last choice (the fourth button).
+/// Welcome's last choice (the third button, since P6-X165).
 fn welcome_last() -> Last {
-    Last::Label("Restore from a backup file".into())
+    Last::Label("Import a Key or Wallet".into())
 }
 
-/// P6-X59 (rc.1 polish item 3, `app-*` / `onboarding-welcome-*-480x360`): at
-/// the 480x360 minimum Welcome's content is taller than the window, so the
-/// bar shows and a pointer scroll brings the fourth choice, "Restore from a
-/// backup file", fully into view. Red before: no Flickable and no bar (rc.1
-/// cut the button off at the bottom).
+/// P6-X59 (rc.1 polish item 3, `app-*` / `onboarding-welcome-*-480x360`),
+/// retargeted by P6-X165: with exactly three choices, Welcome's content
+/// FITS the 480x360 minimum window — the three buttons and the language row
+/// are all fully in view unscrolled — but just barely: the bottom padding
+/// puts the content a few pixels over the window, so the bar still shows
+/// beside the Flickable, and a pointer scroll moves its thumb to the bottom
+/// of the track with every element still fully in view (the last choice,
+/// "Import a Key or Wallet", among them). Red before: no Flickable and no
+/// bar (rc.1 cut a button off at the bottom).
 #[test]
-fn welcome_shows_the_bar_and_scrolls_to_the_backup_file_choice_at_the_minimum_window() {
+fn welcome_fits_at_the_minimum_window_and_the_bar_reaches_its_bottom() {
     let (app, _vm) = app_on(Screen::OnboardingWelcome, MIN);
-    assert_bar_and_last_reachable(&app, &WELCOME, &welcome_last(), MIN);
+    let flick = by_id(&app, WELCOME.flick).expect("the Flickable");
+    let fr = Rect::of(&flick);
+
+    // Every element fits unscrolled (the P6-X59 "must fit" contract).
+    let ids = [
+        "OnboardingWelcomeScreen::create-btn",
+        "OnboardingWelcomeScreen::restore-btn",
+        "OnboardingWelcomeScreen::import-choose-btn",
+        "OnboardingWelcomeScreen::language-select",
+    ];
+    for id in ids {
+        let el = by_id(&app, id).unwrap_or_else(|| panic!("{id} is on screen"));
+        let er = Rect::of(&el);
+        assert!(
+            er.inside(&fr),
+            "{id} ({er:?}) is fully inside the viewport ({fr:?}) unscrolled"
+        );
+    }
+
+    // The bottom padding overflows a few pixels: the bar shows, the thumb
+    // at the top of its track; a pointer scroll moves it to the bottom,
+    // and every element stays fully in view.
+    let bar = by_id(&app, WELCOME.bar).unwrap_or_else(|| {
+        panic!(
+            "{} shows at {MIN:?}: the content overflows a few pixels (viewport {fr:?})",
+            WELCOME.bar
+        )
+    });
+    let br = Rect::of(&bar);
+    assert!(
+        (br.y - fr.y).abs() < 1.0 && (br.h - fr.h).abs() < 1.0 && br.h > 0.0,
+        "the bar spans the Flickable's viewport (bar {br:?}, viewport {fr:?})"
+    );
+    assert!(
+        (thumb(&bar).y - br.y).abs() < 1.0,
+        "the thumb starts at the top of its track"
+    );
+    wheel_to_end(&flick, &bar);
+    for id in ids {
+        let el =
+            by_id(&app, id).unwrap_or_else(|| panic!("{id} is on screen after the pointer scroll"));
+        let er = Rect::of(&el);
+        assert!(
+            er.inside(&Rect::of(&flick)),
+            "{id} ({er:?}) is fully inside the viewport ({:?}) after the pointer scroll",
+            Rect::of(&flick)
+        );
+    }
+    let (t, b) = (thumb(&bar), Rect::of(&bar));
+    assert!(
+        (t.bottom() - b.bottom()).abs() < 1.0,
+        "the thumb rests at the bottom of its track (thumb {t:?}, track {b:?})"
+    );
 }
 
-/// P6-X59: at 1024x700 Welcome fits — no bar, all four choices in view — and
+/// P6-X59: at 1024x700 Welcome fits — no bar, all three choices in view — and
 /// stays centred in the window as before (the gap above the mark equals the
 /// gap below the language list, the column's last line since P6-L0).
 #[test]

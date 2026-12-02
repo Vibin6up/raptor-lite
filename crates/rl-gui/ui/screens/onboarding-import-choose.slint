@@ -1,0 +1,156 @@
+// Onboarding — Import a Key or Wallet (P6-X165): the chooser page between
+// the welcome screen's "Import a Key or Wallet" button and the import form.
+// One row per source type — each in its own title and subtitle, already
+// translated — plus the Raptor Lite backup file. A row opens its page: a
+// type's page is the import screen entered on that source (the VM's
+// `import_selected`), the backup file the backup-restore screen (whose
+// Back now comes back here). Back and Escape return to Welcome.
+//
+// Layout + bindings only (PLAN §7): the picks are forward navigation — the
+// VM pushes the routes (src/vm/mod.rs's wire()); Escape pops back here.
+// Keyboard: the rows are Tab stops in visual order; Space/Return on a
+// focused row opens it (KitListRow's own key handling).
+import { Theme } from "../theme.slint";
+import { KitButton, KitListRow, KitScrollbar } from "../components/kit.slint";
+import { AutoLock } from "../components/auto-lock.slint";
+
+/// The import-chooser screen's view state (the VM wires the callbacks to
+/// router pushes — there is nothing else to show: the choice IS the screen).
+export global OnboardingImportChoose {
+    // A source row was picked: the import form opens on that source
+    // (0 = dump file, 1 = WIF, 2 = xpub, 3 = the Core wallet file).
+    callback source-selected(n: int);
+    // The Raptor Lite backup file: the backup-restore screen (P6-V26b).
+    callback backup-selected;
+    // The Back button (Escape too, through the router): back to Welcome.
+    callback cancel-requested;
+}
+
+export component OnboardingImportChooseScreen inherits FocusScope {
+    // Window focus lands here while this screen is shown; it forwards to
+    // the first row (the rows follow one another in Tab, visual order).
+    forward-focus: source-wif;
+    // P6-W31 (left from V28): the root is no Tab stop of its own (it drew
+    // no ring); focus() still forwards to the first control.
+    focus-on-tab-navigation: false;
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    // The content scrolls at the 480x360 minimum (the welcome screen's
+    // Flickable + scrollbar pattern, P6-X59): the column is at least the
+    // viewport's height, so where it fits (1024x700) it stays centred and
+    // the bar hides.
+    choose-flick := Flickable {
+        flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
+        width: parent.width;
+        height: parent.height;
+        // No horizontal scroll: the viewport width is the content width.
+        content-width: self.width;
+        content-height: choose-col.height;
+
+        choose-col := VerticalLayout {
+            // By name: inside a Flickable `parent` is its viewport (1.18.1).
+            width: choose-flick.width;
+            height: max(self.preferred-height, choose-flick.height);
+            y: 0;
+            alignment: center;
+            cross-axis-alignment: stretch;
+            padding: Theme.s5;
+            spacing: Theme.s4;
+
+            title-t := Text {
+                text: @tr("Import a Key or Wallet");
+                color: Theme.text;
+                font-size: Theme.t-page;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            rows := VerticalLayout {
+                // Explicit width = the content area (the layout's s5 padding
+                // does not apply to explicitly-sized children in 1.18.1 —
+                // the welcome screen's choices inset the same way).
+                width: parent.width - Theme.s5 * 2;
+                spacing: Theme.s3;
+                height: self.preferred-height;
+
+                // The five pages, in the card's order. Each row is the
+                // type's own title and subtitle (already translated — the
+                // strings the import form's source rows wore, now gone
+                // from it, P6-X165).
+                source-wif := KitListRow {
+                    title: "WIF";
+                    subtitle: @tr("a private key from another wallet");
+                    width: parent.width;
+                    clicked => {
+                        OnboardingImportChoose.source-selected(1);
+                    }
+                }
+
+                source-core := KitListRow {
+                    title: @tr("Core wallet file");
+                    subtitle: @tr("Raptoreum Core's wallet.dat");
+                    width: parent.width;
+                    clicked => {
+                        OnboardingImportChoose.source-selected(3);
+                    }
+                }
+
+                source-dump := KitListRow {
+                    title: @tr("Dump file");
+                    subtitle: @tr("Raptoreum Core dumpwallet output");
+                    width: parent.width;
+                    clicked => {
+                        OnboardingImportChoose.source-selected(0);
+                    }
+                }
+
+                source-xpub := KitListRow {
+                    title: "xpub";
+                    subtitle: @tr("watch-only — can see balances, cannot send");
+                    width: parent.width;
+                    clicked => {
+                        OnboardingImportChoose.source-selected(2);
+                    }
+                }
+
+                // The backup file is not an import source — it opens the
+                // backup-restore screen (its Back comes back here).
+                source-backup := KitListRow {
+                    title: @tr("Raptor Lite backup file");
+                    subtitle: @tr("the encrypted backup file Tools makes");
+                    width: parent.width;
+                    clicked => {
+                        OnboardingImportChoose.backup-selected();
+                    }
+                }
+            }
+
+            back-btn := KitButton {
+                text: @tr("Back");
+                secondary: true;
+                clicked => {
+                    OnboardingImportChoose.cancel-requested();
+                }
+            }
+        }
+    }
+
+    // The kit scrollbar at the screen's right edge, level with the
+    // viewport, shown only while the column is taller than it (the
+    // welcome screen's bar).
+    choose-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: choose-flick.y;
+        viewport-height: choose-flick.height;
+        content-height: choose-flick.content-height;
+        viewport-y <=> choose-flick.content-y;
+    }
+}

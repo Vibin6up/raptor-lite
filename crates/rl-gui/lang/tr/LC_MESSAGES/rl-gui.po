@@ -767,6 +767,9 @@ msgstr "İşlem kimliğini kopyala"
 msgid "Copy {}"
 msgstr "Kopyala: {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Core cüzdan dosyasından geri yükleme"
+
 msgid "Core wallet file"
 msgstr "Core cüzdan dosyası"
 
@@ -970,6 +973,9 @@ msgstr "Yalnızca bir varlığı açtığınızda IPFS ağ geçidinden önizleme
 
 msgid "Dropped"
 msgstr "Kaldırıldı"
+
+msgid "Dump File Import"
+msgstr "Döküm dosyası içe aktarma"
 
 msgid "Dump file"
 msgstr "Döküm dosyası"
@@ -1313,11 +1319,8 @@ msgstr "Bu cüzdan dosyasını kaybederseniz ve dosyanın yedeği yoksa, yeni bi
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Bu ayarı kapatırsanız, cüzdanın kilidi açıkken bu bilgisayarı kullanan herkes gönderim yapabilir."
 
-msgid "Import a dump file"
-msgstr "Döküm dosyasını içe aktar"
-
-msgid "Import a private key"
-msgstr "Özel anahtarı içe aktar"
+msgid "Import a Key or Wallet"
+msgstr "Anahtar veya cüzdan içe aktar"
 
 msgid "Import a wallet"
 msgstr "Cüzdanı içe aktar"
@@ -1769,6 +1772,9 @@ msgstr "Varlık seçilmedi"
 msgid "No assets yet"
 msgstr "Henüz varlık yok"
 
+msgid "No file chosen"
+msgstr "Dosya seçilmedi"
+
 msgid "No file chosen yet."
 msgstr "Henüz dosya seçilmedi."
 
@@ -2081,6 +2087,9 @@ msgstr "Öncelik · {} sat/vB"
 msgid "Private"
 msgstr "Gizli"
 
+msgid "Private Key (WIF) Import"
+msgstr "Özel anahtar (WIF) içe aktarma"
+
 msgid "Private mode note"
 msgstr "Gizli mod notu"
 
@@ -2098,6 +2107,9 @@ msgstr "Para üstü oluşturulmadığı için {} sat RTM fazlası ücrete eklend
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite yedeği"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite yedek dosyası"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite ayarlar dosyasını (gui.toml) okuyamadı: {}."
@@ -2210,20 +2222,11 @@ msgstr "Ağ ayarlarını sıfırla"
 msgid "Restore"
 msgstr "Geri yükle"
 
-msgid "Restore a wallet"
-msgstr "Cüzdanı geri yükle"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Geri yükleme iptal edildi — girilen kurtarma kelimeleri temizlendi"
 
-msgid "Restore from a Core wallet file"
-msgstr "Core cüzdan dosyasından geri yükle"
-
 msgid "Restore from a backup file"
 msgstr "Yedek dosyasından geri yükle"
-
-msgid "Restore from words"
-msgstr "Kurtarma kelimelerinden geri yükle"
 
 msgid "Restore progress"
 msgstr "Geri yükleme ilerlemesi"
@@ -2329,6 +2332,12 @@ msgstr "Güvenlik"
 
 msgid "See all"
 msgstr "Tümünü gör"
+
+msgid "Seed Word Restore"
+msgstr "Kurtarma kelimeleriyle geri yükleme"
+
+msgid "Seed word restore"
+msgstr "Kurtarma kelimeleriyle geri yükle"
 
 msgid "Send"
 msgstr "Gönder"
@@ -3455,6 +3464,9 @@ msgstr "Uyarı: Bazı çıktılar seçtiğiniz birleştirme eşiğinin altınday
 msgid "Warning: {}"
 msgstr "Uyarı: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Yalnızca izleme xpub içe aktarma"
+
 msgid "Watch-only notice"
 msgstr "Yalnızca izleme bildirimi"
 
@@ -3694,9 +3706,6 @@ msgstr "paneli kapat"
 
 msgid "draft is stale"
 msgstr "taslak artık güncel değil"
-
-msgid "dumpwallet file path"
-msgstr "dumpwallet dosya yolu"
 
 msgid "e.g. main"
 msgstr "örn. ana"
@@ -3989,6 +3998,9 @@ msgstr "alt ağ"
 msgid "subnets"
 msgstr "alt ağlar"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "Araçlar'ın oluşturduğu şifreli yedek dosyası"
+
 msgid "the name contains a control character"
 msgstr "ad bir kontrol karakteri içeriyor"
 
@@ -4051,9 +4063,6 @@ msgstr "onay bekleniyor"
 
 msgid "waiting for confirmation time"
 msgstr "Onay zamanı bekleniyor"
-
-msgid "wallet.dat file path"
-msgstr "wallet.dat dosya yolu"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "yalnızca izleme — bakiyeleri görebilir, ödeme gönderemez"

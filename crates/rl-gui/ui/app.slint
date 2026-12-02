@@ -23,6 +23,8 @@ import { OnboardingWelcomeScreen } from "screens/onboarding-welcome.slint"; // P
 export { OnboardingWelcome } from "screens/onboarding-welcome.slint"; // the VM reaches it (P5-FX-002a)
 import { OnboardingRestoreBackupScreen } from "screens/onboarding-restore-backup.slint"; // P6-V26b
 export { OnboardingRestoreBackup } from "screens/onboarding-restore-backup.slint"; // P6-V26b
+import { OnboardingImportChooseScreen } from "screens/onboarding-import-choose.slint"; // P6-X165
+export { OnboardingImportChoose } from "screens/onboarding-import-choose.slint"; // P6-X165
 import { Palette } from "std-widgets.slint";
 import { LockScreen } from "screens/lock.slint";
 export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
@@ -270,6 +272,8 @@ export component App inherits Window {
         else if (Router.route == 21) { tools-screen.focus-sheet(); }
         // P6-AS9a: the create-asset form's first field (its root's forward-focus).
         else if (Router.route == 25) { asset-create-screen.focus-first(); }
+        // P6-X165: the import chooser — its root's forward-focus (the WIF row).
+        else if (Router.route == 26) { onboarding-import-choose-screen.focus(); }
         // P6-X118: the scan notice on Home (its route and the notice can come in
         // either order).
         else if (scan-notice.shown) { scan-notice.focus-ok(); }
@@ -432,6 +436,9 @@ export component App inherits Window {
         // P6-AS9a: the create-asset form (route 25 — a task screen off Assets, like
         // the asset detail: no rail; the strip stays so Home and lock work).
         asset-create-screen := AssetCreateScreen { visible: Router.route == 25; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        // P6-X165: the import chooser (route 26 — an onboarding screen like
+        // route 22: no rail, no top strip).
+        onboarding-import-choose-screen := OnboardingImportChooseScreen { visible: Router.route == 26; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
         // P6-V10 (findings 016 / 011): the permanent top strip — Menu (a rail
         // screen below the breakpoint: it opens the rail's list as an overlay,

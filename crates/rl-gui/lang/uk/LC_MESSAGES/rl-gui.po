@@ -767,6 +767,9 @@ msgstr "Копіювати ідентифікатор транзакції"
 msgid "Copy {}"
 msgstr "Копіювати {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Відновлення з файлу гаманця Core"
+
 msgid "Core wallet file"
 msgstr "Файл гаманця Core"
 
@@ -970,6 +973,9 @@ msgstr "Завантажує зображення для прев’ю зі шл
 
 msgid "Dropped"
 msgstr "Відкинуто"
+
+msgid "Dump File Import"
+msgstr "Імпорт файлу дампа"
 
 msgid "Dump file"
 msgstr "Файл дампа"
@@ -1316,11 +1322,8 @@ msgstr "Якщо ви втратите файл цього гаманця і н�
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Якщо вимкнути цю опцію, будь-хто з доступом до цього комп’ютера зможе надсилати кошти, доки гаманець розблоковано."
 
-msgid "Import a dump file"
-msgstr "Імпортувати файл дампа"
-
-msgid "Import a private key"
-msgstr "Імпортувати приватний ключ"
+msgid "Import a Key or Wallet"
+msgstr "Імпортувати ключ або гаманець"
 
 msgid "Import a wallet"
 msgstr "Імпортувати гаманець"
@@ -1781,6 +1784,9 @@ msgstr "Не вибрано актив"
 msgid "No assets yet"
 msgstr "Активів ще немає"
 
+msgid "No file chosen"
+msgstr "Файл не вибрано"
+
 msgid "No file chosen yet."
 msgstr "Файл ще не обрано."
 
@@ -2093,6 +2099,9 @@ msgstr "Пріоритет · {} sat/vB"
 msgid "Private"
 msgstr "Приватний"
 
+msgid "Private Key (WIF) Import"
+msgstr "Імпорт приватного ключа (WIF)"
+
 msgid "Private mode note"
 msgstr "Примітка про приватний режим"
 
@@ -2110,6 +2119,9 @@ msgstr "Надлишок RTM ({} сатоші) додано до комісії.
 
 msgid "Raptor Lite backup"
 msgstr "Резервна копія Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Файл резервної копії Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite не може прочитати файл налаштувань (gui.toml): {}."
@@ -2219,20 +2231,11 @@ msgstr "Скинути налаштування мережі"
 msgid "Restore"
 msgstr "Відновити"
 
-msgid "Restore a wallet"
-msgstr "Відновити гаманець"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Відновлення скасовано. Поля зі словами відновлення очищено"
 
-msgid "Restore from a Core wallet file"
-msgstr "Відновити з файлу гаманця Core"
-
 msgid "Restore from a backup file"
 msgstr "Відновити з файлу резервної копії"
-
-msgid "Restore from words"
-msgstr "Відновити за словами відновлення"
 
 msgid "Restore progress"
 msgstr "Хід відновлення"
@@ -2338,6 +2341,12 @@ msgstr "Безпека"
 
 msgid "See all"
 msgstr "Переглянути все"
+
+msgid "Seed Word Restore"
+msgstr "Відновлення за сід-фразою"
+
+msgid "Seed word restore"
+msgstr "Відновити за сід-фразою"
 
 msgid "Send"
 msgstr "Надіслати"
@@ -3464,6 +3473,9 @@ msgstr "Попередження. Деякі виходи мають суму, �
 msgid "Warning: {}"
 msgstr "Попередження: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Імпорт xpub лише для перегляду"
+
 msgid "Watch-only notice"
 msgstr "Примітка про режим перегляду"
 
@@ -3703,9 +3715,6 @@ msgstr "закрити панель"
 
 msgid "draft is stale"
 msgstr "чернетка застаріла"
-
-msgid "dumpwallet file path"
-msgstr "Шлях до файлу dumpwallet"
 
 msgid "e.g. main"
 msgstr "напр. main"
@@ -3989,6 +3998,9 @@ msgstr "підмережа"
 msgid "subnets"
 msgstr "підмережі"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "зашифрований файл резервної копії з розділу «Інструменти»"
+
 msgid "the name contains a control character"
 msgstr "назва містить керувальний символ"
 
@@ -4051,9 +4063,6 @@ msgstr "очікування підтвердження"
 
 msgid "waiting for confirmation time"
 msgstr "очікування даних про час підтвердження"
-
-msgid "wallet.dat file path"
-msgstr "Шлях до файлу wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "лише для перегляду — показує баланси й не дає надсилати кошти"

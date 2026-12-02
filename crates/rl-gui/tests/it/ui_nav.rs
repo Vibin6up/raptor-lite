@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{
-    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+    AccessibleRole, ElementHandle, ElementRoot, init_no_event_loop, mock_elapsed_time,
 };
 use rl_core::Txid;
 use rl_core::api::{TxStatus, TxSummary};
@@ -212,25 +212,43 @@ fn see_all_opens_activity_and_escape_returns() {
 fn welcome_screen_opens_create_restore_import() {
     // A wallet-less start routes to the welcome screen (bootstrap's first
     // route) — its three choices are forward navigation; Escape pops back.
+    // P6-X165: exactly three buttons, in this order; the four import-type
+    // choices and the backup choice live on the chooser page now.
     let (app, _vm) = setup_at(Screen::OnboardingWelcome, 1024, 700);
-    let choices: [(&str, Screen); 4] = [
+    // P6-X165: exactly three buttons, in the owner's order (traversal order
+    // is visual order; the language selector is a combobox, not a button).
+    let order: Vec<String> = app
+        .as_ref()
+        .root_element()
+        .query_descendants()
+        .match_predicate(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .find_all()
+        .iter()
+        .map(|e| e.accessible_label().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "Create a new wallet",
+            "Seed word restore",
+            "Import a Key or Wallet"
+        ],
+        "the welcome shows exactly its three buttons, in the owner's order"
+    );
+    let choices: [(&str, Screen); 3] = [
         ("Create a new wallet", Screen::OnboardingCreate),
-        ("Restore from words", Screen::OnboardingRestore),
-        ("Import a private key", Screen::OnboardingImport),
-        ("Import a dump file", Screen::OnboardingImport),
+        ("Seed word restore", Screen::OnboardingRestore),
+        ("Import a Key or Wallet", Screen::OnboardingImportChoose),
     ];
     for (label, screen) in choices {
         by_label(app.as_ref(), label, AccessibleRole::Button)
             .mock_single_click(PointerEventButton::Left);
         pump();
-        assert_eq!(app.get_route_mirror(), screen.discriminant(), "{label}");
-        // P6-X139: each import choice opens the form on its own source row.
-        let source = app.global::<rl_gui::OnboardingImport>().get_source_sel();
-        match label {
-            "Import a private key" => assert_eq!(source, 1, "the key field shows"),
-            "Import a dump file" => assert_eq!(source, 0, "the file field shows"),
-            _ => {}
-        }
+        assert_eq!(
+            app.get_route_mirror(),
+            screen.discriminant(),
+            "{label} opens its screen"
+        );
         assert!(
             app.get_can_go_back_mirror(),
             "{screen:?}: under the welcome"
@@ -243,16 +261,30 @@ fn welcome_screen_opens_create_restore_import() {
             "{screen:?}: Escape back to the welcome screen"
         );
     }
+    // The old Welcome buttons are gone (they opened the import form / the
+    // backup screen directly; the chooser page replaces them).
+    for gone in [
+        "Import a private key",
+        "Import a dump file",
+        "Restore from a Core wallet file",
+        "Restore from a backup file",
+    ] {
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), gone).count(),
+            0,
+            "\"{gone}\" is no longer on the welcome screen"
+        );
+    }
 }
 
-/// P6-R14 F1: the other import button starts a fresh form; the same one
-/// again keeps what was typed.
+/// P6-R14 F1, retargeted by P6-X165: the chooser's row starts a fresh form;
+/// the same one again keeps what was typed.
 #[test]
-fn the_other_import_button_starts_its_own_form() {
+fn the_other_import_row_starts_its_own_form() {
     let (app, vm) = setup_at(Screen::OnboardingWelcome, 1024, 1200);
     let g = app.global::<rl_gui::OnboardingImport>();
     let pick = |label: &str| {
-        by_label(app.as_ref(), label, AccessibleRole::Button)
+        by_label(app.as_ref(), label, AccessibleRole::ListItem)
             .mock_single_click(PointerEventButton::Left);
         pump();
     };
@@ -260,21 +292,36 @@ fn the_other_import_button_starts_its_own_form() {
         escape(&app);
         pump();
     };
-    pick("Import a dump file");
-    for (label, text) in [
-        ("Wallet name", "main"),
-        ("dumpwallet file path", "/tmp/dump.txt"),
-    ] {
-        by_label(app.as_ref(), label, AccessibleRole::TextInput).set_accessible_value(text);
-    }
+    by_label(
+        app.as_ref(),
+        "Import a Key or Wallet",
+        AccessibleRole::Button,
+    )
+    .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImportChoose.discriminant(),
+        "the button opens the chooser"
+    );
+    pick("Dump file");
+    by_label(app.as_ref(), "Wallet name", AccessibleRole::TextInput).set_accessible_value("main");
+    // The dump path's only way in now: the dialog's answer (the field is
+    // gone; its write into the global is the P6-X145 path).
+    g.set_dump_path(slint::SharedString::from("/tmp/dump.txt"));
     pump();
     vm.lock().unwrap().onboarding_import_mut().mode_selected(0);
     back();
-    pick("Import a dump file");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingImportChoose.discriminant(),
+        "Escape came back to the chooser"
+    );
+    pick("Dump file");
     assert_eq!(g.get_dump_path(), "/tmp/dump.txt");
     assert_eq!(g.get_mode_sel(), 0);
     back();
-    pick("Import a private key");
+    pick("WIF");
     assert_eq!(g.get_mode_sel(), 1, "Fast again");
     assert_eq!(g.get_dump_path(), "");
     assert_eq!(g.get_name(), "main", "the name stays");

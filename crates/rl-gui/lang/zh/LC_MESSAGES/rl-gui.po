@@ -767,6 +767,9 @@ msgstr "复制交易 ID"
 msgid "Copy {}"
 msgstr "复制 {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Core 钱包文件恢复"
+
 msgid "Core wallet file"
 msgstr "Core 钱包文件"
 
@@ -970,6 +973,9 @@ msgstr "仅在打开资产时，从 IPFS 网关下载预览图片。"
 
 msgid "Dropped"
 msgstr "已丢弃"
+
+msgid "Dump File Import"
+msgstr "转储文件导入"
 
 msgid "Dump file"
 msgstr "转储文件"
@@ -1316,11 +1322,8 @@ msgstr "如果您丢失此钱包文件且没有备份，发送到新地址的币
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "如果关闭此选项，只要钱包处于解锁状态，任何能操作这台电脑的人都可以发送资金。"
 
-msgid "Import a dump file"
-msgstr "导入转储文件"
-
-msgid "Import a private key"
-msgstr "导入私钥"
+msgid "Import a Key or Wallet"
+msgstr "导入密钥或钱包"
 
 msgid "Import a wallet"
 msgstr "导入钱包"
@@ -1781,6 +1784,9 @@ msgstr "未选择资产"
 msgid "No assets yet"
 msgstr "暂无资产"
 
+msgid "No file chosen"
+msgstr "未选择文件"
+
 msgid "No file chosen yet."
 msgstr "尚未选择文件。"
 
@@ -2096,6 +2102,9 @@ msgstr "优先 · {} sat/vB"
 msgid "Private"
 msgstr "隐私"
 
+msgid "Private Key (WIF) Import"
+msgstr "私钥 (WIF) 导入"
+
 msgid "Private mode note"
 msgstr "隐私模式说明"
 
@@ -2113,6 +2122,9 @@ msgstr "剩余的 RTM（{} sats）已计入手续费，本笔交易无找零。"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite 备份"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite 备份文件"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite 无法读取其设置文件 (gui.toml)：{}。"
@@ -2225,20 +2237,11 @@ msgstr "重置网络设置"
 msgid "Restore"
 msgstr "恢复"
 
-msgid "Restore a wallet"
-msgstr "恢复钱包"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "恢复已取消，输入的助记词已清除"
 
-msgid "Restore from a Core wallet file"
-msgstr "从 Core 钱包文件恢复"
-
 msgid "Restore from a backup file"
 msgstr "从备份文件恢复"
-
-msgid "Restore from words"
-msgstr "从助记词恢复"
 
 msgid "Restore progress"
 msgstr "恢复进度"
@@ -2344,6 +2347,12 @@ msgstr "安全"
 
 msgid "See all"
 msgstr "查看全部"
+
+msgid "Seed Word Restore"
+msgstr "助记词恢复"
+
+msgid "Seed word restore"
+msgstr "用助记词恢复"
 
 msgid "Send"
 msgstr "发送"
@@ -3470,6 +3479,9 @@ msgstr "警告：部分输出低于您选择的合并阈值。若要完成合并
 msgid "Warning: {}"
 msgstr "警告：{}"
 
+msgid "Watch-Only xpub Import"
+msgstr "仅观察 xpub 导入"
+
 msgid "Watch-only notice"
 msgstr "仅观察提示"
 
@@ -3709,9 +3721,6 @@ msgstr "关闭面板"
 
 msgid "draft is stale"
 msgstr "草稿已过期"
-
-msgid "dumpwallet file path"
-msgstr "dumpwallet 文件路径"
 
 msgid "e.g. main"
 msgstr "例如 main"
@@ -4004,6 +4013,9 @@ msgstr "子网"
 msgid "subnets"
 msgstr "子网"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "由“工具”创建的加密备份文件"
+
 msgid "the name contains a control character"
 msgstr "名称包含控制字符"
 
@@ -4066,9 +4078,6 @@ msgstr "等待确认"
 
 msgid "waiting for confirmation time"
 msgstr "等待获取确认时间"
-
-msgid "wallet.dat file path"
-msgstr "wallet.dat 文件路径"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "仅观察 — 可查看余额，无法发送"

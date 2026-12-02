@@ -1,0 +1,34 @@
+# P6-X165 — welcome three buttons; each import type gets its own page.
+# Stacked on swarm/p6-x164 (P6-X160 trims + P6-X164 Cancel fix): the X160/X164
+# files below are train's diff vs main (the gate diffs against
+# merge-base(main, HEAD)), listed per the P3-H5-F1 / P6-X145 precedent.
+.cards/P6-X160.owns
+.cards/P6-X164.owns
+.cards/P6-X165.owns
+Cargo.lock
+Cargo.toml
+THIRD_PARTY_LICENSES.html
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/tests/it/docs_labels.rs
+crates/rl-gui/tests/it/journeys.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/ui_dirty_flags.rs
+crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_nav.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-import-choose.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+deps-allowlist.toml
+docs/USER-GUIDE.md
+crates/rl-gui/lang/*/LC_MESSAGES/rl-gui.po

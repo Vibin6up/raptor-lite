@@ -761,6 +761,9 @@ msgstr "Sao chép ID giao dịch"
 msgid "Copy {}"
 msgstr "Sao chép {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Khôi phục từ tệp ví Core"
+
 msgid "Core wallet file"
 msgstr "Tệp ví Core"
 
@@ -964,6 +967,9 @@ msgstr "Tải xuống hình ảnh xem trước từ cổng IPFS chỉ khi bạn 
 
 msgid "Dropped"
 msgstr "Bị loại"
+
+msgid "Dump File Import"
+msgstr "Nhập tệp xuất ví"
 
 msgid "Dump file"
 msgstr "Tệp xuất ví"
@@ -1310,11 +1316,8 @@ msgstr "Nếu mất tệp ví này mà không có bản sao lưu, bạn sẽ m�
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Nếu tắt tùy chọn này, bất kỳ ai sử dụng máy tính này đều có thể gửi tiền khi ví đang mở khóa."
 
-msgid "Import a dump file"
-msgstr "Nhập tệp xuất ví"
-
-msgid "Import a private key"
-msgstr "Nhập khóa riêng tư"
+msgid "Import a Key or Wallet"
+msgstr "Nhập khóa hoặc ví"
 
 msgid "Import a wallet"
 msgstr "Nhập ví"
@@ -1772,6 +1775,9 @@ msgstr "Chưa chọn tài sản"
 msgid "No assets yet"
 msgstr "Chưa có tài sản"
 
+msgid "No file chosen"
+msgstr "Chưa chọn tệp"
+
 msgid "No file chosen yet."
 msgstr "Chưa chọn tệp nào."
 
@@ -2084,6 +2090,9 @@ msgstr "Ưu tiên · {} sat/vB"
 msgid "Private"
 msgstr "Riêng tư"
 
+msgid "Private Key (WIF) Import"
+msgstr "Nhập khóa riêng tư (WIF)"
+
 msgid "Private mode note"
 msgstr "Ghi chú chế độ riêng tư"
 
@@ -2101,6 +2110,9 @@ msgstr "Phần RTM dư {} sats đã được gộp vào phí (không có tiền 
 
 msgid "Raptor Lite backup"
 msgstr "Bản sao lưu Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Tệp sao lưu Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite không thể đọc tệp cài đặt (gui.toml): {}."
@@ -2210,20 +2222,11 @@ msgstr "Đặt lại cài đặt mạng"
 msgid "Restore"
 msgstr "Khôi phục"
 
-msgid "Restore a wallet"
-msgstr "Khôi phục ví"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Đã hủy khôi phục — các từ khôi phục bạn nhập đã được xóa"
 
-msgid "Restore from a Core wallet file"
-msgstr "Khôi phục từ tệp ví Core"
-
 msgid "Restore from a backup file"
 msgstr "Khôi phục từ tệp sao lưu"
-
-msgid "Restore from words"
-msgstr "Khôi phục bằng cụm từ khôi phục"
 
 msgid "Restore progress"
 msgstr "Tiến độ khôi phục"
@@ -2329,6 +2332,12 @@ msgstr "Bảo mật"
 
 msgid "See all"
 msgstr "Xem tất cả"
+
+msgid "Seed Word Restore"
+msgstr "Khôi phục bằng cụm từ khôi phục"
+
+msgid "Seed word restore"
+msgstr "Khôi phục bằng cụm từ khôi phục"
 
 msgid "Send"
 msgstr "Gửi"
@@ -3455,6 +3464,9 @@ msgstr "Cảnh báo: Một số đầu ra có giá trị thấp hơn ngưỡng g
 msgid "Warning: {}"
 msgstr "Cảnh báo: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Nhập xpub chỉ xem"
+
 msgid "Watch-only notice"
 msgstr "Thông báo chỉ xem"
 
@@ -3694,9 +3706,6 @@ msgstr "đóng hộp thoại"
 
 msgid "draft is stale"
 msgstr "bản nháp đã lỗi thời"
-
-msgid "dumpwallet file path"
-msgstr "Đường dẫn tệp dumpwallet"
 
 msgid "e.g. main"
 msgstr "Ví dụ: ví chính"
@@ -3977,6 +3986,9 @@ msgstr "mạng con"
 msgid "subnets"
 msgstr "các mạng con"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "tệp sao lưu đã mã hóa do Công cụ tạo"
+
 msgid "the name contains a control character"
 msgstr "tên chứa ký tự điều khiển"
 
@@ -4039,9 +4051,6 @@ msgstr "đang chờ xác nhận"
 
 msgid "waiting for confirmation time"
 msgstr "đang chờ thông tin về thời điểm xác nhận"
-
-msgid "wallet.dat file path"
-msgstr "Đường dẫn tệp wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "chỉ xem — có thể xem số dư, không thể gửi"

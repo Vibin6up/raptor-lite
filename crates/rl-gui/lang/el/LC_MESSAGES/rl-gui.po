@@ -767,6 +767,9 @@ msgstr "Αντιγραφή αναγνωριστικού συναλλαγής"
 msgid "Copy {}"
 msgstr "Αντιγραφή {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Επαναφορά από αρχείο πορτοφολιού του Core"
+
 msgid "Core wallet file"
 msgstr "Αρχείο πορτοφολιού του Core"
 
@@ -970,6 +973,9 @@ msgstr "Λαμβάνει μια εικόνα προεπισκόπησης από
 
 msgid "Dropped"
 msgstr "Αφαιρέθηκε"
+
+msgid "Dump File Import"
+msgstr "Εισαγωγή αρχείου dump"
 
 msgid "Dump file"
 msgstr "Αρχείο dump"
@@ -1313,11 +1319,8 @@ msgstr "Αν χάσετε αυτό το αρχείο πορτοφολιού κα
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Αν απενεργοποιήσετε αυτή την επιλογή, όποιος έχει πρόσβαση σε αυτόν τον υπολογιστή μπορεί να κάνει αποστολές όσο το πορτοφόλι είναι ξεκλειδωμένο."
 
-msgid "Import a dump file"
-msgstr "Εισαγωγή αρχείου dump"
-
-msgid "Import a private key"
-msgstr "Εισαγωγή ιδιωτικού κλειδιού"
+msgid "Import a Key or Wallet"
+msgstr "Εισαγωγή κλειδιού ή πορτοφολιού"
 
 msgid "Import a wallet"
 msgstr "Εισαγωγή πορτοφολιού"
@@ -1778,6 +1781,9 @@ msgstr "Δεν έχει επιλεγεί περιουσιακό στοιχείο
 msgid "No assets yet"
 msgstr "Δεν υπάρχουν περιουσιακά στοιχεία ακόμα"
 
+msgid "No file chosen"
+msgstr "Δεν επιλέχθηκε αρχείο"
+
 msgid "No file chosen yet."
 msgstr "Δεν έχει επιλεγεί αρχείο ακόμα."
 
@@ -2090,6 +2096,9 @@ msgstr "Προτεραιότητα · {} sat/vB"
 msgid "Private"
 msgstr "Ιδιωτική"
 
+msgid "Private Key (WIF) Import"
+msgstr "Εισαγωγή ιδιωτικού κλειδιού (WIF)"
+
 msgid "Private mode note"
 msgstr "Σημείωση ιδιωτικής λειτουργίας"
 
@@ -2107,6 +2116,9 @@ msgstr "Το πλεόνασμα των {} sats σε RTM προστέθηκε σ�
 
 msgid "Raptor Lite backup"
 msgstr "Αντίγραφο ασφαλείας Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Αρχείο αντιγράφου ασφαλείας του Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Το Raptor Lite δεν μπόρεσε να διαβάσει το αρχείο ρυθμίσεων (gui.toml): {}."
@@ -2216,20 +2228,11 @@ msgstr "Επαναφορά ρυθμίσεων δικτύου"
 msgid "Restore"
 msgstr "Επαναφορά"
 
-msgid "Restore a wallet"
-msgstr "Επαναφορά πορτοφολιού"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Η επαναφορά ακυρώθηκε — οι λέξεις ανάκτησης αφαιρέθηκαν από τη φόρμα"
 
-msgid "Restore from a Core wallet file"
-msgstr "Επαναφορά από αρχείο πορτοφολιού του Core"
-
 msgid "Restore from a backup file"
 msgstr "Επαναφορά από αρχείο αντιγράφου ασφαλείας"
-
-msgid "Restore from words"
-msgstr "Επαναφορά από λέξεις ανάκτησης"
 
 msgid "Restore progress"
 msgstr "Πρόοδος επαναφοράς"
@@ -2332,6 +2335,12 @@ msgstr "Ασφάλεια"
 
 msgid "See all"
 msgstr "Προβολή όλων"
+
+msgid "Seed Word Restore"
+msgstr "Επαναφορά με λέξεις ανάκτησης"
+
+msgid "Seed word restore"
+msgstr "Επαναφορά με λέξεις ανάκτησης"
 
 msgid "Send"
 msgstr "Αποστολή"
@@ -3458,6 +3467,9 @@ msgstr "Προειδοποίηση: Ορισμένες έξοδοι ήταν κ�
 msgid "Warning: {}"
 msgstr "Προειδοποίηση: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Εισαγωγή xpub μόνο για παρακολούθηση"
+
 msgid "Watch-only notice"
 msgstr "Ειδοποίηση για τη λειτουργία παρακολούθησης"
 
@@ -3697,9 +3709,6 @@ msgstr "κλείσιμο παραθύρου"
 
 msgid "draft is stale"
 msgstr "το σχέδιο είναι παλιό"
-
-msgid "dumpwallet file path"
-msgstr "Διαδρομή αρχείου dumpwallet"
 
 msgid "e.g. main"
 msgstr "π.χ. κύριο"
@@ -3989,6 +3998,9 @@ msgstr "υποδίκτυο"
 msgid "subnets"
 msgstr "υποδίκτυα"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "το κρυπτογραφημένο αρχείο αντιγράφου ασφαλείας που δημιουργούν τα Εργαλεία"
+
 msgid "the name contains a control character"
 msgstr "το όνομα περιέχει χαρακτήρα ελέγχου"
 
@@ -4051,9 +4063,6 @@ msgstr "αναμονή για επιβεβαίωση"
 
 msgid "waiting for confirmation time"
 msgstr "αναμονή για την ώρα επιβεβαίωσης"
-
-msgid "wallet.dat file path"
-msgstr "Διαδρομή αρχείου wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "μόνο παρακολούθηση — προβολή υπολοίπων, χωρίς αποστολή"

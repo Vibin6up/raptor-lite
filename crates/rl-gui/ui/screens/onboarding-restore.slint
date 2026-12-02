@@ -172,13 +172,15 @@ export component OnboardingRestoreScreen inherits FocusScope {
         spacing: Theme.s3;
 
         title-t := Text {
-            text: @tr("Restore a wallet");
+            // P6-X165: the welcome button reads "Seed word restore" — the
+            // screen title matches it.
+            text: @tr("Seed Word Restore");
             color: Theme.text;
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
             accessible-role: AccessibleRole.text;
-            accessible-label: @tr("Restore a wallet");
+            accessible-label: self.text;
         }
 
         // The steps scroll in a small window (min 480×360): the Flickable
