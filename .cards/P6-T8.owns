@@ -125,6 +125,7 @@ crates/rl-gui/tests/it/ui_components.rs
 crates/rl-gui/tests/it/ui_dirty_flags.rs
 crates/rl-gui/tests/it/ui_focus.rs
 crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_lang.rs
 crates/rl-gui/tests/it/ui_nav.rs
 crates/rl-gui/tests/it/ui_onboarding_create.rs
 crates/rl-gui/tests/it/ui_onboarding_import.rs
