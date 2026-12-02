@@ -858,7 +858,8 @@ struct ScanSession {
     /// P6-X157-f1: the session's cursor into [`FOLLOWED_FORKS`] and the
     /// lowest fork read from it that lies above the scanner's reach (the
     /// session's headers are a copy taken at its start, so it must not scan
-    /// up to that fork; see [`LiveNet::forked_under`]).
+    /// up to that fork; see [`LiveNet::forked_under`]). P6-X157-f2: the
+    /// drive in which its reach passes that fork hands nothing and ends it.
     forks: ForkWatch,
 }
 
@@ -878,6 +879,12 @@ impl ForkWatch {
             seen: followed_forks_len(),
             ahead: None,
         }
+    }
+
+    /// P6-X157-f2: the fork read so far that a scanner which has asked for
+    /// blocks up to `reach` has reached, if any.
+    fn reached(&self, reach: u64) -> Option<u64> {
+        self.ahead.filter(|&fork| fork <= reach)
     }
 }
 
@@ -5003,7 +5010,11 @@ impl LiveNet {
                         banned_endpoints(sess.scanner.bans(), &sess.peer_eps),
                         &mut sess.bans_persisted,
                     );
-                    if matches!(&outcome, Ok(b) if !b.done) {
+                    // P6-X157-f2: nor a session whose drive a fork ended
+                    // (see `drive_batch`): the next batch starts a new one.
+                    if matches!(&outcome, Ok(b) if !b.done)
+                        && sess.forks.reached(sess.scanner.reach()).is_none()
+                    {
                         slot.set(Some(sess));
                     }
                     outcome
@@ -5050,6 +5061,8 @@ impl LiveNet {
     /// reach (a tip reorg far ahead of a long scan) keeps the session: none
     /// of the replaced blocks was asked for. It is kept in mind, and the
     /// session ends at the first boundary where its reach has passed it.
+    /// P6-X157-f2: the drive in which the reach passes it checks again
+    /// before its close, and then hands nothing (see [`Self::drive_batch`]).
     fn forked_under(sess: &mut ScanSession) -> Option<u64> {
         {
             let forks = FOLLOWED_FORKS
@@ -5062,9 +5075,7 @@ impl LiveNet {
             }
             sess.forks.seen = forks.len();
         }
-        sess.forks
-            .ahead
-            .filter(|&fork| fork <= sess.scanner.reach())
+        sess.forks.reached(sess.scanner.reach())
     }
 
     /// Drive the open batch to its boundary: step the scanner until the
@@ -5076,6 +5087,9 @@ impl LiveNet {
     /// blocks.)
     fn drive_batch(&self, sess: &mut ScanSession) -> Result<LiveScanBatch, LiveError> {
         let mut count = HeldCount::default();
+        // P6-X157-f2: the frontier the drive starts at (the last batch's
+        // `scanned`, or the session's start - 1).
+        let from = sess.frontier;
         loop {
             // The sink borrows `sess.events` mutably, so it is scoped to
             // the step — the borrow ends with the block, before the
@@ -5127,6 +5141,32 @@ impl LiveNet {
                 || blocks_done >= SCAN_PERSIST_BLOCKS
                 || count.capped(&sess.events, sess.frontier)
             {
+                // P6-X157-f2: a fork kept "ahead" at the boundary that the
+                // reach passed in this drive (or one followed meanwhile, at
+                // or below the reach): the peers may have served the
+                // replaced blocks, and the close would hand their txs (all
+                // of them, when the held-back ones fill the batch) or report
+                // a frontier above the fork (after a burst). The session
+                // ends here and hands nothing from this drive: the next
+                // batch starts a new session at `from + 1` over the new
+                // chain, which delivers every height from there again (what
+                // the session's later passes did below `from` is rl-core's
+                // growth floor, as after a peer error).
+                if let Some(fork) = Self::forked_under(sess) {
+                    eprintln!(
+                        "live scan: the headers followed a fork at {fork}, inside the scan's reach {}: \
+                         this batch is dropped and the scan starts again from {}",
+                        sess.scanner.reach(),
+                        from + 1
+                    );
+                    return Ok(LiveScanBatch {
+                        scanned: from,
+                        events: Vec::new(),
+                        withheld: Vec::new(),
+                        banned: Vec::new(),
+                        done: false,
+                    });
+                }
                 return Ok(self.close_batch(sess, done));
             }
             // P6-X107: a peer that says nothing lets no batch complete, so
@@ -5987,8 +6027,9 @@ impl LiveNet {
                 return Err(e);
             }
         };
-        let done = batch.done;
-        Ok((batch, (!done).then_some(sess)))
+        // P6-X157-f2: a first drive a fork ended leaves no session either.
+        let keep = !batch.done && sess.forks.reached(sess.scanner.reach()).is_none();
+        Ok((batch, keep.then_some(sess)))
     }
 
     /// P4F-15 (finding 031): the mempool phase's shared header index
@@ -12766,6 +12807,9 @@ mod tests {
         due: usize,
         hold: Option<u64>,
         held: Option<bool>,
+        /// P6-X157-f2: when not 0, `hold` waits instead until the peer is
+        /// asked for a height at or above this one, and comes behind it.
+        hold_until: u64,
         blind: bool,
         pending: std::collections::VecDeque<ScanMessage>,
         log: OrderLog,
@@ -12791,6 +12835,7 @@ mod tests {
                 due: 0,
                 hold: None,
                 held: None,
+                hold_until: 0,
                 blind: false,
                 pending: std::collections::VecDeque::new(),
                 log: log.clone(),
@@ -12864,6 +12909,13 @@ mod tests {
                 }
                 self.queue(h, pushes);
             }
+            if self.hold_until > 0
+                && heights.iter().any(|&h| h >= self.hold_until)
+                && let Some(h) = self.hold.take()
+                && let Some(pushes) = self.held.take()
+            {
+                self.queue(h, pushes);
+            }
             if heights.contains(&tip) {
                 self.blind = false;
             }
@@ -12893,6 +12945,7 @@ mod tests {
         fn next_message(&mut self) -> Option<ScanMessage> {
             self.polls += 1;
             if self.pending.is_empty()
+                && self.hold_until == 0
                 && let Some(h) = self.hold.take()
                 && let Some(pushes) = self.held.take()
             {
@@ -13276,5 +13329,166 @@ mod tests {
             "a fork inside the reach ends the session"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-X157-f2 (case b of the review): the first batch is closed by the
+    /// event cap inside the scanner's first block range, so its boundary
+    /// keeps a fork just above the reach. In the next drive the front range
+    /// completes without closing the batch, the window moves on and the
+    /// reach passes the fork, while a hole at 600 (served only behind the
+    /// first request above the fork) holds the frontier; then the frontier
+    /// bursts past the fork. The close would hand the txs of the replaced
+    /// blocks and report a height above the fork; the drive hands nothing
+    /// above it, reports nothing above it, and the session is not handed on.
+    #[test]
+    fn x157_f2_a_drive_that_passes_a_fork_hands_nothing_above_it() {
+        const N: u64 = 6000;
+        const HOLE: u64 = 600;
+        let dir = repro_temp_dir("x157f2-drive");
+        let (key, h) = x157_key(27);
+        let mut extras = vec![Vec::new(); N as usize];
+        let mut always = HashSet::new();
+        for at in 1..=300u64 {
+            for i in 0..20u32 {
+                let t = repro_make_tx(50_000_000 + (at as u32) * 100 + i);
+                always.insert(t.txid());
+                extras[(at - 1) as usize].push(t);
+            }
+        }
+        for at in (10..=N).step_by(10) {
+            extras[(at - 1) as usize].push(repro_receive_tx(32_000_000 + at as u32, h));
+        }
+        let (blocks, by_txid) = repro_chain_extras(N, 1, &extras);
+        let always = Arc::new(always);
+        let watch = WatchSet {
+            hash160s: vec![h],
+            outpoints: Vec::new(),
+            pubkeys: vec![key.clone()],
+        };
+        // The first window: MAX_INFLIGHT_BATCHES ranges of BATCH_SIZE.
+        let fork = 4 * crate::scan::scanner::BATCH_SIZE + 1;
+        let log = OrderLog::default();
+        let peers = (0..2)
+            .map(|i| {
+                let mut p = OrderPeer::new(i, &blocks, &by_txid, &key, &log);
+                p.always = Arc::clone(&always);
+                p.hold = Some(HOLE);
+                p.hold_until = fork;
+                Box::new(p) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let (net, mut sess) = x157_session(&dir, &blocks, peers, &watch);
+        let first = net.drive_batch(&mut sess).unwrap();
+        assert!(
+            !first.done
+                && (HOLE - SCAN_PERSIST_BLOCKS..crate::scan::scanner::BATCH_SIZE)
+                    .contains(&first.scanned),
+            "the cap closes the first batch inside the first range, less than a batch \
+             below the hole (at {})",
+            first.scanned
+        );
+        assert_eq!(
+            sess.scanner.reach() + 1,
+            fork,
+            "the fork lies just above the reach"
+        );
+        note_followed_fork(&dir, fork);
+        assert_eq!(
+            LiveNet::forked_under(&mut sess),
+            None,
+            "the fork lies ahead of the reach"
+        );
+        let b = net.drive_batch(&mut sess).unwrap();
+        assert!(
+            sess.scanner.reach() >= fork && sess.frontier > fork,
+            "the drive passes the fork (reach {}, frontier {})",
+            sess.scanner.reach(),
+            sess.frontier
+        );
+        let above: Vec<u64> = b
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx { height, .. } if *height > fork => Some(*height),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            above.is_empty(),
+            "txs of the replaced blocks were handed: {above:?}"
+        );
+        assert!(
+            !b.done && b.scanned <= fork,
+            "scanned {} is above the fork {fork}",
+            b.scanned
+        );
+        assert!(
+            sess.forks.reached(sess.scanner.reach()).is_some(),
+            "the session is not handed on"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-X157-f2: the same through `scan_batch`. A fork inside the reach of
+    /// the session in the slot ends it at the next boundary: a new session
+    /// (new dials) scans on from the same point. A fork just above the new
+    /// session's reach keeps it until a drive passes the fork: that batch
+    /// hands nothing, reports no progress and leaves no session behind.
+    /// Nothing is missed in the end.
+    #[test]
+    fn x157_f2_scan_batch_drops_a_session_the_fork_reached() {
+        let mut rig = SwitchRig::new("x157f2-batch", &[(A, Some(QUICK)), (B, Some(QUICK))]);
+        let peek = || {
+            SCAN_SESSION.with(|slot| {
+                let sess = slot.take();
+                let seen = sess
+                    .as_ref()
+                    .map(|s| (s.frontier, s.scanner.reach(), s.store_dir.clone()));
+                slot.set(sess);
+                seen
+            })
+        };
+        assert!(!rig.batch());
+        let (frontier, reach, dir) = peek().expect("a session in the slot");
+        assert!(reach > frontier + 5, "reach {reach}, frontier {frontier}");
+        let dials = rig.dials().len();
+        note_followed_fork(&dir, frontier + 5);
+        let start = rig.next;
+        assert!(!rig.batch());
+        assert!(
+            rig.dials().len() > dials,
+            "a new session dials its peers: {:?}",
+            rig.dials()
+        );
+        assert!(
+            rig.next > start,
+            "and scans on from {start} (next {})",
+            rig.next
+        );
+
+        let (_, reach, _) = peek().expect("the new session in the slot");
+        note_followed_fork(&dir, reach + 1);
+        let mut ended = false;
+        for _ in 0..20 {
+            let (start, handed) = (rig.next, rig.handed.len());
+            if rig.batch() {
+                break;
+            }
+            if peek().is_none() {
+                assert_eq!(
+                    rig.next, start,
+                    "the batch the fork ended shows no progress"
+                );
+                assert!(
+                    rig.handed[handed..].is_empty(),
+                    "it handed {:?}",
+                    &rig.handed[handed..]
+                );
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended, "a drive past the fork ends the session");
+        rig.finish();
     }
 }
