@@ -9,7 +9,7 @@ versions we support, and what is in and out of scope.
 
 | Version line | Supported |
 |---|---|
-| **1.0.x** (current line — `1.0.0-rc.2` as of this writing; see README) | Yes — security fixes are released for the 1.0.x line |
+| **1.0.x** (current line — `1.0.0` as of this writing; see README) | Yes — security fixes are released for the 1.0.x line |
 | Pre-release builds before the 1.0 line | No |
 
 ## Reporting a vulnerability

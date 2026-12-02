@@ -219,7 +219,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rl-p2p"
-version = "1.0.0-rc.2"
+version = "1.0.0"
 dependencies = [
  "rl-primitives",
  "serde",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "rl-primitives"
-version = "1.0.0-rc.2"
+version = "1.0.0"
 dependencies = [
  "secp256k1",
 ]

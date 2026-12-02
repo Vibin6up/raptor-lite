@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "rl-electrum"
-version = "1.0.0-rc.2"
+version = "1.0.0"
 dependencies = [
  "rl-primitives",
  "serde_json",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "rl-primitives"
-version = "1.0.0-rc.2"
+version = "1.0.0"
 dependencies = [
  "secp256k1",
 ]

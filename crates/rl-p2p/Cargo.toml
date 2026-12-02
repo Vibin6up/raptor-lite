@@ -15,7 +15,7 @@ tokio-socks = { workspace = true }
 # allowlisted; see .cards/P2-A1-2.owns).
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.2" }
+rl-primitives = { path = "../rl-primitives", version = "1.0.0" }
 
 [lints]
 workspace = true

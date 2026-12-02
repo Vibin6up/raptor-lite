@@ -22,28 +22,28 @@ rand = { workspace = true }
 # cargo-deny bans wildcard deps; a bare path dep reads as one — pin the
 # workspace version explicitly (all members share it via version.workspace;
 # a version bump updates every internal pin, or `cargo metadata` fails).
-rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.2" }
+rl-primitives = { path = "../rl-primitives", version = "1.0.0" }
 # P2-B4-1: the wallet-lane crates this runtime drives (PLAN §4.3 layering:
 # rl-core → rl-wallet + rl-store).
-rl-wallet = { path = "../rl-wallet", version = "1.0.0-rc.2" }
-rl-store = { path = "../rl-store", version = "1.0.0-rc.2" }
+rl-wallet = { path = "../rl-wallet", version = "1.0.0" }
+rl-store = { path = "../rl-store", version = "1.0.0" }
 # B1 exposes the raw connection for wallet-lane CRUD (rl-store db.rs);
 # rusqlite is the allowlisted workspace dep B1 pins — no new external crate.
 rusqlite = { workspace = true }
 # P4-B4-1 contract change: Settings carries ServicesSettings (§6.10); the
 # layering edge rl-core → rl-services is §4.3.
-rl-services = { path = "../rl-services", version = "1.0.0-rc.2" }
+rl-services = { path = "../rl-services", version = "1.0.0" }
 # P5-C1-1: `check_words` maps rl-wallet's KeyError::Mnemonic(bip39::Error)
 # onto the api's WordError — names the error type directly. Already in the
 # tree (rl-wallet) and allowlisted since P0-01: no lock churn.
 bip39 = { workspace = true }
 # P3-B3-2: the broadcast network side (PLAN §5.9). rl-core wraps it behind
 # its Broadcaster trait; layering allows rl-core → rl-spv (xtask deps-check).
-rl-spv = { path = "../rl-spv", version = "1.0.0-rc.2" }
+rl-spv = { path = "../rl-spv", version = "1.0.0" }
 # P4-A1-3: the verified-Electrum fast restore (PLAN §5.11) runs inside the
 # scan phase; rl-core → rl-electrum sits on rl-primitives like rl-spv does.
 # P4-A3 reuses it for the resolver's rung 2 (a proven `VerifiedEntry`).
-rl-electrum = { path = "../rl-electrum", version = "1.0.0-rc.2" }
+rl-electrum = { path = "../rl-electrum", version = "1.0.0" }
 # P4-A3: the JSON the resolver's explorer step (rung 3) parses — the body is
 # fetched over rl-services' client, parsed here (workspace dep, allowlisted).
 serde_json = { workspace = true }
@@ -65,12 +65,12 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-
 # same allowlisted crate rl-electrum's transport already uses.
 tokio-rustls = { workspace = true }
 # P3-B3-2: the ledger test helper feeds funding txs (B1's store).
-rl-wallet = { path = "../rl-wallet", version = "1.0.0-rc.2" }
+rl-wallet = { path = "../rl-wallet", version = "1.0.0" }
 # P6-W34: rl-store's test-only KDF run counter for send_change's
 # one_kdf_run_per_send (dev builds only: release builds never compile it in).
-rl-store = { path = "../rl-store", version = "1.0.0-rc.2", features = ["test-support"] }
+rl-store = { path = "../rl-store", version = "1.0.0", features = ["test-support"] }
 # P3-B3-2: wire types the ledger test helper constructs (RawTx & co).
-rl-primitives = { path = "../rl-primitives", version = "1.0.0-rc.2" }
+rl-primitives = { path = "../rl-primitives", version = "1.0.0" }
 # P4-A3-F1: the live node-RPC probe (examples/asset_meta_live.rs) POSTs
 # JSON-RPC to the LOCAL node — a dev-only client, not a service endpoint, so
 # it never leaves rl-core's normal graph (decision 3: `cargo tree -p rl-core

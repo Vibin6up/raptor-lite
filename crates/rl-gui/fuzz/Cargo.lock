@@ -1755,6 +1755,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -3475,12 +3477,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5d126d72eb017f10b302e73bdeca446bea405ee449af4d9e7866d6b082d83e"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
- "jiff-core 1.0.1",
- "jiff-static 1.0.1",
+ "jiff-core 1.1.0",
+ "jiff-static 1.1.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -3500,9 +3502,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b46a105a9874634dd96231021526bf24ca04955a5998c59a9c7666e634b7b8"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
 ]
@@ -3521,11 +3523,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0127e9bde3c6130d6169e7d8d68676e4be69c4bf7573c308b6f960a5089c428"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
 dependencies = [
- "jiff-core 1.0.1",
+ "jiff-core 1.1.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -4203,11 +4205,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
 ]
 
 [[package]]
@@ -4436,7 +4440,7 @@ dependencies = [
  "objc2-link-presentation",
  "objc2-quartz-core 0.2.2",
  "objc2-symbols",
- "objc2-uniform-type-identifiers",
+ "objc2-uniform-type-identifiers 0.2.2",
  "objc2-user-notifications",
 ]
 
@@ -4463,6 +4467,16 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-uniform-type-identifiers"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -4851,6 +4865,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pollster"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
+
+[[package]]
 name = "poly1305"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5012,9 +5032,6 @@ name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-dependencies = [
- "image",
-]
 
 [[package]]
 name = "quick-error"
@@ -5400,6 +5417,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "rfd"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4b9d4857b10297ffb0f64cae711e983a7aeaee561848d56d429d3858bd8ed93"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "js-sys",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
+ "percent-encoding",
+ "pollster",
+ "raw-window-handle",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "web-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5424,16 +5469,18 @@ dependencies = [
 
 [[package]]
 name = "rl-bls"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "dash-pkc",
 ]
 
 [[package]]
 name = "rl-core"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bip39",
+ "bitcoin",
+ "rand 0.10.4",
  "rl-electrum",
  "rl-primitives",
  "rl-services",
@@ -5445,12 +5492,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "zeroize",
 ]
 
 [[package]]
 name = "rl-electrum"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "rl-primitives",
  "serde_json",
@@ -5462,19 +5510,21 @@ dependencies = [
 
 [[package]]
 name = "rl-ghostrider"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "rl-gui"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "image",
+ "jiff 1.1.0",
  "png",
  "qrcode",
+ "rfd",
  "rl-core",
  "slint",
  "slint-build",
@@ -5495,7 +5545,7 @@ dependencies = [
 
 [[package]]
 name = "rl-p2p"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "rl-primitives",
  "serde",
@@ -5507,14 +5557,14 @@ dependencies = [
 
 [[package]]
 name = "rl-primitives"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "secp256k1",
 ]
 
 [[package]]
 name = "rl-services"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -5524,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "rl-spv"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bitcoin",
  "rand 0.10.4",
@@ -5544,7 +5594,7 @@ dependencies = [
 
 [[package]]
 name = "rl-store"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "bitcoin",
@@ -5552,13 +5602,15 @@ dependencies = [
  "rand 0.10.4",
  "rusqlite",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "zeroize",
 ]
 
 [[package]]
 name = "rl-wallet"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
+ "aes",
  "bip39",
  "bitcoin",
  "rand 0.10.4",
@@ -6034,7 +6086,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jiff 1.0.1",
+ "jiff 1.1.0",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -6165,6 +6217,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

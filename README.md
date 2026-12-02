@@ -3,7 +3,7 @@
 A fast, light, self-verifying desktop wallet for the Raptoreum (RTM) network.
 Rust core, Slint UI, light-client (SPV) sync over P2P with ChainLock verification.
 
-Status: **1.0.0-rc.2** — release candidate; see [CHANGELOG.md](CHANGELOG.md).
+Status: **1.0.0**; see [CHANGELOG.md](CHANGELOG.md).
 
 - User guide: [docs/USER-GUIDE.md](docs/USER-GUIDE.md) (install, first run, restore, send, assets, settings, troubleshooting, CLI reference)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
