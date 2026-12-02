@@ -48,6 +48,12 @@ pub use crate::second_factor::SecondFactorSetup;
 /// `rl_wallet::ledger::FINALITY_DEPTH` (6).
 pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;
 
+/// Confirmations before a coinbase coin (a mining or smartnode reward, an
+/// operator fee) can be spent (P6-X170) — re-export of
+/// `rl_wallet::ledger::COINBASE_SPENDABLE_CONFIRMATIONS` (101), the rule the
+/// Maturing balance uses.
+pub const COINBASE_CONFIRMATIONS: u64 = rl_wallet::ledger::COINBASE_SPENDABLE_CONFIRMATIONS;
+
 /// Fee presets in sat/vB — Minimum (the default) and Priority (PLAN §6.5;
 /// P6-V06, finding 004, the owner, 11-22), `FeeRate`'s sat/kB presets
 /// divided by 1,000: `[1, 2]`.

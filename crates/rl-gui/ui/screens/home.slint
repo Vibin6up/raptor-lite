@@ -381,6 +381,9 @@ component AvailableCard inherits Rectangle {
         : root.tip-item == 2 ? maturing-fig.height
         : root.tip-item == 3 ? pending-fig.height
         : avail-zone.height;
+    // P6-X170 (the owner, 12-02): Maturing sits in the middle column, so its
+    // box centres under it; Pending is right-aligned, so its box ends there.
+    out property<int> tip-align: root.tip-item == 2 ? 1 : root.tip-item == 3 ? 2 : 0;
 
     min-width: Theme.s8;
     border-radius: Theme.r-lg;
@@ -586,28 +589,34 @@ export component HomeScreen inherits Rectangle {
     // column's preferred height when it does not (every child at its natural
     // height, the rows at their full height, nothing squashed: the home.slint
     // explicit-content-height rule), and the page scrolls instead.
+    // P6-X169: what the rows list can give up (the rows past the third).
+    property<length> rows-give: max(0px, rows-col.height - (3 * Theme.s8 + 2 * Theme.s3));
+
     page-flick := Flickable {
         flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
         width: parent.width;
         height: parent.height;
         // No horizontal scroll: the viewport width IS the content width.
         content-width: self.width;
-        content-height: max(self.height, page-col.preferred-height);
+        // P6-X169 (the owner, 12-02): at the opening size (1024x700) Home does
+        // not scroll. When the page is taller than the window by no more than
+        // the rows past the third can give, the column keeps the window's
+        // height and the rows list (stretch 1, min 0) takes the shortfall: it
+        // shows at least three rows and scrolls inside itself. A bigger
+        // shortfall (480x360) scrolls the page as above, nothing squashed.
+        content-height: page-col.preferred-height <= self.height + root.rows-give
+            ? self.height : page-col.preferred-height;
 
-        // P6-UI2c: the page column is capped at `content-max` (880 px) and
-        // centred on wider windows — the side spacers carry the margins (the
-        // send.slint pattern, P6-UI2a). Below the cap the column fills the
-        // window exactly as before.
+        // P6-UI2c: the page column is capped at `content-max` (880 px); on
+        // wider windows the spacer after it takes the rest (P6-X169: left
+        // aligned, like every other screen). Below the cap the column fills
+        // the window exactly as before.
         HorizontalLayout {
             width: parent.width;
             // The content height, by name: `parent` here resolves to the
             // Flickable's viewport in 1.18.1, so `parent.height` would size
             // the row to the window and the Flickable would centre it.
             height: page-flick.content-height;
-
-            side-spacer := Rectangle {
-                horizontal-stretch: 1;
-            }
 
             // Fixed section on top (header, the balances card, Pending/Locked, the
             // Send/Receive actions, the section title) + ONE Flickable for the
@@ -991,6 +1000,13 @@ export component HomeScreen inherits Rectangle {
                 }
                 }
             }
+
+            // P6-X169 (the owner, 12-02): AFTER the column, so a wide window
+            // keeps Home at the left like every other screen (it sat at the
+            // right edge when the spacer came first).
+            side-spacer := Rectangle {
+                horizontal-stretch: 1;
+            }
         }
     }
 
@@ -1012,6 +1028,7 @@ export component HomeScreen inherits Rectangle {
     balance-tip := KitHoverTip {
         text: available.tip-text;
         shown: available.tip-shown && !row-tip.shown;
+        align: available.tip-align;
         anchor-x: available.tip-x - root.absolute-position.x;
         anchor-y: available.tip-y - root.absolute-position.y;
         anchor-width: available.tip-width;

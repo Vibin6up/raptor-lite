@@ -1118,12 +1118,18 @@ fn home_balance_tips_show_on_hover() {
                 // P6-X109: beside the item — its left edge (Available's whole-row
                 // zone: the part the pointer is on), moved left only to keep 8 px
                 // to the window's edge; 8 px below it or above it.
+                // P6-X170 (the owner, 12-02): Maturing's box centres under its
+                // figure (the middle column), Pending's ends at its right edge.
                 let item_x = if id == "AvailableCard::amount-t" {
                     spot.absolute_position().x
+                } else if name.starts_with("Maturing") {
+                    zp.x + (zs.width - ts.width) / 2.0
+                } else if name.starts_with("Pending") {
+                    zp.x + zs.width - ts.width
                 } else {
                     zp.x
                 };
-                let want_x = item_x.min(w - 8.0 - ts.width);
+                let want_x = item_x.min(w - 8.0 - ts.width).max(8.0);
                 assert!(
                     (tp.x - want_x).abs() < 1.0,
                     "{at}: the tip opens at x {} (want {want_x})",
@@ -3263,6 +3269,217 @@ mod p6_x110_sync_bar {
         assert!(
             (above.absolute_position().x - t.absolute_position().x).abs() <= 1.0,
             "and so do the words"
+        );
+    }
+
+    /// P6-X169 (the owner, 12-02): at the design size (the window's opening
+    /// size) Home never scrolls — five recent rows, every balance line, the
+    /// peers pill on, and the sync bar up with the first-scan note under the
+    /// card. The rows take what is left; the page only scrolls in a smaller
+    /// window.
+    #[test]
+    fn x169_home_fits_the_design_size_with_the_bar_up() {
+        use rl_core::api::TxStatus;
+        use slint::Model as _;
+        let (app, vm) = app_on_home();
+        resize(&app, 1024.0, 700.0);
+        {
+            let mut v = vm.lock().expect("vm lock");
+            v.home_mut().set_show_peers(true);
+            let mut s = fake_snapshot(Balances {
+                confirmed_sats: 1_250_000_000,
+                unconfirmed_sats: 50_000_000,
+                future_locked_sats: 200_000_000,
+                maturing_sats: 300_000_000,
+            });
+            s.peers.connected = 8;
+            s.peers.distinct_subnets = 8;
+            v.handle_flush(&snapshot_to_flush(s));
+            v.handle_flush(&UiFlush {
+                txs: (1..=6)
+                    .map(|i| super::tx(i, 100 * i as i64, TxStatus::Final, 100_000_000))
+                    .collect(),
+                ..Default::default()
+            });
+        }
+        settle();
+        let fits = |what: &str| {
+            let col = by_id(&app, "HomeScreen::page-col").size().height;
+            let view = by_id(&app, "HomeScreen::page-flick").size().height;
+            eprintln!("X169 {what}: page column {col:.1} px, viewport {view:.1} px");
+            assert!(
+                col <= view + 0.5,
+                "{what}: Home scrolls at 1024x700 ({col:.1} > {view:.1})"
+            );
+        };
+        assert_eq!(app.global::<rl_gui::Home>().get_rows().row_count(), 5);
+        fits("synced, five rows, every balance line, the peers pill");
+        let card_h = by_id(&app, "HomeScreen::available").size().height;
+        vm.lock()
+            .expect("vm lock")
+            .home_mut()
+            .set_scan_state(Some(ScanState::Initial));
+        flush_at(&vm, 0, &sp(Scanning, 26_975, TIP));
+        flush_at(&vm, SHOW, &sp(Scanning, 26_975, TIP));
+        assert!(by_label(&app, "Sync progress").is_some(), "the bar is up");
+        assert!(by_label(&app, UNSETTLED_NOTE).is_some(), "the note is up");
+        fits("the first scan: the bar and the note too");
+        // The rows list took the shortfall (at least three rows stay in
+        // view) and nothing else was squashed: the card keeps its height.
+        let rows = by_id(&app, "HomeScreen::rows-flick").size().height;
+        let three = 3.0 * 48.0 + 2.0 * 12.0;
+        assert!(
+            rows >= three - 0.5 && rows < 5.0 * 48.0 + 4.0 * 12.0,
+            "the rows give the shortfall, three rows stay: {rows:.1} px"
+        );
+        assert!(
+            (by_id(&app, "HomeScreen::available").size().height - card_h).abs() < 0.5,
+            "the Available card keeps its height"
+        );
+    }
+
+    /// P6-X169 (the owner, 12-02): the lock button's tooltip (the countdown
+    /// line) opens beside the button and inside the window. It was anchored
+    /// at the window's top-left corner, half under the rail.
+    #[test]
+    fn x169_the_lock_tooltip_opens_beside_the_lock_button() {
+        let (app, _vm) = app_on_home();
+        for (w, h) in [(1024.0, 700.0), (480.0, 360.0)] {
+            resize(&app, w, h);
+            let lock = by_label(&app, "Lock wallet")
+                .or_else(|| by_label(&app, "Wallet locked"))
+                .expect("the lock button");
+            let (bp, bs) = (lock.absolute_position(), lock.size());
+            // Hover it and wait out the kit's 300 ms: the searches skip hidden
+            // items, so the one tooltip found is the one on screen.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(
+                        bp.x + bs.width / 2.0,
+                        bp.y + bs.height / 2.0,
+                    ),
+                });
+            for _ in 0..8 {
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+            }
+            settle();
+            let tips: Vec<_> =
+                ElementHandle::find_by_element_id(app.as_ref(), "KitIconButton::tip").collect();
+            assert_eq!(tips.len(), 1, "{w}x{h}: one tooltip on screen");
+            let tip = &tips[0];
+            let (tp, ts) = (tip.absolute_position(), tip.size());
+            eprintln!(
+                "X169 {w}x{h}: lock at {:.0},{:.0} {:.0}x{:.0}, tooltip at {:.0},{:.0} {:.0}x{:.0}",
+                bp.x, bp.y, bs.width, bs.height, tp.x, tp.y, ts.width, ts.height
+            );
+            assert!(
+                tp.x >= -0.5
+                    && tp.y >= -0.5
+                    && tp.x + ts.width <= w + 0.5
+                    && tp.y + ts.height <= h + 0.5,
+                "{w}x{h}: the tooltip stays inside the window"
+            );
+            assert!(
+                tp.x < bp.x + bs.width && tp.x + ts.width > bp.x,
+                "{w}x{h}: the tooltip spans the button's column"
+            );
+            let gap = if tp.y >= bp.y + bs.height - 0.5 {
+                tp.y - (bp.y + bs.height)
+            } else {
+                bp.y - (tp.y + ts.height)
+            };
+            assert!(
+                (-0.5..=16.0).contains(&gap),
+                "{w}x{h}: the tooltip sits just above or below the button (gap {gap:.1})"
+            );
+            // The pointer leaves; the next size starts with no tooltip.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(w / 2.0, h / 2.0),
+                });
+            for _ in 0..8 {
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+            }
+            settle();
+        }
+    }
+
+    /// P6-X170 (the owner, 12-02): the Maturing sentence opens centred under
+    /// its figure (the middle column), Pending's ends at its figure's right
+    /// edge, Locked's starts at its left edge (as before).
+    #[test]
+    fn x170_balance_tips_line_up_with_their_figure() {
+        let (app, vm) = app_on_home();
+        resize(&app, 1024.0, 700.0);
+        vm.lock()
+            .expect("vm lock")
+            .handle_flush(&snapshot_to_flush(fake_snapshot(Balances {
+                confirmed_sats: 1_250_000_000,
+                unconfirmed_sats: 50_000_000,
+                future_locked_sats: 200_000_000,
+                maturing_sats: 300_000_000,
+            })));
+        settle();
+        let wait = || {
+            for _ in 0..8 {
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+            }
+            settle();
+        };
+        for (fig_id, align) in [
+            ("AvailableCard::locked-fig", 0),
+            ("AvailableCard::maturing-fig", 1),
+            ("AvailableCard::pending-fig", 2),
+        ] {
+            let fig = by_id(&app, fig_id);
+            let (fp, fs) = (fig.absolute_position(), fig.size());
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(
+                        fp.x + fs.width / 2.0,
+                        fp.y + fs.height / 2.0,
+                    ),
+                });
+            wait();
+            let tips: Vec<_> =
+                ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::balance-tip")
+                    .collect();
+            assert_eq!(tips.len(), 1, "{fig_id}: the box is up");
+            let (tp, ts) = (tips[0].absolute_position(), tips[0].size());
+            let (got, want) = match align {
+                0 => (tp.x, fp.x),
+                1 => (tp.x + ts.width / 2.0, fp.x + fs.width / 2.0),
+                _ => (tp.x + ts.width, fp.x + fs.width),
+            };
+            assert!(
+                (got - want).abs() < 1.0,
+                "{fig_id}: the box lines up with the figure ({got:.1} vs {want:.1})"
+            );
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(500.0, 650.0),
+                });
+            wait();
+        }
+    }
+
+    /// P6-X169 (the owner, 12-02): maximized, Home stays at the left like
+    /// every other screen; the column keeps its 880 px cap (plus padding).
+    #[test]
+    fn x169_home_stays_left_in_a_wide_window() {
+        let (app, _vm) = app_on_home();
+        resize(&app, 1920.0, 1040.0);
+        let flick = by_id(&app, "HomeScreen::page-flick");
+        let col = by_id(&app, "HomeScreen::page-col");
+        let dx = col.absolute_position().x - flick.absolute_position().x;
+        assert!(
+            dx.abs() < 0.5,
+            "Home's column starts at the left ({dx:.1} px in)"
+        );
+        assert!(
+            (col.size().width - (880.0 + 2.0 * 16.0)).abs() < 0.5,
+            "the column keeps its cap: {:.1}",
+            col.size().width
         );
     }
 

@@ -213,3 +213,12 @@ xtask/src/checks.rs
 xtask/src/dist.rs
 xtask/src/gate.rs
 xtask/src/main.rs
+crates/rl-gui/ui/components/list-row.slint
+crates/rl-gui/ui/components/title-bar.slint
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/ui/components/hover-tip.slint
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/tx_detail.rs

@@ -550,6 +550,35 @@ fn title(app: &App) -> String {
 
 // ---- the tests ----------------------------------------------------------
 
+/// P6-X169 (the owner, 12-02): maximized, the Tools column stays at the
+/// left like every other screen (the Flickable centred it: a sized child
+/// with no x).
+#[test]
+fn x169_tools_stays_left_in_a_wide_window() {
+    let (app, _vm, _fake) = setup();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1920.0,
+            height: 1040.0,
+        }));
+    open_tools(&app);
+    let id = |id: &str| {
+        ElementHandle::find_by_element_id(app.as_ref(), id)
+            .next()
+            .unwrap_or_else(|| panic!("no {id}"))
+    };
+    let (flick, col) = (id("ToolsScreen::tools-flick"), id("ToolsScreen::tools-col"));
+    assert!(
+        col.size().width < flick.size().width - 100.0,
+        "the column is capped below the window's width"
+    );
+    let dx = col.absolute_position().x - flick.absolute_position().x;
+    assert!(
+        dx.abs() < 0.5,
+        "the Tools column starts at the left ({dx:.1} px in)"
+    );
+}
+
 /// 039 GUI list: the Tools route — the rail's row opens the card with its
 /// sentence, the 200 RTM default, "Your first address", the Send form's fee
 /// chips and the primary button; the page plans once on entry with Core's

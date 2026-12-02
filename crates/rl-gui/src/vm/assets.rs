@@ -563,7 +563,13 @@ impl AssetsVm {
                 let s = &d.summary;
                 // The badge, date and status words, exactly as Home's and
                 // Activity's rows have them.
-                let sb = format::status_badge(s.status, s.height, tip, s.instant_locked);
+                let sb = format::status_badge(
+                    s.status,
+                    s.height,
+                    tip,
+                    s.instant_locked,
+                    s.reward.is_some(),
+                );
                 // The asset rows are not futures (a type-7 transaction
                 // keeps the Future kind), so the badge has no lock to
                 // count from.

@@ -91,7 +91,10 @@ export component KitTitleBar {
     bar-fill := Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.surface;
+        // P6-X169 (the owner, 12-02): a faint tint of the theme's accent over
+        // the page background (8 %), so the bar reads as the window's frame
+        // instead of the same colour as the content.
+        background: Theme.bg.mix(Theme.accent, 0.92);
     }
 
     bottom-line := Rectangle {

@@ -223,6 +223,10 @@ export component ToolsScreen inherits Rectangle {
             width: parent.width - 2 * Theme.s4;
 
             tools-col := VerticalLayout {
+                // P6-X169 (the owner, 12-02): x 0, so a wide window keeps the
+                // column at the left like every other screen (a Flickable centres
+                // a sized child that has no x).
+                x: 0;
                 y: 0;
                 width: Math.min(parent.width, Theme.content-max-form);
                 height: self.preferred-height;

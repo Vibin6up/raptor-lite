@@ -17,6 +17,10 @@ export component KitListRow inherits FocusScope {
     in property<string> trailing: "";
     in property<bool> selected: false;
     in property<bool> disabled: false;
+    // P6-X169: title and subtitle centred in the row (the import chooser,
+    // which follows the Welcome page's centred buttons). Rows with an icon or
+    // a trailing text keep the default left layout.
+    in property<bool> centred: false;
     callback clicked;
 
     // Test mirrors.
@@ -93,7 +97,8 @@ export component KitListRow inherits FocusScope {
         // A fixed icon slot (s3 + s5) instead of `icon-t.width`: the measured text
         // width runs slightly short of the rendered glyph, which made the title land
         // on top of the avatar.
-        x: (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
+        x: root.centred ? max(Theme.s3, (root.width - self.width) / 2)
+            : (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
         y: Theme.s2;
         text: root.title;
         color: Theme.text;
@@ -103,10 +108,11 @@ export component KitListRow inherits FocusScope {
 
     subtitle-t := Text {
         accessible-role: none;
-        x: (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
+        x: root.centred ? Theme.s3 : (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
         y: title-t.y + title-t.height + Theme.s1 / 2;
         width: max(0px, root.width - self.x - Theme.s3 - (root.trailing != "" ? trailing-t.width + Theme.s2 : 0px));
         overflow: elide;
+        horizontal-alignment: root.centred ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
         text: root.subtitle;
         // P6-UI1: a selected row keeps its normal colours on the surface (the accent bar
         // marks it), so muted stays ≥ 4.5:1 on surface in every scheme.

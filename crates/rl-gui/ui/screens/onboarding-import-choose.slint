@@ -80,6 +80,12 @@ export component OnboardingImportChooseScreen inherits FocusScope {
                 width: parent.width - Theme.s5 * 2;
                 spacing: Theme.s3;
                 height: self.preferred-height;
+                // P6-X169 (the owner, 12-02): centred like the Welcome page's
+                // buttons, so the step from that page is not a jump from a
+                // centred column to left-aligned rows. Each row is capped at
+                // s8 * 11 (528 px: the longest translated subtitle fits) and
+                // its texts are centred (KitListRow `centred`).
+                cross-axis-alignment: center;
 
                 // The five pages, in the card's order. Each row is the
                 // type's own title and subtitle (already translated — the
@@ -88,7 +94,8 @@ export component OnboardingImportChooseScreen inherits FocusScope {
                 source-wif := KitListRow {
                     title: "WIF";
                     subtitle: @tr("a private key from another wallet");
-                    width: parent.width;
+                    width: Math.min(parent.width, Theme.s8 * 11);
+                    centred: true;
                     clicked => {
                         OnboardingImportChoose.source-selected(1);
                     }
@@ -97,7 +104,8 @@ export component OnboardingImportChooseScreen inherits FocusScope {
                 source-core := KitListRow {
                     title: @tr("Core wallet file");
                     subtitle: @tr("Raptoreum Core's wallet.dat");
-                    width: parent.width;
+                    width: Math.min(parent.width, Theme.s8 * 11);
+                    centred: true;
                     clicked => {
                         OnboardingImportChoose.source-selected(3);
                     }
@@ -106,7 +114,8 @@ export component OnboardingImportChooseScreen inherits FocusScope {
                 source-dump := KitListRow {
                     title: @tr("Dump file");
                     subtitle: @tr("Raptoreum Core dumpwallet output");
-                    width: parent.width;
+                    width: Math.min(parent.width, Theme.s8 * 11);
+                    centred: true;
                     clicked => {
                         OnboardingImportChoose.source-selected(0);
                     }
@@ -115,7 +124,8 @@ export component OnboardingImportChooseScreen inherits FocusScope {
                 source-xpub := KitListRow {
                     title: "xpub";
                     subtitle: @tr("watch-only — can see balances, cannot send");
-                    width: parent.width;
+                    width: Math.min(parent.width, Theme.s8 * 11);
+                    centred: true;
                     clicked => {
                         OnboardingImportChoose.source-selected(2);
                     }
@@ -126,7 +136,8 @@ export component OnboardingImportChooseScreen inherits FocusScope {
                 source-backup := KitListRow {
                     title: @tr("Raptor Lite backup file");
                     subtitle: @tr("the encrypted backup file Tools makes");
-                    width: parent.width;
+                    width: Math.min(parent.width, Theme.s8 * 11);
+                    centred: true;
                     clicked => {
                         OnboardingImportChoose.backup-selected();
                     }

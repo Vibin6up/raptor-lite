@@ -3134,6 +3134,82 @@ fn inside(app: &rl_gui::App, label: &str, w: f32, h: f32) {
     );
 }
 
+/// P6-X169 (the owner, 12-02): the chooser's rows sit centred under the
+/// title, like the Welcome page's buttons: each row is centred in the page,
+/// capped at 528 px (the content width when narrower), and its title is
+/// centred in the row.
+fn chooser_rows_centred(w: f32, h: f32) {
+    let (app, _vm) = ui_focus::app_at(Screen::OnboardingImportChoose, w, h);
+    let flick = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingImportChooseScreen::choose-flick",
+    )
+    .next()
+    .expect("the chooser's Flickable");
+    let mid = flick.absolute_position().x + flick.size().width / 2.0;
+    let want = (flick.size().width - 2.0 * 24.0).min(528.0);
+    for label in [
+        "WIF",
+        "Core wallet file",
+        "Dump file",
+        "xpub",
+        "Raptor Lite backup file",
+    ] {
+        // Scrolled fully into view first (480x360: the last rows start
+        // below the fold; the searches skip what is clipped away).
+        let mut found = None;
+        for _ in 0..120 {
+            if let Some(row) = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role() != Some(AccessibleRole::Text))
+                && row.absolute_position().y + row.size().height <= h + 0.5
+            {
+                found = Some(row);
+                break;
+            }
+            flick.scroll(0.0, -20.0);
+            for _ in 0..10 {
+                ui_focus::pump();
+            }
+        }
+        let row = found.unwrap_or_else(|| panic!("the {label} row"));
+        let (p, sz) = (row.absolute_position(), row.size());
+        assert!(
+            (sz.width - want).abs() < 0.5,
+            "{w}x{h} {label}: row width {:.1}, want {want:.1}",
+            sz.width
+        );
+        let row_mid = p.x + sz.width / 2.0;
+        assert!(
+            (row_mid - mid).abs() < 1.0,
+            "{w}x{h} {label}: the row is centred ({row_mid:.1} vs {mid:.1})"
+        );
+        let title = ElementHandle::find_by_element_id(app.as_ref(), "KitListRow::title-t")
+            .find(|t| {
+                let (tp, ts) = (t.absolute_position(), t.size());
+                tp.x >= p.x - 0.5
+                    && tp.y >= p.y - 0.5
+                    && tp.x + ts.width <= p.x + sz.width + 0.5
+                    && tp.y + ts.height <= p.y + sz.height + 0.5
+            })
+            .expect("the row's title");
+        let t_mid = title.absolute_position().x + title.size().width / 2.0;
+        assert!(
+            (t_mid - row_mid).abs() < 1.0,
+            "{w}x{h} {label}: the title is centred in the row ({t_mid:.1} vs {row_mid:.1})"
+        );
+    }
+}
+
+#[test]
+fn x169_chooser_rows_centred_at_the_design_size() {
+    chooser_rows_centred(1024.0, 700.0);
+}
+
+#[test]
+fn x169_chooser_rows_centred_at_the_smallest_size() {
+    chooser_rows_centred(480.0, 360.0);
+}
+
 /// P6-X165: at both window sizes the chooser's rows scroll fully into view
 /// and each type page's footer buttons (Cancel + Import wallet, the fixed
 /// footer since P6-X135) sit inside the window. ONE app (the testing

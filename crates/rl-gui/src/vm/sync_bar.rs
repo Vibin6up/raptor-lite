@@ -182,6 +182,9 @@ pub struct SyncBar {
     moved: Option<(i64, (SyncPhase, u32, u32))>,
     /// A wallet catching up at most [`SHORT_CATCH_UP_BLOCKS`].
     short: bool,
+    /// P6-X172: any scan (first scan, re-check, catch-up) with at most
+    /// [`SHORT_CATCH_UP_BLOCKS`] left, or finishing up.
+    near_end: bool,
     /// Core's process slots at the last update.
     ctx: ScanContext,
     /// A sync line landed since the last update.
@@ -354,6 +357,17 @@ impl SyncBar {
             && matches!(sync.phase, SyncPhase::Scanning | SyncPhase::SteadyState)
             && sync.height > 0
             && sync.target_height.saturating_sub(sync.height) <= SHORT_CATCH_UP_BLOCKS;
+        // P6-X172 (the owner, 12-02): the last stretch of any scan holds
+        // "Less than a minute left" until the bar closes, standing still
+        // included: a blank time there read as stuck. (v1.1: one estimate
+        // for the whole process instead of one per step.)
+        self.near_end = matches!(
+            state,
+            Some(ScanState::Initial | ScanState::Recheck | ScanState::CatchUp)
+        ) && matches!(sync.phase, SyncPhase::Scanning | SyncPhase::SteadyState)
+            && sync.height > 0
+            && sync.target_height > 0
+            && sync.target_height.saturating_sub(sync.height) <= SHORT_CATCH_UP_BLOCKS;
         self.eta_fraction = if recheck && sync.phase == SyncPhase::Scanning {
             // P6-X129: a lower height starts the estimate over. The re-check
             // is announced before its first line, so the line at hand here
@@ -509,7 +523,8 @@ impl SyncBar {
         let now = self.now_ms();
         let times = format::time_settings();
         time_left_text(
-            self.secs_left(now, sync),
+            // P6-X172: no estimate in the last stretch → under a minute.
+            self.secs_left(now, sync).or(self.near_end.then_some(30)),
             now.div_euclid(1000),
             &times.zone,
             times.hour24,
@@ -600,8 +615,10 @@ mod tests {
     }
 
     /// A day's catch-up says its time at once (it is done before the estimate
-    /// has a pace); a longer one says nothing until there is one, and neither
-    /// does a first scan near its end or a catch-up that stands still.
+    /// has a pace); a longer one says nothing until there is one. P6-X172
+    /// (the owner, 12-02): the last day's blocks of ANY scan (a first scan or
+    /// a re-check near its end too) hold "Less than a minute left" until the
+    /// bar closes, standing still included: a blank there read as stuck.
     #[test]
     fn a_short_catch_up_says_its_time_at_once() {
         let soon = "Less than a minute left";
@@ -609,15 +626,21 @@ mod tests {
             (1_399_280, ScanState::CatchUp, soon),
             (1_399_999, ScanState::CatchUp, soon),
             (1_399_279, ScanState::CatchUp, ""),
-            (1_399_999, ScanState::Initial, ""),
-            (1_399_999, ScanState::Recheck, ""),
+            (1_399_999, ScanState::Initial, soon),
+            (1_399_999, ScanState::Recheck, soon),
+            (1_400_000, ScanState::Initial, soon),
+            (1_399_279, ScanState::Initial, ""),
         ] {
             let mut bar = SyncBar::default();
             at(&mut bar, 0, height, state);
             at(&mut bar, 1_500, height, state);
             assert_eq!(right(&bar, height), want, "{height} {state:?}");
             at(&mut bar, 20_000, height, state);
-            assert_eq!(right(&bar, height), "", "standing still: {height}");
+            assert_eq!(
+                right(&bar, height),
+                want,
+                "standing still holds it: {height} {state:?}"
+            );
         }
     }
 }

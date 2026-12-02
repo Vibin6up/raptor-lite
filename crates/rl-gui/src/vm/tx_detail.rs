@@ -786,7 +786,13 @@ impl TxDetailVm {
         // P6-BADGE-2 item 3: the status line uses the same words as Activity
         // and Home ("Unconfirmed 1/6" / "Confirmed") — the count is folded
         // into the badge, so there is no separate "n of 6" line.
-        let sb = format::status_badge(s.status, s.height, self.tip_height, s.instant_locked);
+        let sb = format::status_badge(
+            s.status,
+            s.height,
+            self.tip_height,
+            s.instant_locked,
+            s.reward.is_some(),
+        );
         // P6-X76b: the shown tx's future badge (locked / unlocked, the time
         // left) — the same [`super::futures::badge`] the rows show.
         let fb = self
@@ -1086,26 +1092,26 @@ mod tests {
         // separate "n of 6" line).
         // Mined at 100 under tip 102 → three confirmations → "Unconfirmed 3/6".
         assert_eq!(
-            format::status_badge(TxStatus::Confirmed, Some(100), Some(102), false).label,
+            format::status_badge(TxStatus::Confirmed, Some(100), Some(102), false, false).label,
             "Unconfirmed 3/6"
         );
         // Six blocks (100 under 105) → "Confirmed" (no count).
         assert_eq!(
-            format::status_badge(TxStatus::Confirmed, Some(100), Some(105), false).label,
+            format::status_badge(TxStatus::Confirmed, Some(100), Some(105), false, false).label,
             "Confirmed"
         );
         // A ChainLock (Final) → "Confirmed" from its first block.
         assert_eq!(
-            format::status_badge(TxStatus::Final, Some(100), Some(102), false).label,
+            format::status_badge(TxStatus::Final, Some(100), Some(102), false, false).label,
             "Confirmed"
         );
         // InstantSend-locked once in a block → "Confirmed", with the lock.
-        let sb = format::status_badge(TxStatus::Confirmed, Some(100), Some(100), true);
+        let sb = format::status_badge(TxStatus::Confirmed, Some(100), Some(100), true, false);
         assert_eq!(sb.label, "Confirmed");
         assert!(sb.instant_locked);
         // No tip: a mined row can't count → "Unconfirmed" (word only).
         assert_eq!(
-            format::status_badge(TxStatus::Confirmed, Some(100), None, false).label,
+            format::status_badge(TxStatus::Confirmed, Some(100), None, false, false).label,
             "Unconfirmed"
         );
     }

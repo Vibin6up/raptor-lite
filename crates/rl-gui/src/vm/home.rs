@@ -93,7 +93,13 @@ pub fn format_rows(
         futures_locks.iter().map(|l| (&l.txid, l)).collect();
     txs.iter()
         .map(|t| {
-            let sb = format::status_badge(t.status, t.height, tip, t.instant_locked);
+            let sb = format::status_badge(
+                t.status,
+                t.height,
+                tip,
+                t.instant_locked,
+                t.reward.is_some(),
+            );
             // P6-X111: the ONE badge per row.
             let rb = super::futures::row_badge(
                 futures_by_txid.get(&t.txid).copied(),

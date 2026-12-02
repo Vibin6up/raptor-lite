@@ -118,8 +118,12 @@ export component KitIconButton inherits FocusScope {
     tip := KitTooltip {
         text: root.tooltip;
         shown: !root.disabled && (touch.has-hover || (root.has-focus && root.keyboard-focus));
-        anchor-x: -root.absolute-position.x;
-        anchor-y: -root.absolute-position.y;
+        // P6-X169: the tooltip is the button's child, so its coordinates are the
+        // button's own and the button's box starts at 0,0. It was the window's
+        // origin (-absolute-position), which put the lock button's countdown
+        // at the window's top-left corner, half under the rail.
+        anchor-x: 0px;
+        anchor-y: 0px;
         anchor-width: root.width;
         anchor-height: root.height;
         area-x: -root.absolute-position.x;

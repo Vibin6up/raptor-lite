@@ -88,6 +88,10 @@ export component KitHoverTip inherits Rectangle {
     in property<length> anchor-height: 0px;
     in property<length> area-width: 0px;
     in property<length> area-height: 0px;
+    // P6-X170 (the owner, 12-02): 0 = left edges aligned (the default), 1 =
+    // centred under the item (a figure in a middle column), 2 = right edges
+    // aligned (a right-aligned figure). Still slid to stay inside the area.
+    in property<int> align: 0;
     // The widest line (6 x 48 = 288 px: two or three lines for a sentence).
     in property<length> max-text-width: Theme.s8 * 6;
 
@@ -119,7 +123,10 @@ export component KitHoverTip inherits Rectangle {
     // aligned, slid left to stay inside the area, above when no room below. Never
     // centred on it — a full-row zone (Available) centred its box over the neighbour
     // column (the rc.2 report).
-    x: PopPos.x(root.anchor-x, self.width, 0px, root.area-width);
+    x: PopPos.x(root.align == 1 ? root.anchor-x + (root.anchor-width - self.width) / 2
+            : root.align == 2 ? root.anchor-x + root.anchor-width - self.width
+            : root.anchor-x,
+        self.width, 0px, root.area-width);
     y: PopPos.y(root.anchor-y, root.anchor-height, self.height, 0px, root.area-height);
     width: root.text-w + 2 * Theme.s2;
     height: label.preferred-height + 2 * Theme.s1;

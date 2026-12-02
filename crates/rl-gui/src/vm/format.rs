@@ -7,8 +7,8 @@
 //! strings to the `Home` global (ui/screens/home.slint).
 
 use rl_core::api::{
-    FINALITY_DEPTH, FiatPrice, FutureLock, IssueKind, PeerSummary, SyncPhase, SyncProgress,
-    TxStatus, TxSummary,
+    COINBASE_CONFIRMATIONS, FINALITY_DEPTH, FiatPrice, FutureLock, IssueKind, PeerSummary,
+    SyncPhase, SyncProgress, TxStatus, TxSummary,
 };
 
 use crate::{BadgeStatus, StatusTone};
@@ -41,12 +41,18 @@ pub struct StatusBadge {
 /// Activity, Home and tx-detail view models. `tip` is the last seen tip height
 /// (the confirmation-count reference); when it is unknown for a mined row the
 /// count cannot be computed, so the row reads "Unconfirmed" with no count.
+/// `coinbase` (P6-X170, the owner, 12-02): the row is a coinbase (a mining or
+/// smartnode reward, an operator fee; the row's reward tag): it can be spent
+/// after [`COINBASE_CONFIRMATIONS`] (101), the Maturing balance's rule, so it
+/// reads "Unconfirmed n/101" until then and only then "Confirmed" (no
+/// ChainLock or InstantSend shortcut).
 #[must_use]
 pub fn status_badge(
     status: TxStatus,
     height: Option<u32>,
     tip: Option<u32>,
     instant_locked: bool,
+    coinbase: bool,
 ) -> StatusBadge {
     // An InstantSend-locked payment: the ledger's `instant_locked` fact, or the
     // ledger's `Instant` state (IS-locked while unmined) — the two agree, so
@@ -85,9 +91,17 @@ pub fn status_badge(
     let in_block = height.is_some();
     // "Confirmed": six or more confirmations, the ledger's Final (ChainLock),
     // or an InstantSend-locked payment once it is in a block.
-    let confirmed = status == TxStatus::Final
-        || confs.is_some_and(|c| c >= FINAL_DEPTH)
-        || (locked && in_block);
+    // P6-X170: a coinbase counts to 101 and nothing shortens it.
+    let need = if coinbase {
+        COINBASE_CONFIRMATIONS
+    } else {
+        FINAL_DEPTH
+    };
+    let confirmed = if coinbase {
+        confs.is_some_and(|c| c >= need)
+    } else {
+        status == TxStatus::Final || confs.is_some_and(|c| c >= FINAL_DEPTH) || (locked && in_block)
+    };
     if confirmed {
         return StatusBadge {
             badge: BadgeStatus::Confirmed,
@@ -100,11 +114,10 @@ pub fn status_badge(
     // Not yet confirmed: "0/6" while unmined, "n/6" while mined under six, or
     // just "Unconfirmed" when the count cannot be computed (no tip yet).
     let label = match (in_block, confs) {
-        (false, _) => crate::i18n::tr_args("Unconfirmed 0/{}", &[&FINAL_DEPTH.to_string()]),
-        (true, Some(c)) => crate::i18n::tr_args(
-            "Unconfirmed {}/{}",
-            &[&c.to_string(), &FINAL_DEPTH.to_string()],
-        ),
+        (false, _) => crate::i18n::tr_args("Unconfirmed 0/{}", &[&need.to_string()]),
+        (true, Some(c)) => {
+            crate::i18n::tr_args("Unconfirmed {}/{}", &[&c.to_string(), &need.to_string()])
+        }
         (true, None) => crate::i18n::tr("Unconfirmed").into_owned(),
     };
     StatusBadge {
@@ -1911,11 +1924,52 @@ mod tests {
             ),
         ];
         for (status, height, tip, instant_locked, word, badge, lock) in cases.iter() {
-            let got = status_badge(*status, *height, *tip, *instant_locked);
+            let got = status_badge(*status, *height, *tip, *instant_locked, false);
             assert_eq!(got.badge, *badge, "{status:?} h={height:?}: badge");
             assert_eq!(&got.label, word, "{status:?} h={height:?}: word");
             assert_eq!(got.instant_locked, *lock, "{status:?} h={height:?}: lock");
         }
+    }
+
+    /// P6-X170 (the owner, 12-02): a coinbase row (mining or smartnode
+    /// reward, operator fee) counts to 101 — the Maturing balance's spend
+    /// rule — and reads "Confirmed" only at 101; a ChainLock (Final) does
+    /// not shorten it. A plain payment keeps n/6.
+    #[test]
+    fn coinbase_rows_count_to_101() {
+        let label = |status, tip, coinbase| {
+            let b = status_badge(status, Some(1000), Some(tip), false, coinbase);
+            (b.label, b.badge)
+        };
+        assert_eq!(
+            label(TxStatus::Confirmed, 1001, true),
+            ("Unconfirmed 2/101".to_owned(), BadgeStatus::Pending)
+        );
+        assert_eq!(
+            label(TxStatus::Confirmed, 1005, true),
+            ("Unconfirmed 6/101".to_owned(), BadgeStatus::Pending),
+            "six blocks do not confirm a reward"
+        );
+        assert_eq!(
+            label(TxStatus::Final, 1001, true),
+            ("Unconfirmed 2/101".to_owned(), BadgeStatus::Pending),
+            "a ChainLock does not shorten it"
+        );
+        assert_eq!(
+            label(TxStatus::Confirmed, 1099, true),
+            ("Unconfirmed 100/101".to_owned(), BadgeStatus::Pending)
+        );
+        assert_eq!(
+            label(TxStatus::Confirmed, 1100, true),
+            ("Confirmed".to_owned(), BadgeStatus::Confirmed),
+            "101 confirmations: spendable, Confirmed"
+        );
+        assert_eq!(
+            label(TxStatus::Confirmed, 1001, false),
+            ("Unconfirmed 2/6".to_owned(), BadgeStatus::Pending),
+            "a plain payment keeps n/6"
+        );
+        assert_eq!(COINBASE_CONFIRMATIONS, 101);
     }
 
     #[test]

@@ -839,6 +839,12 @@ impl ActivityVm {
     #[must_use]
     pub fn next_page_plan(&self) -> Vec<(Option<AssetRef>, Option<PageCursor>)> {
         if !self.per_asset() {
+            // P6-X171: while the first scan keeps the list to its newest
+            // page, the stored cursor no longer ends the shown rows: older
+            // pages wait for the scan's end (page 1 is asked again then).
+            if self.first_scan && self.held_back {
+                return Vec::new();
+            }
             return match self.pages.get(&self.key(None)) {
                 Some(s) if s.more => vec![(None, s.cursor)],
                 _ => Vec::new(),
@@ -1062,10 +1068,19 @@ impl ActivityVm {
                 // P6-X158 (the owner's 125,000-transaction import, 12-01):
                 // a first scan books the wallet's whole history in order,
                 // so every row is "new" above the loaded page. Taking them
-                // grew the list without end, and each flush re-formatted
-                // all of it on the screen thread. The screen says the list
-                // is not whole yet; it asks page 1 again when the scan ends.
+                // all grew the list without end, and each flush re-formatted
+                // all of it on the screen thread. P6-X171 (the owner, 12-02:
+                // the list stood still while Home moved): the row goes in at
+                // its place and the list keeps its newest page only
+                // (PAGE_SIZE rows, the oldest drop off), so it follows the
+                // scan like Home at a bounded cost. Older pages wait for the
+                // scan's end (`next_page_plan`), then page 1 is asked again.
                 self.held_back = true;
+                self.insert_base_row(LoadedRow {
+                    summary: tx.clone(),
+                    asset: None,
+                });
+                self.keep_one_base_page();
             } else {
                 let row = LoadedRow {
                     summary: tx.clone(),
@@ -1115,6 +1130,19 @@ impl ActivityVm {
     fn note_kind(&mut self, kind: TxKind) {
         self.had_futures |= kind == TxKind::Future;
         self.had_assets |= kind == TxKind::Asset;
+    }
+
+    /// P6-X171: keep the newest [`PAGE_SIZE`] base-view rows (the list is
+    /// sorted newest first), drop the rest. Asset rows are not touched.
+    fn keep_one_base_page(&mut self) {
+        let mut base = 0usize;
+        self.rows.retain(|r| {
+            if r.asset.is_some() {
+                return true;
+            }
+            base += 1;
+            base <= PAGE_SIZE as usize
+        });
     }
 
     /// Insert a new base-view row at its sorted position (Core's display
@@ -1319,8 +1347,13 @@ impl ActivityVm {
                 // P6-BADGE-2 item 1: the ONE user-word mapping — "Unconfirmed
                 // n/6" until six blocks (or one for a locked payment), then
                 // "Confirmed"; the tip is the confirmation-count reference.
-                let sb =
-                    format::status_badge(s.status, s.height, self.tip_height, s.instant_locked);
+                let sb = format::status_badge(
+                    s.status,
+                    s.height,
+                    self.tip_height,
+                    s.instant_locked,
+                    s.reward.is_some(),
+                );
                 // Fable 031 (B4, via format::row_title — same as Home): an
                 // input consolidation reads "Input consolidation" (P6-V27),
                 // then the label wins, then the asset name, then the
@@ -2104,6 +2137,23 @@ mod tests {
         assert_eq!(vm3.visible(600)[0].title, "my mint");
     }
 
+    /// P6-X170 (the owner, 12-02): a coinbase row (its reward tag) counts
+    /// to 101, the Maturing balance's spend rule, then reads "Confirmed".
+    #[test]
+    fn a_reward_row_counts_to_101() {
+        let mut vm = ActivityVm::new();
+        vm.apply_page(None, &[]);
+        let mut t = tx(1, 100, TxStatus::Confirmed, 1); // h101
+        t.reward = Some(rl_core::api::RewardTag::Mined);
+        vm.apply_tx(&t);
+        vm.set_tip(102);
+        assert_eq!(vm.visible(200)[0].badge_label, "Unconfirmed 2/101");
+        vm.set_tip(106);
+        assert_eq!(vm.visible(200)[0].badge_label, "Unconfirmed 6/101");
+        vm.set_tip(201);
+        assert_eq!(vm.visible(200)[0].badge_label, "Confirmed");
+    }
+
     #[test]
     fn status_badge_words_and_locks() {
         // P6-BADGE-2 item 1, through the VM: mined-under-six → "Unconfirmed n/6";
@@ -2692,19 +2742,23 @@ mod tests {
         assert_eq!(vm.loaded().len(), page.len(), "the page merges by txid");
     }
 
-    /// P6-X158: while the first scan runs, new rows are held back (rows on
-    /// the screen still update); when it ends the view asks page 1 again.
+    /// P6-X158 + P6-X171: while the first scan runs, new rows come in at
+    /// the top like Home's, but the list keeps its newest page only (a
+    /// 5,000-row scan leaves PAGE_SIZE rows, the newest first) and asks no
+    /// older page; when the scan ends the view asks page 1 again.
     #[test]
-    fn the_first_scan_holds_new_rows_back_then_reloads() {
+    fn the_first_scan_keeps_one_live_page_then_reloads() {
         let mut vm = ActivityVm::new();
         vm.apply_page(None, &[tx(1, 100, TxStatus::Unconfirmed, 5)]);
         assert!(!vm.set_first_scan(true));
+        vm.apply_tx(&tx(1, 100, TxStatus::Final, 5));
+        assert_eq!(vm.loaded()[0].summary.status, TxStatus::Final, "updated");
         for id in 2..=5_000 {
             vm.apply_tx(&tx(id, 100 + i64::from(id), TxStatus::Final, 5));
         }
-        vm.apply_tx(&tx(1, 100, TxStatus::Final, 5));
-        assert_eq!(vm.loaded().len(), 1, "no new rows during the first scan");
-        assert_eq!(vm.loaded()[0].summary.status, TxStatus::Final, "updated");
+        assert_eq!(vm.loaded().len(), PAGE_SIZE as usize, "one page, no more");
+        assert_eq!(vm.loaded()[0].summary.timestamp, 5_100, "the newest first");
+        assert!(vm.next_page_plan().is_empty(), "no older page mid-scan");
         assert!(vm.set_first_scan(false), "rows were held back: reload");
         assert!(vm.loaded().is_empty());
         assert_eq!(vm.first_page_plan(), vec![None]);
