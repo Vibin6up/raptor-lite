@@ -1,0 +1,6 @@
+# P6-X161 (the hashes run on bitcoin_hashes via the secp256k1 `hashes` feature; the hand-written scalar SHA-256/RIPEMD-160 move into the test module as the reference for the property test)
+.cards/P6-X161.owns
+crates/rl-primitives/Cargo.toml
+crates/rl-primitives/src/hash.rs
+Cargo.lock
+deps-allowlist.toml

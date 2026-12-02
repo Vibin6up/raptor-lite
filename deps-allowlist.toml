@@ -25,7 +25,10 @@ bitcoin = { version = "0.32" }
 # adds no new C code beyond what bitcoin 0.32 already pulls in).
 # P3-A3: `recovery` feature — recover_compact recovers the spork signer from
 # the 65-byte compact signature (spec 07; Core CPubKey::RecoverCompact).
-secp256k1 = { version = "0.29", features = ["recovery"] }
+# P6-X161: `hashes` feature — rl-primitives runs its sha256/sha256d/ripemd160/
+# hash160 bodies on bitcoin_hashes through it (already in the build via
+# bitcoin; picks SHA-NI at run time). No new crate.
+secp256k1 = { version = "0.29", features = ["recovery", "hashes"] }
 # P6-W1: `zeroize` feature (Mnemonic zeroizes on drop).
 bip39 = { version = "3.0", features = ["zeroize"] }
 # P6-V09 (finding 064, card-named): Unicode NFC for wallet passwords — the
