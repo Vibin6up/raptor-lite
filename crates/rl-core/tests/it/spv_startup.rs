@@ -1143,10 +1143,14 @@ impl SpvSide for ForkSide {
             .branch_txs
             .iter()
             .filter(|(_, h, _)| forked && *h >= start && *h <= self.new_tip)
-            .map(|(tx, h, bh)| SpvEvent::ScanTx {
-                tx: tx.clone(),
-                height: *h,
-                block_hash: *bh,
+            .map(|(tx, h, bh)| {
+                let __x162 = tx.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: *h,
+                    block_hash: *bh,
+                }
             })
             .collect();
         let scanned = if forked { self.new_tip } else { self.old_tip };
@@ -1657,10 +1661,14 @@ fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
     let b = Hash160::from_stored([0x22; 20]);
     let c = Hash160::from_stored([0x23; 20]);
     let d = Hash160::from_stored([0x24; 20]);
-    let pay = |h: Hash160, height: u64| SpvEvent::ScanTx {
-        tx: pay_tx(&h, h.as_bytes()[0]),
-        height,
-        block_hash: Hash256::of(&[height as u8; 32]),
+    let pay = |h: Hash160, height: u64| {
+        let __x162 = pay_tx(&h, h.as_bytes()[0]);
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height,
+            block_hash: Hash256::of(&[height as u8; 32]),
+        }
     };
     let wallet = EdgeWallet {
         addrs: vec![a, b, c, d],
@@ -1764,10 +1772,14 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
     let wallet = UnboundedWallet {
         inner: Arc::new(Mutex::new(vec![x])),
     };
-    let pay = || SpvEvent::ScanTx {
-        tx: pay_tx(&x, 0x31),
-        height: 43,
-        block_hash: Hash256::of(&[0xBB; 32]),
+    let pay = || {
+        let __x162 = pay_tx(&x, 0x31);
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 43,
+            block_hash: Hash256::of(&[0xBB; 32]),
+        }
     };
     let side = GrowSide::new(vec![pay()], vec![pay()]);
     let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
@@ -1877,10 +1889,14 @@ fn finality_outage_does_not_block_the_scan() {
     let sml_failures = Arc::new(AtomicU32::new(u32::MAX)); // never recovers
     let side = FakeSide {
         sml_failures_left: Arc::clone(&sml_failures),
-        scan_events: vec![SpvEvent::ScanTx {
-            tx,
-            height: 37,
-            block_hash,
+        scan_events: vec![{
+            let __x162 = tx;
+            SpvEvent::ScanTx {
+                txid: __x162.txid(),
+                tx: __x162,
+                height: 37,
+                block_hash,
+            }
         }],
         ..Default::default()
     };
@@ -1974,11 +1990,22 @@ fn finality_recovery_resumes_chainlock_and_clears_the_warning() {
     // Every steady pump re-delivers the same facts: two `Seen`s (the
     // second confirms the row) and the quorum lock.
     let pump_events = vec![
-        SpvEvent::Seen {
-            tx: tx.clone(),
-            peers: 1,
+        {
+            let __x162 = tx.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 1,
+            }
         },
-        SpvEvent::Seen { tx, peers: 2 },
+        {
+            let __x162 = tx;
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
+        },
         SpvEvent::Locked { txid },
     ];
 

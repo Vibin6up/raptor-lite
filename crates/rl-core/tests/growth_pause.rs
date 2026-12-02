@@ -184,10 +184,14 @@ impl SpvSide for GrowSide {
         for (height, hash, tag) in [(42u64, self.b, 2u32), (44, self.a, 1)] {
             if (start..=end).contains(&height) && watch.hash160s.contains(&hash) {
                 gave_b |= hash == self.b;
-                events.push(SpvEvent::ScanTx {
-                    tx: pay(&hash, tag),
-                    height,
-                    block_hash: Hash256::of(&height.to_le_bytes()),
+                events.push({
+                    let __x162 = pay(&hash, tag);
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height,
+                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    }
                 });
             }
         }
@@ -418,10 +422,14 @@ impl FilterSide {
                     marker(&self.db_path),
                     growth_floor(&self.db_path),
                 ));
-                events.push(SpvEvent::ScanTx {
-                    tx: pay(hash, *tag),
-                    height: *height,
-                    block_hash: Hash256::of(&height.to_le_bytes()),
+                events.push({
+                    let __x162 = pay(hash, *tag);
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height: *height,
+                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    }
                 });
             }
         }

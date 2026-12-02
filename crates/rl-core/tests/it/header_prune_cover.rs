@@ -511,10 +511,14 @@ impl SpvSide for CoverPruneSide {
             && !self.coin_emitted.swap(true, Ordering::SeqCst)
             && COIN_HEIGHT >= start
         {
-            events.push(SpvEvent::ScanTx {
-                tx: tx.clone(),
-                height: COIN_HEIGHT,
-                block_hash: Hash256::of(&[9u8; 32]),
+            events.push({
+                let __x162 = tx.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: COIN_HEIGHT,
+                    block_hash: Hash256::of(&[9u8; 32]),
+                }
             });
         }
         Ok(ScanPhase {

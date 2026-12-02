@@ -567,10 +567,14 @@ fn an_own_hidden_tx_is_mined_at_the_stored_hash_and_its_inputs_stay_spent() {
     ))));
 
     // Funding confirmed at height 1 (the scan path — a normal tx).
-    rt.on_event(SpvEvent::ScanTx {
-        tx: funding.clone(),
-        height: 1,
-        block_hash: hashes[1],
+    rt.on_event({
+        let __x162 = funding.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 1,
+            block_hash: hashes[1],
+        }
     })
     .unwrap();
     rt.on_event(tip(2, hashes[2])).unwrap();
@@ -797,9 +801,13 @@ fn an_incoming_hidden_tx_is_mined() {
     .with_hidden_fetcher(Some(fake.clone()));
 
     rt.on_event(tip(2, hashes[2])).unwrap();
-    rt.on_event(SpvEvent::Seen {
-        tx: incoming.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = incoming.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     rt.on_event(tip(3, hashes[3])).unwrap();
@@ -845,9 +853,13 @@ fn a_restart_finds_one_100_blocks_back() {
     )
     .with_chain_dir(dir.clone());
     rt_a.on_event(tip(5, hashes[5])).unwrap();
-    rt_a.on_event(SpvEvent::Seen {
-        tx: incoming.clone(),
-        peers: 2,
+    rt_a.on_event({
+        let __x162 = incoming.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     // The relay happened when the tip stood at 5 — pin the row's
@@ -963,10 +975,14 @@ fn a_stuck_no_change_send_is_found_after_a_restart() {
         Some(ledger_a),
     )
     .with_chain_dir(dir.clone());
-    rt_a.on_event(SpvEvent::ScanTx {
-        tx: funding.clone(),
-        height: 2,
-        block_hash: hashes[2],
+    rt_a.on_event({
+        let __x162 = funding.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 2,
+            block_hash: hashes[2],
+        }
     })
     .unwrap();
     rt_a.on_event(tip(4, hashes[4])).unwrap();
@@ -1056,9 +1072,13 @@ fn a_normal_tx_makes_no_fetch() {
 
     rt.on_event(tip(2, hashes[2])).unwrap();
     rt.register_own(&normal_own).unwrap();
-    rt.on_event(SpvEvent::Seen {
-        tx: normal_in.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = normal_in.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     rt.on_event(tip(3, hashes[3])).unwrap();
@@ -1110,9 +1130,13 @@ fn each_height_is_fetched_once_per_session() {
     // Both waiting txs were first sighted at tip 2 — ONE shared cursor.
     rt.on_event(tip(2, hashes[2])).unwrap();
     rt.register_own(&own_hidden).unwrap();
-    rt.on_event(SpvEvent::Seen {
-        tx: in_hidden.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = in_hidden.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     rt.on_event(tip(3, hashes[3])).unwrap();
@@ -1384,10 +1408,14 @@ fn a_normal_tx_in_a_fetched_block_is_not_applied_twice() {
     ))));
 
     // The scan books the normal tx first (filtered blocks cover it).
-    rt.on_event(SpvEvent::ScanTx {
-        tx: normal.clone(),
-        height: 2,
-        block_hash: hashes[2],
+    rt.on_event({
+        let __x162 = normal.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 2,
+            block_hash: hashes[2],
+        }
     })
     .unwrap();
     rt.on_event(tip(3, hashes[3])).unwrap();
@@ -1461,9 +1489,13 @@ fn a_height_in_both_plans_is_fetched_once() {
     // First sighted at tip 2 → F5's range [2..=3]; the full-block tail
     // (0, 3] covers 1..=3 too — heights 2 and 3 sit in BOTH plans.
     rt.on_event(tip(2, hashes[2])).unwrap();
-    rt.on_event(SpvEvent::Seen {
-        tx: in_hidden.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = in_hidden.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     rt.on_event(tip(3, hashes[3])).unwrap();
@@ -1688,10 +1720,14 @@ fn a_restart_plans_from_the_stored_first_sight() {
         Some(ledger_a),
     )
     .with_chain_dir(dir.clone());
-    rt_a.on_event(SpvEvent::ScanTx {
-        tx: funding.clone(),
-        height: H - 1,
-        block_hash: hashes[(H - 1) as usize],
+    rt_a.on_event({
+        let __x162 = funding.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: H - 1,
+            block_hash: hashes[(H - 1) as usize],
+        }
     })
     .unwrap();
     rt_a.on_event(tip(H, hashes[H as usize])).unwrap();
@@ -1845,10 +1881,14 @@ fn a_tx_mined_while_the_chain_time_lags_first_seen_stays_covered() {
         Some(ledger_a),
     )
     .with_chain_dir(dir.clone());
-    rt_a.on_event(SpvEvent::ScanTx {
-        tx: funding.clone(),
-        height: H - 1,
-        block_hash: hashes[(H - 1) as usize],
+    rt_a.on_event({
+        let __x162 = funding.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: H - 1,
+            block_hash: hashes[(H - 1) as usize],
+        }
     })
     .unwrap();
     rt_a.on_event(tip(H, hashes[H as usize])).unwrap();
@@ -2220,10 +2260,14 @@ fn an_own_hidden_tx_in_batch_two_is_mined_after_the_cut_short_pass() {
     // Funding confirmed at h1 (the scan path). The own future is first
     // seen at tip 80 (range 80..=80) — but the catch-up tail (0, 80]
     // covers its block at 24 either way (the no-birthday S2 shape).
-    rt.on_event(SpvEvent::ScanTx {
-        tx: funding.clone(),
-        height: 1,
-        block_hash: hashes[1],
+    rt.on_event({
+        let __x162 = funding.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 1,
+            block_hash: hashes[1],
+        }
     })
     .unwrap();
     rt.on_event(tip(80, hashes[80])).unwrap();

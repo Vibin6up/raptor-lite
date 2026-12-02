@@ -290,27 +290,43 @@ async fn events_arrive_in_order() {
     }]);
     rt.pump(&NoWallet).unwrap();
     // tx1 relayed by one peer (Unverified), then a second (Pending)
-    side.queue(vec![SpvEvent::Seen {
-        tx: tx1.clone(),
-        peers: 1,
+    side.queue(vec![{
+        let __x162 = tx1.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 1,
+        }
     }]);
     rt.pump(&NoWallet).unwrap();
-    side.queue(vec![SpvEvent::Seen {
-        tx: tx1.clone(),
-        peers: 2,
+    side.queue(vec![{
+        let __x162 = tx1.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     }]);
     rt.pump(&NoWallet).unwrap();
     // tx2 relayed once (Unverified)
-    side.queue(vec![SpvEvent::Seen {
-        tx: tx2.clone(),
-        peers: 1,
+    side.queue(vec![{
+        let __x162 = tx2.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 1,
+        }
     }]);
     rt.pump(&NoWallet).unwrap();
     // tx1 mined at the tip
-    side.queue(vec![SpvEvent::ScanTx {
-        tx: tx1,
-        height: 10,
-        block_hash: h10,
+    side.queue(vec![{
+        let __x162 = tx1;
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 10,
+            block_hash: h10,
+        }
     }]);
     rt.pump(&NoWallet).unwrap();
     // tip 11, live (no ChainLock)
@@ -392,26 +408,42 @@ fn reorg_yields_txchanged_back_to_pending() {
         agreed: true,
     })
     .unwrap();
-    rt.on_event(SpvEvent::Seen {
-        tx: tx1.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = tx1.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
-    rt.on_event(SpvEvent::ScanTx {
-        tx: tx1,
-        height: 101,
-        block_hash: Hash256::of(&[101u8; 32]),
+    rt.on_event({
+        let __x162 = tx1;
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 101,
+            block_hash: Hash256::of(&[101u8; 32]),
+        }
     })
     .unwrap();
-    rt.on_event(SpvEvent::Seen {
-        tx: tx2.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = tx2.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
-    rt.on_event(SpvEvent::ScanTx {
-        tx: tx2,
-        height: 102,
-        block_hash: Hash256::of(&[102u8; 32]),
+    rt.on_event({
+        let __x162 = tx2;
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 102,
+            block_hash: Hash256::of(&[102u8; 32]),
+        }
     })
     .unwrap();
 
@@ -467,7 +499,15 @@ fn snapshot_is_cached_without_io() {
     })
     .unwrap();
     let tx1 = fund_tx(&h, 1_000, 1);
-    rt.on_event(SpvEvent::Seen { tx: tx1, peers: 2 }).unwrap();
+    rt.on_event({
+        let __x162 = tx1;
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
+    })
+    .unwrap();
 
     let snap = bus.snapshot();
     assert_eq!(snap.tip_height, 5);

@@ -45,6 +45,21 @@ pub enum ScanMessage {
     /// A full `tx` message (a filter match the peer delivers, or the
     /// answer to a txid re-request).
     Tx(RawTx),
+    /// P6-X162: a full `tx` message whose id was computed ONCE on the
+    /// bytes that arrived. The peer's frame payload is exactly the
+    /// decoded transaction's bytes — the decoder consumed all of them
+    /// (a trailing byte is a decode error) and every length prefix it
+    /// read is canonical (`read_varint` rejects non-canonical compact
+    /// sizes) — so re-encoding is byte-identical and `txid` equals
+    /// `tx.txid()`. Carrying it spares the scan/live path from
+    /// serialising and hashing the whole transaction again (a big
+    /// smartnode-reward tx is ~6.4 KB hashed per call).
+    TxWithId {
+        /// The decoded transaction.
+        tx: RawTx,
+        /// `Hash256::of` of the frame's exact payload bytes.
+        txid: rl_primitives::tx::Txid,
+    },
     /// A `notfound` response naming a txid the peer will not deliver
     /// (pruned, or withheld).
     NotFound(Hash256),

@@ -203,10 +203,14 @@ fn pays(tx: &RawTx, h: &Hash160) -> bool {
 }
 
 fn scan_tx(hashes: &[Hash256], height: u64, tx: &RawTx) -> SpvEvent {
-    SpvEvent::ScanTx {
-        tx: tx.clone(),
-        height,
-        block_hash: hashes[(height - 1) as usize],
+    {
+        let __x162 = tx.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height,
+            block_hash: hashes[(height - 1) as usize],
+        }
     }
 }
 

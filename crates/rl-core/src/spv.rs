@@ -678,6 +678,11 @@ pub enum SpvEvent {
         height: u64,
         /// The mining block hash.
         block_hash: Hash256,
+        /// P6-X162: the tx's id, computed once on the bytes as they
+        /// arrived (the wire path hashes the frame payload; the restore
+        /// path the stored raw bytes) — equals `tx.txid()`, carried so
+        /// matching, booking and the ledger write never re-hash the tx.
+        txid: Txid,
     },
     /// Scan defence disagreement (PLAN §5.8 missing-tx defence).
     ScanWarning {
@@ -692,6 +697,10 @@ pub enum SpvEvent {
         tx: RawTx,
         /// Distinct peers that have delivered it so far (2+ ⇒ `Pending`).
         peers: u32,
+        /// P6-X162: the tx's id, computed once on the bytes as they
+        /// arrived (the peer's frame payload) — equals `tx.txid()`,
+        /// carried so booking and the ledger write never re-hash the tx.
+        txid: Txid,
     },
     /// P6-V43 (finding 049): the mempool watcher found that no second relay
     /// can count for `txid`. With exactly two mempool peers each watched
@@ -3947,13 +3956,19 @@ impl SpvRuntime {
                 .unwrap_or(false)
         };
         events.iter().any(|ev| {
-            let SpvEvent::ScanTx { tx, .. } = ev else {
+            let SpvEvent::ScanTx {
+                tx, txid: ev_txid, ..
+            } = ev
+            else {
                 return false;
             };
             let mut txid = None;
             tx.outputs.iter().enumerate().any(|(vout, out)| {
                 Self::payout_hash160(&out.script).is_some_and(|h| self.watch_members.contains(&h))
-                    && !held(txid.get_or_insert_with(|| tx.txid()), vout)
+                    // P6-X162: seed the lazy id with the one carried by the
+                    // event (computed once on the bytes as they arrived) —
+                    // no re-hash.
+                    && !held(txid.get_or_insert(*ev_txid), vout)
             })
         })
     }
@@ -5642,6 +5657,12 @@ impl SpvRuntime {
                                 entry.txid.to_display_hex()
                             ))
                         })?;
+                        // P6-X162: hash the stored raw bytes ONCE here,
+                        // where they are read (same rule as the wire
+                        // path) — the events below book through
+                        // `on_event`, which now carries this id instead
+                        // of re-serialising and re-hashing the tx.
+                        let txid = Hash256::of(&entry.raw_tx);
                         // P4F-7 (finding 009): remember the PROVEN
                         // position — the sort below orders same-block
                         // events by it (parents before their spends).
@@ -5657,6 +5678,7 @@ impl SpvRuntime {
                             tx,
                             height: entry.height,
                             block_hash: entry.block_hash,
+                            txid,
                         });
                     }
                 }
@@ -5722,8 +5744,9 @@ impl SpvRuntime {
             // funding tx was applied (and dropped) first, leaving the
             // coin wrongly spendable in the restored ledger.
             let key = |ev: &SpvEvent| match ev {
-                SpvEvent::ScanTx { tx, height, .. } => {
-                    (*height, pos_of.get(&tx.txid()).copied().unwrap_or(u64::MAX))
+                // P6-X162: the carried id — no re-hash per sort pass.
+                SpvEvent::ScanTx { height, txid, .. } => {
+                    (*height, pos_of.get(txid).copied().unwrap_or(u64::MAX))
                 }
                 _ => (0, u64::MAX),
             };
@@ -8693,10 +8716,14 @@ impl SpvRuntime {
                 tx,
                 height,
                 block_hash,
+                txid,
             } => {
                 // A scan-delivered tx is mined by definition; it also
                 // settles any own broadcast of the same txid.
-                self.own.mined(tx.txid());
+                // P6-X162: the id arrived with the event (computed once on
+                // the bytes as they arrived) — every step below uses it
+                // instead of re-hashing the tx.
+                self.own.mined(txid);
                 // P6-X64b (X64-DIAG Fix 1): a bloom false positive — a tx
                 // that cannot touch the wallet (no row for it, pays
                 // nothing, spends nothing) — costs no ledger write, no
@@ -8711,7 +8738,7 @@ impl SpvRuntime {
                 let Some(ledger) = self.ledger.as_ref() else {
                     return Ok(());
                 };
-                if !ledger.would_book(&tx).map_err(map_ledger)? {
+                if !ledger.would_book_id(&tx, txid).map_err(map_ledger)? {
                     return Ok(());
                 }
                 // P4-B1-F2: record the confirming block's verified time
@@ -8719,14 +8746,19 @@ impl SpvRuntime {
                 // time-locked coin then matures by chain clock, not wall
                 // clock).
                 self.note_verified_header_time(height, block_hash)?;
-                self.apply_ledger(&LedgerEvent::Mined {
-                    tx,
-                    height,
-                    block_hash,
-                })?;
+                self.apply_ledger_id(
+                    &LedgerEvent::Mined {
+                        tx,
+                        height,
+                        block_hash,
+                    },
+                    Some(txid),
+                )?;
             }
-            SpvEvent::Seen { tx, peers } => {
-                let id = tx.txid();
+            SpvEvent::Seen { tx, peers, txid } => {
+                // P6-X162: the id arrived with the event (computed once on
+                // the wire bytes) — no re-hash on the mempool path either.
+                let id = txid;
                 self.mempool_txs.insert(id, tx.clone());
                 self.own.mark_seen(id, (self.clock)());
                 // P4-B1-F5 decision 2: an incoming hidden tx first seen
@@ -8734,7 +8766,7 @@ impl SpvRuntime {
                 if tx.hidden_from_filtered_blocks() {
                     self.hidden_start.entry(id).or_insert(self.tip.height);
                 }
-                self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
+                self.apply_ledger_id(&LedgerEvent::SeenUnconfirmed { tx, peers }, Some(id))?;
             }
             SpvEvent::SeenByOnePeer { txid } => {
                 // P6-V43 (finding 049): say why the row stays Unverified,
@@ -8792,7 +8824,12 @@ impl SpvRuntime {
                             .or_else(|| self.replayed_raw(&txid));
                         match tx {
                             Some(tx) => {
-                                self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers: 2 })?;
+                                // P6-X162: the tx came out of the cache keyed
+                                // by this txid — pass it through.
+                                self.apply_ledger_id(
+                                    &LedgerEvent::SeenUnconfirmed { tx, peers: 2 },
+                                    Some(txid),
+                                )?;
                                 self.apply_ledger(&LedgerEvent::InstantLocked { txid })?;
                             }
                             None => {
@@ -8829,11 +8866,16 @@ impl SpvRuntime {
                     // first (it hashes to `block_hash` by construction of
                     // the proof — the check re-verifies it).
                     self.note_verified_header_time(height, block_hash)?;
-                    self.apply_ledger(&LedgerEvent::Mined {
-                        tx,
-                        height,
-                        block_hash,
-                    })?;
+                    // P6-X162: the event carries the mined txid — the tx came
+                    // out of the cache keyed by it, so pass it through.
+                    self.apply_ledger_id(
+                        &LedgerEvent::Mined {
+                            tx,
+                            height,
+                            block_hash,
+                        },
+                        Some(txid),
+                    )?;
                 }
             }
             SpvEvent::Conflict { txid, by } => {
@@ -8962,6 +9004,7 @@ impl SpvRuntime {
                 tx,
                 height,
                 block_hash,
+                txid,
             } = ev
             else {
                 continue;
@@ -8970,7 +9013,8 @@ impl SpvRuntime {
                 return Ok(());
             };
             if rows.last().is_some_and(|(h, _)| h == height)
-                || !ledger.would_book(tx).map_err(map_ledger)?
+                // P6-X162: the carried id — no re-hash per event.
+                || !ledger.would_book_id(tx, *txid).map_err(map_ledger)?
             {
                 continue;
             }
@@ -8995,10 +9039,24 @@ impl SpvRuntime {
     /// it, only for the rows whose status actually changed (no per-block
     /// event per unchanged row, none at all when nothing flips).
     fn apply_ledger(&mut self, ev: &LedgerEvent) -> Result<(), CoreError> {
+        self.apply_ledger_id(ev, None)
+    }
+
+    /// P6-X162: like [`Self::apply_ledger`] with the id computed once on
+    /// the bytes as they arrived (the scan/live hot path). For the tx
+    /// events it replaces every re-hash of the transaction in this funnel
+    /// and in the ledger apply; `None` keeps the old behaviour.
+    fn apply_ledger_id(&mut self, ev: &LedgerEvent, id: Option<Txid>) -> Result<(), CoreError> {
+        let carried = id.filter(|_| {
+            matches!(
+                ev,
+                LedgerEvent::SeenUnconfirmed { .. } | LedgerEvent::Mined { .. }
+            )
+        });
         let txid = match ev {
             LedgerEvent::SeenUnconfirmed { tx, .. }
             | LedgerEvent::OwnBroadcast { tx }
-            | LedgerEvent::Mined { tx, .. } => Some(tx.txid()),
+            | LedgerEvent::Mined { tx, .. } => Some(carried.unwrap_or_else(|| tx.txid())),
             LedgerEvent::InstantLocked { txid }
             | LedgerEvent::Conflict { txid, .. }
             | LedgerEvent::Dropped { txid }
@@ -9021,11 +9079,15 @@ impl SpvRuntime {
         // P6-X79: the unmined sends a `Mined` apply marks Conflicted (they
         // hold an input of the mined tx), read BEFORE the apply: the apply
         // releases their holds. The ledger decides; this only follows it.
+        // P6-X162: the carried id when one came with the event.
         let mined_losers = match ev {
-            LedgerEvent::Mined { tx, .. } => l.unmined_holders(tx).map_err(map_ledger)?,
+            LedgerEvent::Mined { tx, .. } => match txid {
+                Some(id) => l.unmined_holders_id(tx, &id).map_err(map_ledger)?,
+                None => l.unmined_holders(tx).map_err(map_ledger)?,
+            },
             _ => Vec::new(),
         };
-        l.apply(ev).map_err(map_ledger)?;
+        l.apply_id(ev, carried).map_err(map_ledger)?;
         // P6-V41a: inside the batch transaction the apply is a savepoint
         // that commits with the batch; on its own it is one transaction.
         if !self.batch_tx_open {
@@ -13061,9 +13123,13 @@ pub(crate) mod tests {
         //    read must be skipped — no `Warning` may surface (pre-fix it warned
         //    "event summary read: tx vanished…") and no `TxChanged` (there is
         //    no tracked tx). The `BalanceChanged` still fires.
-        rt.on_event(SpvEvent::Seen {
-            tx: minimal_tx(),
-            peers: 1,
+        rt.on_event({
+            let __x162 = minimal_tx();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 1,
+            }
         })
         .expect("irrelevant seen applies (dropped as not relevant)");
         let evs = drain(&mut receiver);
@@ -13084,9 +13150,13 @@ pub(crate) mod tests {
         //    creates a row, so its summary read still happens and emits the
         //    `TxChanged` — the gate suppressed only the no-row case.
         let paying = paying_tx(5000);
-        rt.on_event(SpvEvent::Seen {
-            tx: paying.clone(),
-            peers: 1,
+        rt.on_event({
+            let __x162 = paying.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 1,
+            }
         })
         .expect("relevant seen applies");
         let evs2 = drain(&mut receiver);
@@ -13176,9 +13246,13 @@ pub(crate) mod tests {
 
         // The round's one relay, then the watcher's one-peer reason.
         let one = paying_tx(5000);
-        rt.on_event(SpvEvent::Seen {
-            tx: one.clone(),
-            peers: 1,
+        rt.on_event({
+            let __x162 = one.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 1,
+            }
         })
         .expect("seen applies");
         rt.on_event(SpvEvent::SeenByOnePeer { txid: one.txid() })
@@ -13204,9 +13278,13 @@ pub(crate) mod tests {
 
         // A row a second relay made Pending: nothing to explain.
         let two = paying_tx(6000);
-        rt.on_event(SpvEvent::Seen {
-            tx: two.clone(),
-            peers: 2,
+        rt.on_event({
+            let __x162 = two.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         })
         .expect("pending seen applies");
         rt.on_event(SpvEvent::SeenByOnePeer { txid: two.txid() })
@@ -13295,10 +13373,14 @@ pub(crate) mod tests {
         }
 
         // The tx is mined at height 10 → Confirmed (one TxChanged for the Mined).
-        rt.on_event(SpvEvent::ScanTx {
-            tx: paying.clone(),
-            height: 10,
-            block_hash: Hash256::of(&[0xAAu8; 32]),
+        rt.on_event({
+            let __x162 = paying.clone();
+            SpvEvent::ScanTx {
+                txid: __x162.txid(),
+                tx: __x162,
+                height: 10,
+                block_hash: Hash256::of(&[0xAAu8; 32]),
+            }
         })
         .expect("mined applies");
         let evs = drain(&mut receiver);
@@ -13453,10 +13535,14 @@ pub(crate) mod tests {
         let c0 = counter_of(&rt);
 
         // The false positive: no row, no counter bump.
-        rt.on_event(SpvEvent::ScanTx {
-            tx: fp.clone(),
-            height: 10,
-            block_hash: Hash256::of(&[0xBB; 32]),
+        rt.on_event({
+            let __x162 = fp.clone();
+            SpvEvent::ScanTx {
+                txid: __x162.txid(),
+                tx: __x162,
+                height: 10,
+                block_hash: Hash256::of(&[0xBB; 32]),
+            }
         })
         .expect("false positive applies");
         assert_eq!(
@@ -13477,10 +13563,14 @@ pub(crate) mod tests {
         // A REAL wallet tx in the same scanned range still books: one row,
         // one bump.
         let real = paying(p2pkh(h), 5000);
-        rt.on_event(SpvEvent::ScanTx {
-            tx: real.clone(),
-            height: 11,
-            block_hash: Hash256::of(&[0xCC; 32]),
+        rt.on_event({
+            let __x162 = real.clone();
+            SpvEvent::ScanTx {
+                txid: __x162.txid(),
+                tx: __x162,
+                height: 11,
+                block_hash: Hash256::of(&[0xCC; 32]),
+            }
         })
         .expect("real tx applies");
         assert_eq!(
@@ -13596,30 +13686,50 @@ pub(crate) mod tests {
         let fp3 = build(&[], &[(p2pkh(f3_h), 100)]);
         let spend = build(&[(pay.txid(), 0)], &[(p2pkh(f1_h), 4000)]);
         let events = [
-            SpvEvent::ScanTx {
-                tx: pay.clone(),
-                height: 10,
-                block_hash: Hash256::of(&[0xAA; 32]),
+            {
+                let __x162 = pay.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: 10,
+                    block_hash: Hash256::of(&[0xAA; 32]),
+                }
             },
-            SpvEvent::ScanTx {
-                tx: fp1.clone(),
-                height: 10,
-                block_hash: Hash256::of(&[0xAA; 32]),
+            {
+                let __x162 = pay.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: 10,
+                    block_hash: Hash256::of(&[0xAA; 32]),
+                }
             },
-            SpvEvent::ScanTx {
-                tx: fp2.clone(),
-                height: 10,
-                block_hash: Hash256::of(&[0xAA; 32]),
+            {
+                let __x162 = pay.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: 10,
+                    block_hash: Hash256::of(&[0xAA; 32]),
+                }
             },
-            SpvEvent::ScanTx {
-                tx: fp3.clone(),
-                height: 10,
-                block_hash: Hash256::of(&[0xAA; 32]),
+            {
+                let __x162 = pay.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: 10,
+                    block_hash: Hash256::of(&[0xAA; 32]),
+                }
             },
-            SpvEvent::ScanTx {
-                tx: spend.clone(),
-                height: 11,
-                block_hash: Hash256::of(&[0xBB; 32]),
+            {
+                let __x162 = spend.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: 11,
+                    block_hash: Hash256::of(&[0xBB; 32]),
+                }
             },
         ];
 
@@ -13793,10 +13903,14 @@ pub(crate) mod tests {
                 (p9, 9),
             ]
             .into_iter()
-            .map(|(tx, h)| SpvEvent::ScanTx {
-                tx,
-                height: h as u64,
-                block_hash: hashes[h],
+            .map(|(tx, h)| {
+                let __x162 = tx;
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: h as u64,
+                    block_hash: hashes[h],
+                }
             })
             .collect();
             if batch {
@@ -13933,9 +14047,13 @@ pub(crate) mod tests {
         //    lock before any second `Seen` → the quorum-verified lock
         //    promotes Unverified → Pending, then Instant.
         let tx1 = paying_tx(5000);
-        rt.on_event(SpvEvent::Seen {
-            tx: tx1.clone(),
-            peers: 1,
+        rt.on_event({
+            let __x162 = tx1.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 1,
+            }
         })
         .expect("one-peer seen applies");
         assert_eq!(
@@ -13960,9 +14078,13 @@ pub(crate) mod tests {
 
         // 3. Row at Pending (two peers saw it) → the lock lands as usual.
         let tx2 = paying_tx(6000);
-        rt.on_event(SpvEvent::Seen {
-            tx: tx2.clone(),
-            peers: 2,
+        rt.on_event({
+            let __x162 = tx2.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         })
         .expect("two-peer seen applies");
         assert_eq!(
@@ -14011,9 +14133,13 @@ pub(crate) mod tests {
         //    forever. Now the lock reads the stored raw tx and ends
         //    `Instant`.
         let tx5 = paying_tx(7000);
-        rt.on_event(SpvEvent::Seen {
-            tx: tx5.clone(),
-            peers: 1,
+        rt.on_event({
+            let __x162 = tx5.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 1,
+            }
         })
         .expect("one-peer seen applies");
         assert_eq!(
@@ -14124,9 +14250,13 @@ pub(crate) mod tests {
         .expect("tip applies");
         // Two peers saw it (Pending), then its merkleblock — proven
         // against a stored header — says it mined at 42.
-        rt.on_event(SpvEvent::Seen {
-            tx: tx.clone(),
-            peers: 2,
+        rt.on_event({
+            let __x162 = tx.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         })
         .expect("two-peer seen applies");
         let proven_hash = Hash256::of(&[42u8; 32]);
@@ -14300,9 +14430,13 @@ pub(crate) mod tests {
         })
         .expect("old tip applies");
         let tx8 = paying_tx(4_200);
-        rt.on_event(SpvEvent::Seen {
-            tx: tx8.clone(),
-            peers: 2,
+        rt.on_event({
+            let __x162 = tx8.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         })
         .expect("two-peer seen applies");
         rt.on_event(SpvEvent::Gone {
@@ -14376,9 +14510,13 @@ pub(crate) mod tests {
         // extension (15 → 17) untouched — the walk meets the stored
         // ancestry at 14, which is NOT below the stored tip 14.
         let tx15 = paying_tx(5_300);
-        rt.on_event(SpvEvent::Seen {
-            tx: tx15.clone(),
-            peers: 2,
+        rt.on_event({
+            let __x162 = tx15.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         })
         .expect("two-peer seen applies");
         rt.on_event(SpvEvent::Gone {
@@ -14487,10 +14625,14 @@ pub(crate) mod tests {
         (0..n)
             .map(|i| {
                 let height = 100 + i as u64;
-                SpvEvent::ScanTx {
-                    tx: batch_test_tx(h, 1_000 + i as u64),
-                    height,
-                    block_hash: Hash256::of(&height.to_le_bytes()),
+                {
+                    let __x162 = batch_test_tx(h, 1_000 + i as u64);
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height,
+                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    }
                 }
             })
             .collect()
@@ -14951,10 +15093,14 @@ mod v41a_tests {
             // A start past the tip (a resume point at the tip) scans nothing.
             for (height, txs) in self.txs.range(start..).take_while(|(h, _)| **h <= end) {
                 for t in txs {
-                    events.push(SpvEvent::ScanTx {
-                        tx: t.clone(),
-                        height: *height,
-                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    events.push({
+                        let __x162 = t.clone();
+                        SpvEvent::ScanTx {
+                            txid: __x162.txid(),
+                            tx: __x162,
+                            height: *height,
+                            block_hash: Hash256::of(&height.to_le_bytes()),
+                        }
                     });
                 }
             }
@@ -15467,10 +15613,14 @@ mod v41a_tests {
                     s.begin_batch_tx();
                     s.scan_batch = Some(Vec::new());
                     opened.store(s.batch_tx_open, Ordering::SeqCst);
-                    let applied = s.on_event(SpvEvent::ScanTx {
-                        tx: booked.clone(),
-                        height: 1,
-                        block_hash: Hash256::of(&1u64.to_le_bytes()),
+                    let applied = s.on_event({
+                        let __x162 = booked.clone();
+                        SpvEvent::ScanTx {
+                            txid: __x162.txid(),
+                            tx: __x162,
+                            height: 1,
+                            block_hash: Hash256::of(&1u64.to_le_bytes()),
+                        }
                     });
                     booked_in_batch.store(
                         applied.is_ok() && s.has_tx_row(&booked.txid()),
@@ -15664,10 +15814,14 @@ mod v41a_tests {
             }
             for (height, txs) in self.txs.lock().expect("txs lock").range(start..=tip) {
                 for t in txs {
-                    events.push(SpvEvent::ScanTx {
-                        tx: t.clone(),
-                        height: *height,
-                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    events.push({
+                        let __x162 = t.clone();
+                        SpvEvent::ScanTx {
+                            txid: __x162.txid(),
+                            tx: __x162,
+                            height: *height,
+                            block_hash: Hash256::of(&height.to_le_bytes()),
+                        }
                     });
                 }
             }
@@ -16194,9 +16348,13 @@ mod v41a_tests {
         spv.startup(&watch).expect("the startup completes");
         assert_eq!(fx.scanned_height(), Some(100));
         side.tip.store(160, Ordering::SeqCst);
-        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen {
-            tx: near.clone(),
-            peers: 2,
+        *side.tail.lock().expect("tail lock") = vec![{
+            let __x162 = near.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         }];
         fx.db()
             .conn()
@@ -16412,7 +16570,14 @@ mod v41a_tests {
         let mut spv = fx.spv(side.clone());
         spv.startup(&flaky).expect("the startup completes");
         side.tip.store(160, Ordering::SeqCst);
-        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen { tx: both, peers: 2 }];
+        *side.tail.lock().expect("tail lock") = vec![{
+            let __x162 = both;
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
+        }];
         let r = spv.pump(&flaky);
         assert!(r.is_err(), "the failed mark fails the round");
         let (marker, floor) = (fx.scanned_height(), growth_floor_key(&fx));
@@ -16455,9 +16620,13 @@ mod v41a_tests {
         let mut spv = fx.spv(side.clone());
         spv.startup(&watch).expect("the startup completes");
         side.tip.store(160, Ordering::SeqCst);
-        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen {
-            tx: near.clone(),
-            peers: 2,
+        *side.tail.lock().expect("tail lock") = vec![{
+            let __x162 = near.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         }];
         fx.db()
             .conn()
@@ -17192,9 +17361,13 @@ mod v41a_tests {
         let watch = RtWatch::new(fx.rt.clone(), false);
         let mut spv = fx.spv(side.clone());
         spv.startup(&watch).expect("the startup completes");
-        *side.tail.lock().expect("tail lock") = vec![SpvEvent::Seen {
-            tx: near.clone(),
-            peers: 2,
+        *side.tail.lock().expect("tail lock") = vec![{
+            let __x162 = near.clone();
+            SpvEvent::Seen {
+                txid: __x162.txid(),
+                tx: __x162,
+                peers: 2,
+            }
         }];
         fx.db()
             .conn()
@@ -19008,9 +19181,13 @@ mod v41a_tests {
         }
 
         fn mempool(&self) -> Result<MempoolPhase, SpvError> {
-            let seen = self.seen.iter().map(|tx| SpvEvent::Seen {
-                tx: tx.clone(),
-                peers: 2,
+            let seen = self.seen.iter().map(|tx| {
+                let __x162 = tx.clone();
+                SpvEvent::Seen {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    peers: 2,
+                }
             });
             Ok(MempoolPhase {
                 events: seen.collect(),

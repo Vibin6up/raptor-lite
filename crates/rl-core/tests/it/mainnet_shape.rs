@@ -533,10 +533,14 @@ impl SpvSide for MainnetSide {
             if *h >= start && *h <= end && watch.hash160s.contains(payee) {
                 let mut seen = self.delivered.lock().unwrap();
                 if seen.insert(tx.txid()) {
-                    events.push(SpvEvent::ScanTx {
-                        tx: tx.clone(),
-                        height: *h,
-                        block_hash: self.hashes[(*h - 1) as usize],
+                    events.push({
+                        let __x162 = tx.clone();
+                        SpvEvent::ScanTx {
+                            txid: __x162.txid(),
+                            tx: __x162,
+                            height: *h,
+                            block_hash: self.hashes[(*h - 1) as usize],
+                        }
                     });
                 }
             }

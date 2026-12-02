@@ -746,6 +746,15 @@ impl Ledger {
     /// failed event rolls back only its own changes. The statements are
     /// cached on the connection.
     pub fn apply(&mut self, ev: &LedgerEvent) -> Result<(), LedgerError> {
+        self.apply_id(ev, None)
+    }
+
+    /// P6-X162: apply an event whose tx's id was computed once on the
+    /// bytes as they arrived (the scan/live hot path). `id` is that
+    /// carried id; `None` keeps the old behaviour (recompute). In debug
+    /// builds every booking proves the carried id matches the body, so a
+    /// stale id can never be written.
+    pub fn apply_id(&mut self, ev: &LedgerEvent, id: Option<Txid>) -> Result<(), LedgerError> {
         if matches!(ev, LedgerEvent::Reorg { .. }) {
             // It rewrites the stored times (P6-X150).
             self.times = None;
@@ -759,14 +768,19 @@ impl Ledger {
         // the shared connection and poison every later event).
         let outcome: Result<Option<ChainContext>, LedgerError> = match ev {
             LedgerEvent::SeenUnconfirmed { tx, peers } => {
-                self.on_seen(tx, *peers, conn).map(|_| None)
+                self.on_seen(tx, *peers, conn, id).map(|_| None)
             }
-            LedgerEvent::OwnBroadcast { tx } => self.on_own_broadcast(tx, conn).map(|_| None),
+            LedgerEvent::OwnBroadcast { tx } => {
+                let _ = id;
+                self.on_own_broadcast(tx, conn).map(|_| None)
+            }
             LedgerEvent::Mined {
                 tx,
                 height,
                 block_hash,
-            } => self.on_mined(tx, *height, *block_hash, conn).map(|_| None),
+            } => self
+                .on_mined(tx, *height, *block_hash, conn, id)
+                .map(|_| None),
             LedgerEvent::Tip {
                 height,
                 pow_verified_through,
@@ -842,8 +856,15 @@ impl Ledger {
     /// transaction: a spend of a coin booked earlier in the batch is still
     /// seen and still books with the block's time.
     pub fn would_book(&self, tx: &RawTx) -> Result<bool, LedgerError> {
+        self.would_book_id(tx, tx.txid())
+    }
+
+    /// P6-X162: the same check with the id computed once on the bytes as
+    /// they arrived (the scan/live hot path) — no re-hash of the
+    /// transaction.
+    pub fn would_book_id(&self, tx: &RawTx, txid: Txid) -> Result<bool, LedgerError> {
         let conn = self.db.conn();
-        let existing = load_tx_row(conn, &tx.txid())?;
+        let existing = load_tx_row(conn, &txid)?;
         would_book_on(conn, &self.params, tx, existing.as_ref())
     }
 
@@ -1288,7 +1309,14 @@ impl Ledger {
     /// them before the apply, to take them out of its rebroadcast registry
     /// and announce their new state afterwards.
     pub fn unmined_holders(&self, tx: &RawTx) -> Result<Vec<Txid>, LedgerError> {
-        unmined_holders_on(self.db.conn(), tx)
+        unmined_holders_on(self.db.conn(), tx, &tx.txid())
+    }
+
+    /// P6-X162: the same check with the id computed once on the bytes as
+    /// they arrived (the scan/live hot path) — no re-hash of the
+    /// transaction.
+    pub fn unmined_holders_id(&self, tx: &RawTx, txid: &Txid) -> Result<Vec<Txid>, LedgerError> {
+        unmined_holders_on(self.db.conn(), tx, txid)
     }
 
     /// P6-X79: a peer answered our own send with a double-spend reject
@@ -1742,11 +1770,26 @@ impl Ledger {
 
     // ── event handlers ────────────────────────────────────────────────────
 
-    fn on_seen(&self, tx: &RawTx, peers: u32, conn: &Connection) -> Result<(), LedgerError> {
+    fn on_seen(
+        &self,
+        tx: &RawTx,
+        peers: u32,
+        conn: &Connection,
+        id: Option<Txid>,
+    ) -> Result<(), LedgerError> {
         if !relevant_on(conn, &self.params, tx)? {
             return Ok(());
         }
-        let txid = tx.txid();
+        // P6-X162: the scan path passes the id computed once on the bytes
+        // as they arrived (Some); cold paths recompute (None). In debug
+        // builds every booking proves the carried id belongs to this body.
+        let txid = match id {
+            Some(carried) => {
+                debug_assert_eq!(carried, tx.txid(), "carried txid must match the body");
+                carried
+            }
+            None => tx.txid(),
+        };
         let existing = load_tx_row(conn, &txid)?;
         let (status, relay) = match &existing {
             None => {
@@ -1819,7 +1862,7 @@ impl Ledger {
                 },
             )?;
         }
-        upsert_incoming_utxos(conn, &self.params, tx, status)?;
+        upsert_incoming_utxos(conn, &self.params, tx, status, &txid)?;
         if status == TxStatus::Pending {
             sync_utxo_status(conn, &txid, TxStatus::Unverified, TxStatus::Pending)?;
         }
@@ -1889,7 +1932,7 @@ impl Ledger {
             "UPDATE transactions SET is_own = 1 WHERE txid = ?1",
             params![txid.as_bytes().to_vec()],
         )?;
-        upsert_incoming_utxos(conn, &self.params, tx, status)?;
+        upsert_incoming_utxos(conn, &self.params, tx, status, &txid)?;
         // Hold our inputs the moment we broadcast (Fable F7): we
         // authored and signed this tx, so its spends are known valid —
         // the coins it consumes must not stay spendable until the
@@ -1939,8 +1982,17 @@ impl Ledger {
         height: u64,
         block_hash: Hash256,
         conn: &Connection,
+        id: Option<Txid>,
     ) -> Result<(), LedgerError> {
-        let txid = tx.txid();
+        // P6-X162: see [`Self::on_seen`] — carried id in, recompute for
+        // cold paths; every booking proves the match in debug builds.
+        let txid = match id {
+            Some(carried) => {
+                debug_assert_eq!(carried, tx.txid(), "carried txid must match the body");
+                carried
+            }
+            None => tx.txid(),
+        };
         let existing = load_tx_row(conn, &txid)?;
         // P6-X64b-f1 (C3): the same one check `would_book` runs (the scan
         // path asks it before touching the ledger) — keep them together in
@@ -2060,8 +2112,9 @@ impl Ledger {
 
         // P6-X79: the unmined txs that hold one of this tx's inputs, read
         // before the override below takes the marks over. They lost a
-        // double spend the chain has now settled.
-        let losers = unmined_holders_on(conn, tx)?;
+        // double spend the chain has now settled. P6-X162: the txid was
+        // computed once above — carry it.
+        let losers = unmined_holders_on(conn, tx, &txid)?;
 
         // Mark our coins as spent by this tx. A mined spend is the final
         // record, so it OVERRIDES any unmined hold: a tx still Unverified,
@@ -2108,7 +2161,7 @@ impl Ledger {
             "UPDATE transactions SET memo = NULL WHERE txid = ?1 AND memo = ?2",
             params![spent, CONFLICT_REPORTED_MEMO],
         )?;
-        upsert_mined_utxos(conn, &self.params, tx, height)?;
+        upsert_mined_utxos(conn, &self.params, tx, height, &txid)?;
         refresh_coinbase_flags(conn, self.chain.tip_height)?;
         Ok(())
     }
@@ -2715,8 +2768,8 @@ fn conflict_reported_on(conn: &Connection, txid: &Txid) -> Result<bool, LedgerEr
 /// coin, when that tx is unmined (`Unverified`, `Pending` or `Instant`,
 /// height NULL). A coin held by a mined tx is the reorg case `on_reorg`
 /// owns, so it is not listed. Distinct, in input order.
-fn unmined_holders_on(conn: &Connection, tx: &RawTx) -> Result<Vec<Txid>, LedgerError> {
-    let me = tx.txid().as_bytes().to_vec();
+fn unmined_holders_on(conn: &Connection, tx: &RawTx, me: &Txid) -> Result<Vec<Txid>, LedgerError> {
+    let me = me.as_bytes().to_vec();
     let mut out: Vec<Txid> = Vec::new();
     for input in &tx.inputs {
         let po = input.prev_out;
@@ -2997,6 +3050,7 @@ fn upsert_incoming_utxos(
     params: &Params,
     tx: &RawTx,
     status: TxStatus,
+    txid: &Txid,
 ) -> Result<(), LedgerError> {
     let is_coinbase = if tx.tx_type == TX_TYPE_COINBASE { 1 } else { 0 };
     // P7-S8-7 (item 2): a newly inserted coin row grows the watch set.
@@ -3019,7 +3073,7 @@ fn upsert_incoming_utxos(
                 "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    tx.txid().as_bytes().to_vec(),
+                    txid.as_bytes().to_vec(),
                     vout as i64,
                     addr,
                     out.value as i64,
@@ -3048,6 +3102,7 @@ fn upsert_mined_utxos(
     params: &Params,
     tx: &RawTx,
     height: u64,
+    txid: &Txid,
 ) -> Result<(), LedgerError> {
     let is_coinbase = if tx.tx_type == TX_TYPE_COINBASE { 1 } else { 0 };
     // P7-S8-7 (item 2): a new coin row grows the watch set; an update of
@@ -3073,7 +3128,7 @@ fn upsert_mined_utxos(
                  ON CONFLICT(txid, vout) DO UPDATE SET status = 'Confirmed', height = excluded.height
                  WHERE utxos.status IN ('Unverified', 'Pending', 'Instant')",
                 params![
-                    tx.txid().as_bytes().to_vec(),
+                    txid.as_bytes().to_vec(),
                     vout as i64,
                     addr,
                     out.value as i64,

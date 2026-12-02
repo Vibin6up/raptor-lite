@@ -1160,7 +1160,16 @@ fn run_worker(
                             Payload::MerkleBlock(mb) => {
                                 report_msg(ScanMessage::MerkleBlock(mb), wire)
                             }
-                            Payload::Tx(tx) => report_msg(ScanMessage::Tx(tx), wire),
+                            Payload::Tx(tx) => {
+                                // P6-X162: hash the frame's exact payload bytes
+                                // ONCE here, where they arrive. The decoder
+                                // consumed every one of them (a trailing byte
+                                // is a decode error) and every length prefix
+                                // is canonical, so this equals `tx.txid()`
+                                // without re-serialising the transaction.
+                                let txid = Hash256::of(&frame.payload);
+                                report_msg(ScanMessage::TxWithId { tx, txid }, wire)
+                            }
                             Payload::Notfound(invs) => {
                                 // One message per entry: share the frame's
                                 // bytes between them.

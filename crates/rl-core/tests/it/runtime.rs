@@ -351,32 +351,48 @@ fn spv_events_reach_the_ledger() {
     })
     .unwrap();
     // relayed by one peer, then a second ⇒ Unverified → Pending
-    rt.on_event(SpvEvent::Seen {
-        tx: tx1.clone(),
-        peers: 1,
+    rt.on_event({
+        let __x162 = tx1.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 1,
+        }
     })
     .unwrap();
     status_is(&path, &t1, TxStatus::Unverified);
-    rt.on_event(SpvEvent::Seen {
-        tx: tx1.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = tx1.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     status_is(&path, &t1, TxStatus::Pending);
     // instant-locked while pending ⇒ Instant; mined by the scan ⇒ Confirmed
     rt.on_event(SpvEvent::Locked { txid: t1 }).unwrap();
     status_is(&path, &t1, TxStatus::Instant);
-    rt.on_event(SpvEvent::ScanTx {
-        tx: tx1,
-        height: 101,
-        block_hash: Hash256::of(&[2u8; 32]),
+    rt.on_event({
+        let __x162 = tx1;
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 101,
+            block_hash: Hash256::of(&[2u8; 32]),
+        }
     })
     .unwrap();
     status_is(&path, &t1, TxStatus::Confirmed);
     // a second tx of ours loses to a rival ⇒ Conflicted
-    rt.on_event(SpvEvent::Seen {
-        tx: tx2.clone(),
-        peers: 2,
+    rt.on_event({
+        let __x162 = tx2.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     })
     .unwrap();
     status_is(&path, &t2, TxStatus::Pending);
@@ -474,9 +490,13 @@ fn own_txs_drop_after_48h() {
     rt.register_own(&tx1).unwrap();
     status_is(&path, &t1, TxStatus::Pending);
     assert!(rt.own().is_tracked(t1));
-    rt.on_event(SpvEvent::Seen {
-        tx: tx1.clone(),
-        peers: 1,
+    rt.on_event({
+        let __x162 = tx1.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 1,
+        }
     })
     .unwrap();
     // … and mining settles the tx before it can run out: it leaves the
@@ -485,10 +505,14 @@ fn own_txs_drop_after_48h() {
     // the dead `on_new_peer` seam, removed by P6-W13: the 10-min
     // `spv_rebroadcast_if_due` timer replaces it and is pinned by the
     // driver tests.)
-    rt.on_event(SpvEvent::ScanTx {
-        tx: tx1,
-        height: 50,
-        block_hash: Hash256::of(&[9u8; 32]),
+    rt.on_event({
+        let __x162 = tx1;
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 50,
+            block_hash: Hash256::of(&[9u8; 32]),
+        }
     })
     .unwrap();
     status_is(&path, &t1, TxStatus::Confirmed);
@@ -592,9 +616,13 @@ fn p6_x01_record_announce_and_undo_on_the_runtime() {
     let tx3 = fund_tx(&h, 3_000, 3);
     let t3 = tx3.txid();
     assert!(rt.record_own(&tx3).unwrap());
-    rt.on_event(SpvEvent::Seen {
-        tx: tx3.clone(),
-        peers: 1,
+    rt.on_event({
+        let __x162 = tx3.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 1,
+        }
     })
     .unwrap();
     rt.undo_own(t3).unwrap();
@@ -894,10 +922,14 @@ fn p6_x79_a_mined_double_spend_settles_the_lost_send_at_once() {
     let a = fund_tx(&h, 5_000, 0x71);
     let b = fund_tx(&h, 3_000, 0x72);
     for coin in [&a, &b] {
-        rt.on_event(SpvEvent::ScanTx {
-            tx: coin.clone(),
-            height: 100,
-            block_hash: Hash256::of(&[1u8; 32]),
+        rt.on_event({
+            let __x162 = coin.clone();
+            SpvEvent::ScanTx {
+                txid: __x162.txid(),
+                tx: __x162,
+                height: 100,
+                block_hash: Hash256::of(&[1u8; 32]),
+            }
         })
         .unwrap();
     }
@@ -909,10 +941,14 @@ fn p6_x79_a_mined_double_spend_settles_the_lost_send_at_once() {
 
     // The other spend of A lands in a block.
     let rival = x79_spend(&[&a], 4_900, None);
-    rt.on_event(SpvEvent::ScanTx {
-        tx: rival.clone(),
-        height: 101,
-        block_hash: Hash256::of(&[2u8; 32]),
+    rt.on_event({
+        let __x162 = rival.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 101,
+            block_hash: Hash256::of(&[2u8; 32]),
+        }
     })
     .unwrap();
 
@@ -1020,10 +1056,14 @@ fn p6_x79_a_reported_double_spend_keeps_its_change_out_of_selection() {
     })
     .unwrap();
     let a = fund_tx(&h, 5_000, 0x75);
-    rt.on_event(SpvEvent::ScanTx {
-        tx: a.clone(),
-        height: 100,
-        block_hash: Hash256::of(&[1u8; 32]),
+    rt.on_event({
+        let __x162 = a.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 100,
+            block_hash: Hash256::of(&[1u8; 32]),
+        }
     })
     .unwrap();
     let t = x79_spend(&[&a], 3_000, Some((1_900, &chg)));
