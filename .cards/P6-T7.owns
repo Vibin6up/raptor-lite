@@ -4,6 +4,7 @@
 # Owns: home.slint (send-btn → KitOffButton + send-tip + global property + stretched slots),
 # P6-X156 — S8-7 onto train 7: scan batches stay cheap as the wallet grows.
 # P6-X157 (big imported wallet: a spend is booked in the main pass - pubkeys in the scan/mempool filters, schema v12 addresses.pubkey, delivery order)
+# P6-X157-f1 (C's review: a capped close holds a spend back, no held tx twice after a peer switch, a fork inside a session's reach ends it, tests)
 # P6-X159: Home's Send is greyed during the first scan and says why (v1, GUI).
 # and item 4 (the 250 ms balance throttle with its owed settlement on every
 # are kept as-is; S8-7's versions of those, and their two query_tests, are
@@ -17,6 +18,7 @@
 .cards/P6-X146.owns
 .cards/P6-X148.owns
 .cards/P6-X156.owns
+.cards/P6-X157-f1.owns
 .cards/P6-X157.owns
 .cards/P6-X159.owns
 .cards/P7-W1a.owns
