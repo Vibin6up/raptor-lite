@@ -1,7 +1,7 @@
 //! Gate checks: deps-check, unsafe-check, owned-check, ignore/todo drift,
 //! vectors lock/check (PLAN §9.5–§9.6, §9.2).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::str::SplitWhitespace;
 
@@ -3365,6 +3365,877 @@ fn not_an_accessor() {
         assert!(e.contains("app.slint") && e.contains("Flickable"), "{e}");
         assert!(!e.contains("example.slint"), "{e}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// i18n table (P6-X163)
+//
+// The Rust-side texts are embedded ONCE: `crates/rl-gui/lang/rust-table.bin`
+// holds every Rust-side msgid a single time, then one translation per
+// language. The 25 `.po` files stay the source of truth — Slint still
+// bundles them (`build.rs`, untouched) and the table is DERIVED from them.
+// This check fails when the table and the `.po` files disagree, so a drift
+// fails the gate; `cargo xtask i18n-table write` regenerates the table (the
+// in-repo half of the `.po` tooling — `fillpo.py` itself is a hand-off
+// script, not tracked here).
+//
+// Format (`RLGTR1`):
+//   6-byte magic `RLGTR1`
+//   u32le n_langs, then per language: u8 code_len + code bytes (ASCII)
+//   u32le n_entries (the union of every column's msgids)
+//   per entry, msgids sorted by bytes:
+//     u32le msgid_len + msgid bytes (UTF-8)
+//     n_langs × (u32le len + len bytes) — len 0 = no translation
+//
+// A msgid is RUST-SIDE when Rust code can hand it to `i18n::tr` /
+// `i18n::tr_args` / `i18n::tr_dyn`:
+//   * it is a string literal in any crate's Rust code (`src`, `tests`,
+//     `examples`, `benches`) — a `tr` argument, or a const that holds one —
+//     compared raw and with named placeholders normalized to `{}` (the `.po`
+//     tool does the same for the rl-core sources, where a template's holes
+//     are named);
+//   * or it stands in `I18N_EXTRA`: core sentences the Rust side looks up
+//     whole that never stand as one contiguous literal in the sources — the
+//     list `fillpo.py` reads from `extra-core.txt`.
+// A `.po` entry that is only a `.slint` string (Slint translates it through
+// its bundled table) is NOT Rust-side and gets no column space here.
+//
+/// The 25 non-English languages in `Language::ALL` order (English costs no
+/// column: its texts ARE the msgids).
+const I18N_LANGS: [&str; 25] = [
+    "id", "ms", "cs", "da", "de", "es", "fil", "fr", "it", "hu", "nl", "nb", "pl", "pt", "ro",
+    "fi", "sv", "vi", "tr", "el", "ru", "uk", "zh", "ja", "ko",
+];
+
+/// The table's magic.
+const I18N_TABLE_MAGIC: &[u8; 6] = b"RLGTR1";
+
+/// One language's column: msgid → its text for that language.
+type LangColumn = HashMap<String, String>;
+
+/// P6-X163: the templates the Rust side looks up whole (`tr_dyn`) that never
+/// stand as one contiguous literal in the sources. Copied verbatim from
+/// `fillpo.py`'s `extra-core.txt`.
+const I18N_EXTRA: [&str; 20] = [
+    "this future costs {} RTM in network fees on top of the miner fee",
+    "sub-dust change {} sats absorbed into the fee",
+    "sub-dust RTM change {} sats absorbed into the fee",
+    "looking for fast peers",
+    "checking earlier blocks for newly covered addresses",
+    "checking {} withheld transactions",
+    "reading {} blocks for futures and assets",
+    "reading 1 block for futures and assets",
+    "subnet",
+    "subnets",
+    "The certificate of {} changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection",
+    "The certificate of {} can't be checked because the saved certificates file ({} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over",
+    "The certificate of {} can't be recorded because the saved certificates file ({} in the data folder) can't be written, so the wallet doesn't use this server: check that data folder is writable and not full",
+    "electrum fast restore: completeness not cross-checked (no second server reachable) — the restore is kept",
+    "RTM surplus {} sats absorbed into the fee (no-change shape)",
+    "the name is empty",
+    "the name is longer than 64 characters",
+    "the name contains a control character",
+    "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here.",
+    "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure.",
+];
+
+/// A `.po` escape of `s` (the form a literal takes inside a quoted source).
+fn po_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
+/// Named placeholders → positional: `{asset}` and `{count:>5}` both become
+/// `{}`, so a template's source form matches its `.po` msgid.
+fn normalize_holes(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '{'
+            && i + 1 < chars.len()
+            && (chars[i + 1].is_ascii_alphabetic() || chars[i + 1] == '_')
+        {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != '}' {
+                j += 1;
+            }
+            if j < chars.len() {
+                out.push_str("{}");
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A backslash-newline source continuation and the whitespace after it are
+/// gone (a literal may ride over a line break; the `.po` msgid is one line).
+fn strip_line_continuations(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+            i += 2;
+            while i < chars.len() && matches!(chars[i], ' ' | '\t' | '\r' | '\n') {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Every string literal in a Rust source, unescaped; comments (line and
+/// nested block) are skipped, and a `"//x"` inside a string is a string, not
+/// a comment.
+fn rust_string_literals(src: &str) -> Vec<String> {
+    let ch: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ch.len() {
+        let c = ch[i];
+        if c == '/' && i + 1 < ch.len() && ch[i + 1] == '/' {
+            while i < ch.len() && ch[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && i + 1 < ch.len() && ch[i + 1] == '*' {
+            let mut depth = 1;
+            i += 2;
+            while i < ch.len() && depth > 0 {
+                if ch[i] == '/' && i + 1 < ch.len() && ch[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if ch[i] == '*' && i + 1 < ch.len() && ch[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == 'r' && i + 1 < ch.len() && (ch[i + 1] == '"' || ch[i + 1] == '#') {
+            let mut k = i + 1;
+            let mut hashes = 0;
+            while k < ch.len() && ch[k] == '#' {
+                hashes += 1;
+                k += 1;
+            }
+            if k < ch.len() && ch[k] == '"' {
+                let start = k + 1;
+                let mut j = start;
+                loop {
+                    if j >= ch.len() {
+                        i = j;
+                        break; // unterminated: take what there is
+                    }
+                    if ch[j] == '"' {
+                        let mut h2 = 0;
+                        let mut t = j + 1;
+                        while h2 < hashes && t < ch.len() && ch[t] == '#' {
+                            h2 += 1;
+                            t += 1;
+                        }
+                        if h2 == hashes {
+                            out.push(strip_line_continuations(
+                                &ch[start..j].iter().collect::<String>(),
+                            ));
+                            i = t;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                continue;
+            }
+        }
+        if c == '"' {
+            let start = i + 1;
+            let mut j = start;
+            let mut broke = false;
+            while j < ch.len() {
+                match ch[j] {
+                    '\\' => {
+                        if j + 1 < ch.len() && ch[j + 1] == '\n' {
+                            j += 2; // a line continuation; skip its indent too
+                            while j < ch.len() && matches!(ch[j], ' ' | '\t' | '\r' | '\n') {
+                                j += 1;
+                            }
+                            continue;
+                        }
+                        j += 2;
+                        continue;
+                    }
+                    '"' => break,
+                    '\n' => {
+                        broke = true;
+                        break;
+                    }
+                    _ => {
+                        j += 1;
+                    }
+                }
+            }
+            if !broke {
+                out.push(unescape_rust(&ch[start..j].iter().collect::<String>()));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The text a quoted source literal holds (`\\n`, `\\t`, … read; a backslash
+/// before a newline drops it and the line's leading whitespace, as in Rust;
+/// an unknown escape keeps its character).
+fn unescape_rust(inner: &str) -> String {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            match chars[i + 1] {
+                'n' => {
+                    out.push('\n');
+                    i += 2;
+                }
+                't' => {
+                    out.push('\t');
+                    i += 2;
+                }
+                'r' => {
+                    out.push('\r');
+                    i += 2;
+                }
+                '0' => {
+                    out.push('\0');
+                    i += 2;
+                }
+                '\n' | '\r' => {
+                    let mut j = i + 2;
+                    while j < chars.len() && matches!(chars[j], ' ' | '\t' | '\n' | '\r') {
+                        j += 1;
+                    }
+                    i = j;
+                }
+                other => {
+                    out.push(other);
+                    i += 2;
+                }
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Parse a `.po` file into `(msgid, msgstr)` pairs — the same rules the
+/// product's own parser (`rl_gui::i18n::parse_po`) applies: fuzzy entries,
+/// entries with a context, an empty msgid (the header) and an empty msgstr
+/// are skipped; a quoted line continues the text before it; no input can
+/// panic this.
+#[must_use]
+pub(crate) fn parse_po(src: &str) -> HashMap<String, String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum At {
+        Nothing,
+        Id,
+        Str,
+    }
+    fn unquote(s: &str) -> String {
+        let Some(start) = s.find('"') else {
+            return String::new();
+        };
+        let chars: Vec<char> = s[start + 1..].chars().collect();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            match chars[i] {
+                '"' => break,
+                '\\' if i + 1 < chars.len() => {
+                    i += 1;
+                    match chars[i] {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        other => out.push(other),
+                    }
+                }
+                other => out.push(other),
+            }
+            i += 1;
+        }
+        out
+    }
+    fn keep(out: &mut HashMap<String, String>, id: &str, text: &str, fuzzy: bool) {
+        if !fuzzy && !id.is_empty() && !text.is_empty() {
+            out.insert(id.to_owned(), text.to_owned());
+        }
+    }
+    let mut out = HashMap::new();
+    let (mut id, mut text) = (String::new(), String::new());
+    let (mut at, mut fuzzy, mut next_fuzzy) = (At::Nothing, false, false);
+    for raw in src.lines() {
+        let line = raw.trim();
+        if line.starts_with('#') {
+            next_fuzzy |= line.starts_with("#,") && line.contains("fuzzy");
+        } else if line.starts_with("msgctxt ") {
+            next_fuzzy = true;
+        } else if let Some(rest) = line.strip_prefix("msgid ") {
+            keep(&mut out, &id, &text, fuzzy);
+            id = unquote(rest);
+            text.clear();
+            at = At::Id;
+            (fuzzy, next_fuzzy) = (next_fuzzy, false);
+        } else if let Some(rest) = line.strip_prefix("msgstr ") {
+            text = unquote(rest);
+            at = At::Str;
+        } else if line.starts_with('"') {
+            match at {
+                At::Id => id.push_str(&unquote(line)),
+                At::Str => text.push_str(&unquote(line)),
+                At::Nothing => {}
+            }
+        }
+    }
+    keep(&mut out, &id, &text, fuzzy);
+    out
+}
+
+/// Read one little-endian u32 at `*off` (advancing it).
+fn read_u32(b: &[u8], off: &mut usize) -> Result<u32, String> {
+    if b.len() < *off + 4 {
+        return Err("truncated table (u32)".into());
+    }
+    let v = u32::from_le_bytes([b[*off], b[*off + 1], b[*off + 2], b[*off + 3]]);
+    *off += 4;
+    Ok(v)
+}
+
+/// Parse `rust-table.bin` into one map per language (code → msgid → text).
+pub(crate) fn parse_table(data: &[u8]) -> Result<Vec<(String, LangColumn)>, String> {
+    if data.len() < 6 || &data[..6] != I18N_TABLE_MAGIC {
+        return Err("not a rust-table (bad magic)".into());
+    }
+    let mut off = 6;
+    let n_langs = read_u32(data, &mut off)? as usize;
+    let mut codes = Vec::with_capacity(n_langs);
+    for _ in 0..n_langs {
+        if data.len() < off + 1 {
+            return Err("truncated table (language code)".into());
+        }
+        let clen = data[off] as usize;
+        off += 1;
+        if clen == 0 || data.len() < off + clen {
+            return Err("truncated table (language code)".into());
+        }
+        let c = data[off..off + clen]
+            .iter()
+            .map(|b| *b as char)
+            .collect::<String>();
+        off += clen;
+        codes.push(c);
+    }
+    if codes.len() != codes.iter().collect::<BTreeSet<_>>().len() {
+        return Err("duplicate language codes".into());
+    }
+    let n_entries = read_u32(data, &mut off)? as usize;
+    let mut cols: Vec<HashMap<String, String>> = (0..n_langs).map(|_| HashMap::new()).collect();
+    for _ in 0..n_entries {
+        let len = read_u32(data, &mut off)? as usize;
+        if data.len() < off + len {
+            return Err("truncated table (msgid)".into());
+        }
+        let msgid = std::str::from_utf8(&data[off..off + len])
+            .map_err(|_| "msgid is not UTF-8".to_string())?
+            .to_owned();
+        off += len;
+        for col in &mut cols {
+            let tlen = read_u32(data, &mut off)? as usize;
+            if data.len() < off + tlen {
+                return Err("truncated table (translation)".into());
+            }
+            if tlen > 0 {
+                let t = std::str::from_utf8(&data[off..off + tlen])
+                    .map_err(|_| "translation is not UTF-8".to_string())?;
+                col.insert(msgid.clone(), t.to_owned());
+            }
+            off += tlen;
+        }
+    }
+    Ok(codes.into_iter().zip(cols).collect())
+}
+
+/// Serialize the columns (any order) into the table's bytes: entries sorted
+/// by msgid so a regeneration is byte-stable.
+fn serialize_table(cols: &[(String, LangColumn)]) -> Vec<u8> {
+    let mut entries: BTreeSet<String> = BTreeSet::new();
+    for (_, m) in cols {
+        entries.extend(m.keys().cloned());
+    }
+    let mut b = Vec::with_capacity(6 + 4 + cols.len() * 3 + 4);
+    b.extend_from_slice(I18N_TABLE_MAGIC);
+    b.extend_from_slice(&(cols.len() as u32).to_le_bytes());
+    for (code, _) in cols {
+        let cb = code.as_bytes();
+        b.push(cb.len() as u8); // codes are variable-length ("fil" is 3 bytes)
+        b.extend_from_slice(cb);
+    }
+    b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for m in &entries {
+        b.extend_from_slice(&(m.len() as u32).to_le_bytes());
+        b.extend_from_slice(m.as_bytes());
+        for (_, map) in cols {
+            let t = map.get(m).map(String::as_str).unwrap_or("");
+            b.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            b.extend_from_slice(t.as_bytes());
+        }
+    }
+    b
+}
+
+/// Every string literal of every crate's `src`, plus the concatenation of
+/// those sources with continuations and named holes normalized (the text the
+/// `.po` tool searches when a template's holes are named in the source).
+fn i18n_source_texts(root: &Path) -> Result<(Vec<String>, String), String> {
+    let crates_dir = root.join("crates");
+    let mut files = BTreeSet::new();
+    for e in std::fs::read_dir(&crates_dir).map_err(|e| format!("crates/: {e}"))? {
+        let crate_dir = e.map_err(|e| e.to_string())?.path();
+        for sub in ["src", "tests", "examples", "benches"] {
+            let dir = crate_dir.join(sub);
+            if dir.is_dir() {
+                collect_rs(&dir, &mut files)?;
+            }
+        }
+    }
+    let mut lits = Vec::new();
+    let mut hay = String::new();
+    for f in &files {
+        let code = read(f)?;
+        hay.push_str(&code);
+        hay.push('\n');
+        lits.extend(rust_string_literals(&code));
+    }
+    Ok((lits, normalize_holes(&strip_line_continuations(&hay))))
+}
+
+/// Is this `.po` msgid one the RUST side can look up (see the section
+/// header)? The cheap tests come first: the haystack scan runs only for a
+/// msgid no literal carries, so it stays few (the sources are large). A
+/// superset by design: a msgid that stands in the sources but is never
+/// actually handed to `tr` costs its translations in the table only — which
+/// is exactly what today's per-language tables already carry.
+fn is_rust_side(m: &str, lits: &BTreeSet<String>, hay: &str) -> bool {
+    if lits.contains(m) {
+        return true;
+    }
+    let n = normalize_holes(m);
+    if n != m && lits.contains(&n) {
+        return true;
+    }
+    if I18N_EXTRA.contains(&m) {
+        return true;
+    }
+    let e = po_escape(m);
+    if hay.contains(&format!("\"{e}\"")) {
+        return true;
+    }
+    if n != m && hay.contains(&format!("\"{}\"", po_escape(&n))) {
+        return true;
+    }
+    false
+}
+
+/// The table as the `.po` files say it should be: one column per language,
+/// each holding that file's (Rust-side) msgid → msgstr.
+fn i18n_expected_columns(root: &Path) -> Result<Vec<(String, LangColumn)>, String> {
+    let gui = root.join("crates").join("rl-gui");
+    let (lits, hay) = i18n_source_texts(root)?;
+    let lits: BTreeSet<String> = lits.into_iter().collect();
+    let mut parsed: Vec<(String, HashMap<String, String>)> = Vec::with_capacity(I18N_LANGS.len());
+    let mut union = BTreeSet::new();
+    for l in I18N_LANGS {
+        let p = gui
+            .join("lang")
+            .join(l)
+            .join("LC_MESSAGES")
+            .join("rl-gui.po");
+        let src = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let map = parse_po(&src);
+        union.extend(map.keys().cloned());
+        parsed.push((l.to_owned(), map));
+    }
+    // The Rust-side set is computed ONCE over the union: the haystack scan
+    // is the expensive part, and the 25 files share one msgid set.
+    let rust_side: BTreeSet<String> = union
+        .into_iter()
+        .filter(|m| is_rust_side(m, &lits, &hay))
+        .collect();
+    Ok(parsed
+        .into_iter()
+        .map(|(l, map)| {
+            let mut m = HashMap::with_capacity(map.len());
+            for (k, v) in map {
+                if rust_side.contains(&k) {
+                    m.insert(k, v);
+                }
+            }
+            (l, m)
+        })
+        .collect())
+}
+
+/// `cargo xtask i18n-table check`: the embedded table and the `.po` files
+/// agree on every Rust-side msgid in every language.
+pub fn i18n_table_check() -> Result<(), String> {
+    let root = paths::repo_root()?;
+    i18n_table_check_at(&root)
+}
+
+/// The check against an explicit repo root (the tests run it on fixtures).
+pub(crate) fn i18n_table_check_at(root: &Path) -> Result<(), String> {
+    let lang = root.join("crates").join("rl-gui").join("lang");
+    if !lang.is_dir() {
+        // No GUI crate in this tree (a test probe workspace) — nothing to
+        // agree with the `.po` files.
+        return Ok(());
+    }
+    let p = lang.join("rust-table.bin");
+    let data = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let actual = parse_table(&data)?;
+    let expected = i18n_expected_columns(root)?;
+    let mut errs: Vec<String> = Vec::new();
+    let act_codes: BTreeSet<&str> = actual.iter().map(|(c, _)| c.as_str()).collect();
+    let exp_codes: BTreeSet<&str> = expected.iter().map(|(c, _)| c.as_str()).collect();
+    for c in exp_codes.difference(&act_codes) {
+        errs.push(format!("missing column for language `{c}`"));
+    }
+    for c in act_codes.difference(&exp_codes) {
+        errs.push(format!("unexpected column for language `{c}`"));
+    }
+    for (code, exp) in &expected {
+        let Some(act) = actual.iter().find(|(c, _)| c == code) else {
+            continue;
+        };
+        let (mut n_missing, mut n_extra, mut n_diff) = (0usize, 0usize, 0usize);
+        let (mut ex_missing, mut ex_extra, mut ex_diff) = (None, None, None);
+        for (m, t) in exp {
+            match act.1.get(m) {
+                None => {
+                    n_missing += 1;
+                    if ex_missing.is_none() {
+                        ex_missing = Some(m.clone());
+                    }
+                }
+                Some(a) if a != t => {
+                    n_diff += 1;
+                    if ex_diff.is_none() {
+                        ex_diff = Some(m.clone());
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        for m in act.1.keys() {
+            if !exp.contains_key(m) {
+                n_extra += 1;
+                if ex_extra.is_none() {
+                    ex_extra = Some(m.clone());
+                }
+            }
+        }
+        if n_missing | n_extra | n_diff > 0 {
+            let mut ex = String::new();
+            if let Some(m) = ex_missing {
+                ex.push_str(&format!("\n  missing {m:?}"));
+            }
+            if let Some(m) = ex_extra {
+                ex.push_str(&format!("\n  extra {m:?}"));
+            }
+            if let Some(m) = ex_diff {
+                ex.push_str(&format!("\n  differs on {m:?}"));
+            }
+            errs.push(format!(
+                "language `{code}`: {n_missing} missing, {n_extra} extra, {n_diff} differing{ex}"
+            ));
+        }
+    }
+    if errs.is_empty() {
+        let entries = expected.iter().fold(BTreeSet::new(), |acc, (_, m)| {
+            acc.into_iter().chain(m.keys().cloned()).collect()
+        });
+        println!(
+            "rust-table.bin agrees with the 25 .po files ({} Rust-side msgids)",
+            entries.len()
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "rust-table.bin drifts from the .po files ({} language(s) affected) — regenerate with `cargo xtask i18n-table write`:\n  {}",
+        errs.len(),
+        errs.join("\n  ")
+    ))
+}
+
+/// `cargo xtask i18n-table write`: rebuild `rust-table.bin` from the `.po`
+/// files and the sources.
+pub fn i18n_table_write() -> Result<(), String> {
+    let root = paths::repo_root()?;
+    i18n_table_write_at(&root)
+}
+
+/// `write` against an explicit repo root (the tests run it on fixtures).
+pub(crate) fn i18n_table_write_at(root: &Path) -> Result<(), String> {
+    let cols = i18n_expected_columns(root)?;
+    let bytes = serialize_table(&cols);
+    let p = root
+        .join("crates")
+        .join("rl-gui")
+        .join("lang")
+        .join("rust-table.bin");
+    std::fs::write(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+    let entries = cols.iter().fold(BTreeSet::new(), |acc, (_, m)| {
+        acc.into_iter().chain(m.keys().cloned()).collect()
+    });
+    println!(
+        "rust-table.bin: {} Rust-side msgids × {} languages, {} bytes",
+        entries.len(),
+        cols.len(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod i18n_table_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A scratch repo root: an rl-gui with its 25 tiny `.po` files and one
+    /// other crate whose source carries a core template.
+    fn fixture(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d =
+            std::env::temp_dir().join(format!("xtask-i18n-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(d.join("crates").join("rl-gui").join("src")).unwrap();
+        std::fs::create_dir_all(d.join("crates").join("demo").join("src")).unwrap();
+        std::fs::write(
+            d.join("crates").join("rl-gui").join("src").join("lib.rs"),
+            "pub const T: &str = \"Hello there\";\npub fn f() -> &'static str { T }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("crates").join("demo").join("src").join("lib.rs"),
+            "pub const C: &str = \"A core sentence {} went here\";\npub fn g() -> &'static str { C }\n",
+        )
+        .unwrap();
+        for l in I18N_LANGS {
+            let dir = d
+                .join("crates")
+                .join("rl-gui")
+                .join("lang")
+                .join(l)
+                .join("LC_MESSAGES");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("rl-gui.po"),
+                format!(
+                    "# fixture, {l}\nmsgid \"\"\nmsgstr \"\"\n\"Language: {l}\\n\"\n\n#, fuzzy\nmsgid \"fuzzy text\"\nmsgstr \"skip me\"\n\nmsgctxt \"window\"\nmsgid \"Contexted\"\nmsgstr \"skip me too\"\n\nmsgid \"Slint only text\"\nmsgstr \"slint-only-{l}\"\n\nmsgid \"Hello there\"\nmsgstr \"hello-{l}\"\n\nmsgid \"A core sentence {{}} went here\"\nmsgstr \"core-{l}\"\n",
+                ),
+            )
+            .unwrap();
+        }
+        d
+    }
+
+    /// The card's test of the check itself: a deliberately changed table
+    /// entry must fail it.
+    #[test]
+    fn a_changed_table_entry_fails_the_check() {
+        let d = fixture("changed");
+        i18n_table_write_at(&d).expect("the fresh table passes");
+        i18n_table_check_at(&d).expect("a freshly written table agrees with its .po files");
+        let p = d
+            .join("crates")
+            .join("rl-gui")
+            .join("lang")
+            .join("rust-table.bin");
+        let mut data = std::fs::read(&p).unwrap();
+        let needle = b"hello-de";
+        let pos = data
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("the de translation stands in the table");
+        data[pos..pos + needle.len()].copy_from_slice(b"CHANGED-");
+        std::fs::write(&p, &data).unwrap();
+        let err = i18n_table_check_at(&d).expect_err("a changed table entry must fail the check");
+        assert!(err.contains("differing"), "{err}");
+        assert!(err.contains("de"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A `.po` file that drifts from the table (a changed translation, a new
+    /// Rust-side entry) fails the check; `write` fixes both.
+    #[test]
+    fn a_po_drift_is_found_then_written_back() {
+        let d = fixture("drift");
+        i18n_table_write_at(&d).expect("a fresh table writes");
+        i18n_table_check_at(&d).expect("a fresh table agrees with its .po files");
+        // 1: a changed .po translation is drift
+        let po = d
+            .join("crates")
+            .join("rl-gui")
+            .join("lang")
+            .join("it")
+            .join("LC_MESSAGES")
+            .join("rl-gui.po");
+        let mut t = std::fs::read_to_string(&po).unwrap();
+        t = t.replace("hello-it", "HELLO-IT-CHANGED");
+        std::fs::write(&po, t).unwrap();
+        let err =
+            i18n_table_check_at(&d).expect_err("a changed .po translation must fail the check");
+        assert!(err.contains("differing"), "{err}");
+        // 2: a new .po entry the Rust side CAN look up (a source literal) is
+        // missing from the table until it is regenerated
+        let lib = d.join("crates").join("rl-gui").join("src").join("lib.rs");
+        let mut src = std::fs::read_to_string(&lib).unwrap();
+        src.push_str("pub const N: &str = \"New gui text\";\n");
+        std::fs::write(&lib, src).unwrap();
+        let mut t = std::fs::read_to_string(&po).unwrap();
+        t.push_str("\nmsgid \"New gui text\"\nmsgstr \"testo-nuovo\"\n");
+        std::fs::write(&po, t).unwrap();
+        let err = i18n_table_check_at(&d)
+            .expect_err("a new Rust-side msgid missing from the table must fail the check");
+        assert!(err.contains("missing"), "{err}");
+        i18n_table_write_at(&d).expect("write fixes the drift");
+        i18n_table_check_at(&d).expect("the regenerated table agrees");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An entry a language LACKS stays absent in its column (a missing
+    /// translation is an English fallback, not drift).
+    #[test]
+    fn a_missing_translation_is_not_drift() {
+        let d = fixture("absent");
+        i18n_table_write_at(&d).unwrap();
+        let po = d
+            .join("crates")
+            .join("rl-gui")
+            .join("lang")
+            .join("ja")
+            .join("LC_MESSAGES")
+            .join("rl-gui.po");
+        let mut t = std::fs::read_to_string(&po).unwrap();
+        t = t.replace("msgstr \"core-ja\"", "msgstr \"\"");
+        std::fs::write(&po, t).unwrap();
+        i18n_table_check_at(&d)
+            .expect_err("the table still carries core-ja; the .po no longer does");
+        i18n_table_write_at(&d).unwrap();
+        i18n_table_check_at(&d).expect("an empty msgstr is dropped from the table, not an error");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_fresh_table_round_trips() {
+        let d = fixture("round");
+        i18n_table_write_at(&d).unwrap();
+        let p = d
+            .join("crates")
+            .join("rl-gui")
+            .join("lang")
+            .join("rust-table.bin");
+        let data = std::fs::read(&p).unwrap();
+        let cols = parse_table(&data).expect("the fresh table parses");
+        assert_eq!(cols.len(), I18N_LANGS.len());
+        let de = cols.iter().find(|(c, _)| c == "de").expect("de column");
+        assert_eq!(
+            de.1.get("Hello there").map(String::as_str),
+            Some("hello-de")
+        );
+        assert_eq!(
+            de.1.get("A core sentence {} went here").map(String::as_str),
+            Some("core-de")
+        );
+        // the Slint-only msgid has no Rust-side space in the table
+        assert!(!de.1.contains_key("Slint only text"));
+        // byte-stable: a second write gives identical bytes
+        let again = serialize_table(&cols);
+        assert_eq!(again, data);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bad_magic_or_truncation_fails() {
+        assert!(parse_table(b"NOTATABLE").is_err());
+        let good = serialize_table(&[(
+            "de".to_owned(),
+            [("x".to_owned(), "y".to_owned())].into_iter().collect(),
+        )]);
+        assert!(parse_table(&good[..good.len() - 1]).is_err(), "truncated");
+        assert!(parse_table(&good[1..]).is_err(), "bad magic");
+    }
+
+    #[test]
+    fn the_po_parser_skips_fuzzy_context_and_empty() {
+        let t = parse_po(
+            "#,\n#, fuzzy\nmsgid \"fuzzy\"\nmsgstr \"x\"\n\nmsgctxt \"c\"\nmsgid \"ctx\"\nmsgstr \"y\"\n\nmsgid \"\"\nmsgstr \"header\"\n\nmsgid \"ok\"\nmsgstr \"\"\n\nmsgid \"good\"\nmsgstr \"gut\"\n",
+        );
+        assert_eq!(t.len(), 1);
+        assert_eq!(t.get("good").map(String::as_str), Some("gut"));
+    }
+
+    #[test]
+    fn literals_skip_comments_and_keep_quotes() {
+        let src = r##"
+            // a comment with "quotes" and a fake r#
+            /* block with "more" and
+               nested /* inner */ text */
+            const A: &str = "real \"escaped\" and \n newline";
+            const B: &str = r#"raw # "with" quotes"#;
+            const C: &str = "url https://x // not a comment";
+            const D: &str = "first \
+                second";
+        "##;
+        let lits = rust_string_literals(src);
+        let set: BTreeSet<&str> = lits.iter().map(String::as_str).collect();
+        assert!(set.contains("real \"escaped\" and \n newline"), "{set:?}");
+        assert!(set.contains("raw # \"with\" quotes"), "{set:?}");
+        assert!(set.contains("url https://x // not a comment"), "{set:?}");
+        assert!(set.contains("first second"), "{set:?}");
+        assert!(!set.contains("quotes"), "{set:?}");
+    }
+
+    #[test]
+    fn holes_normalize_like_the_po_tool() {
+        assert_eq!(
+            normalize_holes("All mints of {asset} are used"),
+            "All mints of {} are used"
+        );
+        assert_eq!(normalize_holes("{a.b} and {n:>5}"), "{} and {}");
+        assert_eq!(
+            normalize_holes("positional {} stays"),
+            "positional {} stays"
+        );
+        assert_eq!(normalize_holes("unbalanced {name"), "unbalanced {name");
     }
 }
 

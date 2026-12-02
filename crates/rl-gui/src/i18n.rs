@@ -6,51 +6,29 @@
 //! `tr_args` does the same for texts with placeholders. Both screens' Rust
 //! texts (the settings screen's error lines) go through here.
 //!
-//! English costs nothing: no table, no allocation — `tr` borrows the
-//! literal. Another language parses its `.po` file (the SAME file the
-//! compiler bundles, via `include_str!`) ONCE, when that language is chosen
-//! (`select`). The parser is our own (no gettext dependency): it reads
-//! `msgid`/`msgstr` pairs with multi-line strings and the `\"`, `\n`, `\t`,
-//! `\\` escapes; comments, `#, fuzzy` entries and empty msgstrs are skipped,
-//! and no input can panic it. A missing text or a wrong number of
-//! placeholders falls back to English.
+//! English costs nothing: no table lookup, no allocation — `tr` borrows
+//! the literal. Another language's texts come from ONE compact table —
+//! `lang/rust-table.bin` (P6-X163): every Rust-side msgid stands once, then
+//! one translation per language, derived from the 25 `.po` files (which stay
+//! the source of truth — Slint still bundles them for its own strings,
+//! `build.rs`). A msgid is Rust-side when Rust code can hand it to
+//! `tr` / `tr_args` / `tr_dyn`: it stands as a string literal in any crate's
+//! Rust code (a template's named placeholder `{asset}` reads as `{}` in the
+//! `.po` file), or it is one of the templates the `.po` tool marks for the
+//! core. The table is parsed ONCE, when the first non-English language is
+//! chosen (`select`); no input can panic it. A missing text or a wrong
+//! number of placeholders falls back to English.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// The `.po` file each language carries, aligned with
-/// [`crate::config::Language::ALL`] (English has none: its texts ARE the
-/// source texts).
-const PO_SOURCES: [Option<&'static str>; 26] = [
-    None,
-    Some(include_str!("../lang/id/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/ms/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/cs/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/da/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/de/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/es/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/fil/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/fr/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/it/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/hu/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/nl/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/nb/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/pl/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/pt/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/ro/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/fi/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/sv/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/vi/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/tr/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/el/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/ru/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/uk/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/zh/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/ja/LC_MESSAGES/rl-gui.po")),
-    Some(include_str!("../lang/ko/LC_MESSAGES/rl-gui.po")),
-];
+/// The Rust-side texts: every msgid once, then one translation per
+/// language (P6-X163). Written by `cargo xtask i18n-table write` from the
+/// 25 `.po` files; the gate's `i18n table` step fails when the two
+/// disagree.
+const TABLE: &[u8] = include_bytes!("../lang/rust-table.bin");
 
 /// The current language's index into `Language::ALL` (0 = English).
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -58,12 +36,31 @@ static CURRENT: AtomicU8 = AtomicU8::new(0);
 /// A parsed table (msgid → msgstr), shared read-only across threads.
 type Table = Arc<HashMap<String, String>>;
 
+/// The parsed table, one column per non-English language, in the order the
+/// binary carries them (code → table). Parsed once; `None` if the bytes do
+/// not parse (the texts then fall back to English, as a missing one does).
+static COLUMNS: OnceLock<Option<Vec<(String, Table)>>> = OnceLock::new();
+
+/// The table's columns (lazy).
+fn columns() -> &'static Option<Vec<(String, Table)>> {
+    COLUMNS.get_or_init(|| parse_table(TABLE))
+}
+
 /// The parsed tables, one per non-English language (`None` until chosen).
 static TABLES: OnceLock<Mutex<Vec<Option<Table>>>> = OnceLock::new();
 
 /// The per-language tables (lazy).
 fn tables() -> &'static Mutex<Vec<Option<Table>>> {
-    TABLES.get_or_init(|| Mutex::new(vec![None; PO_SOURCES.len()]))
+    TABLES.get_or_init(|| Mutex::new(vec![None; crate::config::Language::ALL.len()]))
+}
+
+/// The column for language index `i` (its code must stand in the table).
+fn column_for(i: usize) -> Option<Table> {
+    let code = crate::config::Language::ALL
+        .get(i)
+        .map(crate::config::Language::as_str)?;
+    let cols = columns().as_deref()?;
+    cols.iter().find(|(c, _)| c == code).map(|(_, t)| t.clone())
 }
 
 /// The current language's code (`"en"`, `"de"`, …).
@@ -88,12 +85,12 @@ pub fn select(code: &str) -> bool {
     };
     let i = lang.index() as usize;
     if lang != crate::config::Language::English {
-        let Some(po) = PO_SOURCES.get(i).copied().flatten() else {
+        let Some(col) = column_for(i) else {
             return false;
         };
         let mut tables = tables().lock().unwrap_or_else(|p| p.into_inner());
         if tables[i].is_none() {
-            tables[i] = Some(Arc::new(parse_po(po)));
+            tables[i] = Some(col);
         }
     }
     CURRENT.store(i as u8, Ordering::Relaxed);
@@ -446,6 +443,79 @@ fn keep(out: &mut HashMap<String, String>, id: &str, text: &str, fuzzy: bool) {
     }
 }
 
+/// The table's magic (`cargo xtask i18n-table write` writes it).
+const TABLE_MAGIC: &[u8; 6] = b"RLGTR1";
+
+/// Parse the compact table into one map per language (code → msgid → text):
+/// magic, then the language codes, then every msgid once and — per language —
+/// its translation (absent when zero-length). No input can panic it: a bad
+/// byte simply makes the table smaller or unparsable.
+pub fn parse_table(data: &[u8]) -> Option<Vec<(String, Table)>> {
+    if data.len() < 10 || &data[..6] != TABLE_MAGIC {
+        return None;
+    }
+    let mut off = 6;
+    let n_langs = read_u32(data, &mut off)? as usize;
+    let mut codes = Vec::with_capacity(n_langs);
+    for _ in 0..n_langs {
+        if data.len() < off + 1 {
+            return None;
+        }
+        let clen = data[off] as usize;
+        off += 1;
+        if clen == 0 || data.len() < off + clen {
+            return None;
+        }
+        let code = std::str::from_utf8(&data[off..off + clen])
+            .ok()
+            .map(ToOwned::to_owned)?;
+        off += clen;
+        codes.push(code);
+    }
+    let n_entries = read_u32(data, &mut off)? as usize;
+    let mut cols: Vec<HashMap<String, String>> = (0..n_langs).map(|_| HashMap::new()).collect();
+    for _ in 0..n_entries {
+        let len = read_u32(data, &mut off)? as usize;
+        if data.len() < off + len {
+            return None;
+        }
+        let msgid = std::str::from_utf8(&data[off..off + len])
+            .ok()
+            .map(ToOwned::to_owned)?;
+        off += len;
+        for col in &mut cols {
+            let tlen = read_u32(data, &mut off)? as usize;
+            if data.len() < off + tlen {
+                return None;
+            }
+            if tlen > 0 {
+                let text = std::str::from_utf8(&data[off..off + tlen])
+                    .ok()
+                    .map(ToOwned::to_owned)?;
+                col.insert(msgid.clone(), text);
+            }
+            off += tlen;
+        }
+    }
+    Some(
+        codes
+            .into_iter()
+            .zip(cols)
+            .map(|(c, m)| (c, Arc::new(m)))
+            .collect(),
+    )
+}
+
+/// One little-endian u32 at `*off` (advancing it).
+fn read_u32(b: &[u8], off: &mut usize) -> Option<u32> {
+    if b.len() < *off + 4 {
+        return None;
+    }
+    let v = u32::from_le_bytes([b[*off], b[*off + 1], b[*off + 2], b[*off + 3]]);
+    *off += 4;
+    Some(v)
+}
+
 /// The text between the quotes: `\"`, `\\`, `\n` and `\t` are read, any other
 /// escape keeps its character; a missing closing quote ends at the line's end.
 fn unquote(s: &str) -> String {
@@ -567,27 +637,67 @@ msgstr "Lese {1} von {0} Blöcken"
         assert_eq!(count_placeholders("{bad"), 0);
     }
 
-    /// Every `.po` parses, and each text carries as many placeholders as its
-    /// msgid. (The files are written by a script from the texts that stand in
-    /// the sources; a msgid no source has any more is harmless.)
+    /// Every table entry carries as many placeholders as its msgid, and
+    /// every column is a language that stands in `Language::ALL` (the files
+    /// are written by a script from the texts that stand in the sources; a
+    /// msgid no source has any more is harmless).
     #[test]
-    fn every_po_is_placeholder_balanced() {
-        for (i, po) in PO_SOURCES.iter().enumerate() {
-            let Some(po) = po else { continue };
-            let code = crate::config::Language::ALL[i].as_str();
-            let table = parse_po(po);
+    fn every_table_entry_is_placeholder_balanced() {
+        let cols = parse_table(TABLE).expect("the embedded table parses");
+        assert!(!cols.is_empty(), "the table has no languages at all");
+        for (code, table) in &cols {
+            let lang = crate::config::Language::from_name(code);
             assert!(
-                po.contains(&format!("\"Language: {code}\\n\"")),
-                "{code}: the file at this place is another language's"
+                matches!(lang, Some(l) if l != crate::config::Language::English),
+                "{code}: the table carries a column for a language it should not"
             );
-            assert!(!table.is_empty(), "{code}: the table parsed empty");
-            for (msgid, msgstr) in &table {
+            assert!(!table.is_empty(), "{code}: the column parsed empty");
+            for (msgid, msgstr) in table.iter() {
                 assert_eq!(
                     count_placeholders(msgid),
                     count_placeholders(msgstr),
                     "{code}: {msgid:?} and its msgstr disagree on placeholders"
                 );
             }
+        }
+    }
+
+    /// For EVERY Rust-side msgid and every language, the table gives the
+    /// SAME string as parsing the `.po` file (read from the tree; the table
+    /// is derived from it, and the gate keeps the two agreeing).
+    #[test]
+    fn the_table_agrees_with_the_po_files() {
+        let cols = parse_table(TABLE).expect("the embedded table parses");
+        assert_eq!(cols.len(), 25, "one column per non-English language");
+        for (code, table) in &cols {
+            let po_path = format!(
+                "{}/lang/{code}/LC_MESSAGES/rl-gui.po",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let src =
+                std::fs::read_to_string(&po_path).unwrap_or_else(|e| panic!("{po_path}: {e}"));
+            let po = parse_po(&src);
+            for (msgid, msgstr) in table.iter() {
+                assert_eq!(
+                    po.get(msgid).map(String::as_str),
+                    Some(msgstr.as_str()),
+                    "{code}: {msgid:?} disagrees with the .po file"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn table_parser_never_panics_on_broken_input() {
+        for broken in [
+            b"" as &[u8],
+            b"notatable" as &[u8],
+            b"RLGTR1\x01\x02\x03\x04" as &[u8],
+            b"RLGTR1\x00\x00\x00\x05de" as &[u8],
+            &TABLE[..TABLE.len() - 1],
+            &TABLE[1..],
+        ] {
+            let _ = parse_table(broken);
         }
     }
 
