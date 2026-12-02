@@ -669,6 +669,80 @@ mod tests {
         );
     }
 
+    /// P6-X162: hashing the received wire bytes directly yields exactly the
+    /// id the transaction computes from its own encoding — the premise the
+    /// scan path builds on (the id is hashed ONCE on the bytes as they
+    /// arrive, then carried). That holds because the decoder accepts only
+    /// the canonical serialization: `read_varint` rejects non-canonical
+    /// compact-size forms (`compact_size_rejects_non_canonical_forms`), and
+    /// `RawTx::decode` leaves no trailing bytes (`corpus_roundtrip_and_txid`
+    /// pins `is_finished` for every corpus vector) — so any decodable
+    /// payload is byte-identical to its re-encoding. A non-canonical
+    /// length prefix is rejected outright; the decoder never accepts a tx
+    /// whose re-encoding would differ from the bytes received.
+    #[test]
+    fn received_wire_bytes_hash_to_the_same_id() {
+        let txs = [
+            // a plain shape (no extra_payload)
+            RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Txid::ZERO,
+                        vout: 1,
+                    },
+                    script_sig: vec![1, 2, 3],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![TxOut {
+                    value: 0,
+                    script: vec![7, 8],
+                }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            },
+            // a v3 payload shape (extra_payload branch)
+            RawTx {
+                version: 3,
+                tx_type: 8,
+                inputs: Vec::new(),
+                outputs: vec![TxOut {
+                    value: 100_000,
+                    script: vec![0x76, 0xA9, 0x14, 0x5A],
+                }],
+                nlocktime: 100,
+                extra_payload: vec![0xAA, 0xBB],
+            },
+        ];
+        for tx in &txs {
+            let mut e = Encoder::new();
+            tx.encode(&mut e).unwrap();
+            let bytes = e.finish();
+            let mut d = Decoder::new(&bytes);
+            let dec = RawTx::decode(&mut d).unwrap();
+            assert!(d.is_finished(), "trailing bytes after decode");
+            assert_eq!(dec, *tx);
+            // The hash of the bytes as received IS the txid — no re-hash
+            // of the body is needed anywhere downstream.
+            assert_eq!(Hash256::of(&bytes), dec.txid());
+        }
+        // Non-canonical compact-size forms are rejected by the decoder, so
+        // the premise above cannot be broken from the wire side. Each
+        // vector: a u32 n32bitVersion (1, type 0) followed by a non-
+        // canonical inputs-length varint.
+        for bad in [
+            vec![1u8, 0, 0, 0, 0xFD, 0x00, 0x00], // 0xFD form with zero
+            vec![1u8, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0x00, 0x00], // 0xFE form with 65535
+        ] {
+            let mut d = Decoder::new(&bad);
+            assert!(
+                RawTx::decode(&mut d).is_err(),
+                "{bad:x?}: non-canonical length accepted"
+            );
+        }
+    }
+
     #[test]
     fn tx_shape_carries_v3_payload_fields() {
         let tx = RawTx {

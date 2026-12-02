@@ -201,10 +201,14 @@ impl SpvSide for ForkSide {
             .branch_txs
             .iter()
             .filter(|(_, h, _)| forked && *h >= start && *h <= self.new_tip)
-            .map(|(tx, h, bh)| SpvEvent::ScanTx {
-                tx: tx.clone(),
-                height: *h,
-                block_hash: *bh,
+            .map(|(tx, h, bh)| {
+                let __x162 = tx.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: *h,
+                    block_hash: *bh,
+                }
             })
             .collect();
         let scanned = if forked { self.new_tip } else { self.old_tip };

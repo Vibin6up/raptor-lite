@@ -344,10 +344,14 @@ fn scan_tx_then_tip_records_verified_header_times() {
 
     // A scan-delivered tx at height 11: its confirming block's time (not
     // the ingest wall clock) must reach the ledger BEFORE the `Mined`.
-    rt.on_event(SpvEvent::ScanTx {
-        tx: tx.clone(),
-        height: 11,
-        block_hash: hashes[1],
+    rt.on_event({
+        let __x162 = tx.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 11,
+            block_hash: hashes[1],
+        }
     })
     .unwrap();
 
@@ -562,10 +566,14 @@ fn a_time_only_future_matures_when_a_plain_sync_records_the_tip() {
     // paying the wallet's own address, mined at height 10.
     let tx = future_tx(-1, 600, 0, vec![out_p2pkh(&h160, AMT)]);
     let mut rt = runtime(&dir, ledger);
-    rt.on_event(SpvEvent::ScanTx {
-        tx: tx.clone(),
-        height: 10,
-        block_hash: hashes[0],
+    rt.on_event({
+        let __x162 = tx.clone();
+        SpvEvent::ScanTx {
+            txid: __x162.txid(),
+            tx: __x162,
+            height: 10,
+            block_hash: hashes[0],
+        }
     })
     .unwrap();
 

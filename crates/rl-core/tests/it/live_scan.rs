@@ -128,10 +128,14 @@ impl SpvSide for ScanSide {
                 .collect::<Vec<_>>();
             if payees.iter().any(|p| watch.hash160s.contains(p)) {
                 let tx = s.queued.remove(i);
-                events.push(SpvEvent::ScanTx {
-                    block_hash: Hash256::of(&[9u8; 32]),
-                    height: 40,
-                    tx: tx.clone(),
+                events.push({
+                    let __x162 = tx.clone();
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        block_hash: Hash256::of(&[9u8; 32]),
+                        height: 40,
+                    }
                 });
                 s.delivered.push(tx.txid());
             } else {
@@ -844,10 +848,14 @@ impl SpvSide for BatchSide {
                 let tx = s.queued[i].1.clone();
                 let id = s.queued[i].1.txid();
                 s.queued.remove(i);
-                events.push(SpvEvent::ScanTx {
-                    block_hash: Hash256::of(&[9u8; 32]),
-                    height: h,
-                    tx,
+                events.push({
+                    let __x162 = tx;
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        block_hash: Hash256::of(&[9u8; 32]),
+                        height: h,
+                    }
                 });
                 s.delivered.push(id);
             } else {

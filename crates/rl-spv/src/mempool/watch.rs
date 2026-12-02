@@ -32,7 +32,7 @@ use rl_primitives::Decodable;
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::Decoder;
 use rl_primitives::hash::Hash256;
-use rl_primitives::tx::RawTx;
+use rl_primitives::tx::{RawTx, Txid};
 use thiserror::Error;
 
 use crate::mempool::islock::{
@@ -53,6 +53,12 @@ pub enum MempoolEvent {
     Seen {
         /// The transaction as delivered.
         tx: RawTx,
+        /// P6-X162: the tx's id, computed once on the wire bytes where
+        /// they arrived (the peer's `TxWithId` message) — equals
+        /// `tx.txid()` (the decoder consumes exactly those bytes and they
+        /// are canonical), carried so booking and the ledger write never
+        /// re-hash the transaction.
+        txid: Txid,
         /// Peer indexes (into the watcher's peer set) that delivered it.
         peers: Vec<usize>,
         /// P6-V43 (finding 049): no second relay can count for this tx —
@@ -471,6 +477,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                     ScanMessage::Inv(invs) => self.on_inv(p, &invs)?,
                     ScanMessage::IsLock(lock) => self.on_lock(p, lock, &mut events)?,
                     ScanMessage::Tx(tx) => self.on_tx(p, tx, &mut events),
+                    ScanMessage::TxWithId { tx, txid } => self.on_tx_id(p, tx, txid, &mut events),
                     ScanMessage::MerkleBlock(mb) => self.on_merkle_block(p, mb, &mut events)?,
                     // A getdata'd tx/lock the peer will not deliver —
                     // forget the request (a re-announce may retry it);
@@ -624,7 +631,20 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
 
     /// A delivered full `tx` from peer `p`.
     fn on_tx(&mut self, p: usize, tx: RawTx, events: &mut Vec<MempoolEvent>) {
+        // P6-X162: the id is computed here only for callers that carried
+        // no id (test peers, cold paths); the wire path uses
+        // [`Self::on_tx_id`] with the id hashed once on arrival.
         let txid = tx.txid();
+        self.on_tx_id(p, tx, txid, events)
+    }
+
+    /// A delivered full tx whose id was computed once on its wire bytes
+    /// ([`ScanMessage::TxWithId`] — P6-X162).
+    fn on_tx_id(&mut self, p: usize, tx: RawTx, txid: Txid, events: &mut Vec<MempoolEvent>) {
+        // The id travels BESIDE the tx, never cached inside it: in debug
+        // builds prove it still belongs to this body (an id can never be
+        // stale for a different body).
+        debug_assert_eq!(txid, tx.txid(), "carried txid must match the body");
         // Delivered after its merkleblock (Core pushes matched txs
         // behind the block): it is mined, not a fresh mempool entry.
         if self.mined_at.remove(&txid).is_some() {
@@ -663,6 +683,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                         t.state = TxConfirmState::Verified;
                         events.push(MempoolEvent::Seen {
                             tx,
+                            txid,
                             peers: t.peers.iter().copied().collect(),
                             one_peer: false,
                         });
@@ -678,6 +699,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                 });
                 events.push(MempoolEvent::Seen {
                     tx,
+                    txid,
                     peers: vec![p],
                     one_peer,
                 });

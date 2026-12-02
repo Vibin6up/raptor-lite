@@ -514,6 +514,7 @@ fn msg_bytes(msg: &ScanMessage) -> u64 {
     match msg {
         ScanMessage::MerkleBlock(mb) => enc_len(mb),
         ScanMessage::Tx(tx) => enc_len(tx),
+        ScanMessage::TxWithId { tx, .. } => enc_len(tx),
         ScanMessage::NotFound(h) => enc_len(h),
         ScanMessage::Inv(invs) => invs.iter().map(enc_len).sum(),
         ScanMessage::IsLock(p) => enc_len(p),
@@ -874,6 +875,7 @@ impl ScanSink for ProbeSink {
                 tx,
                 height,
                 block_hash,
+                ..
             } => {
                 let txid = tx.txid();
                 self.txs_found += 1;

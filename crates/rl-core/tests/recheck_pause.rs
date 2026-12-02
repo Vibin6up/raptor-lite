@@ -665,10 +665,14 @@ impl SpvSide for TxSide {
             scanned: end,
             events: (self.txs.iter())
                 .filter(|(h, tx)| (start..=end).contains(h) && hit(tx))
-                .map(|(h, tx)| SpvEvent::ScanTx {
-                    tx: tx.clone(),
-                    height: *h,
-                    block_hash: Hash256::of(&h.to_le_bytes()),
+                .map(|(h, tx)| {
+                    let __x162 = tx.clone();
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height: *h,
+                        block_hash: Hash256::of(&h.to_le_bytes()),
+                    }
                 })
                 .collect(),
             withheld: (self.withheld.iter())

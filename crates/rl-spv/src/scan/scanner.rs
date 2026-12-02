@@ -76,7 +76,7 @@ use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{DecodeError, Decoder, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::merkle::PartialMerkleTree as PrimPmt;
-use rl_primitives::tx::{OutPoint, RawTx};
+use rl_primitives::tx::{OutPoint, RawTx, Txid};
 use rl_primitives::{Decodable, Encodable};
 
 use crate::bloom::policy::{self, RandomSource, WatchSet, outpoint_bytes};
@@ -333,6 +333,12 @@ pub enum ScanEvent {
         height: u64,
         /// The stored block hash of that height (wire-order internal bytes).
         block_hash: Hash256,
+        /// P6-X162: the tx's id, computed once on the wire bytes where
+        /// they arrived (the peer's `TxWithId` message) — equals
+        /// `tx.txid()` (the decoder consumes exactly those bytes and they
+        /// are canonical), carried so matching, booking and the ledger
+        /// write never re-hash the transaction.
+        txid: Txid,
     },
     /// Every scan peer has confirmed `height` and all its matched txs were
     /// delivered (or recorded withheld).
@@ -1288,6 +1294,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     match msg {
                         ScanMessage::MerkleBlock(mb) => self.handle_merkle_block(i, mb, sink)?,
                         ScanMessage::Tx(tx) => self.handle_tx(i, tx, sink)?,
+                        ScanMessage::TxWithId { tx, txid } => {
+                            self.handle_tx_id(i, tx, txid, sink)?
+                        }
                         ScanMessage::NotFound(hash) => {
                             // A block it was asked for before a
                             // re-partition is answered by this too.
@@ -3276,7 +3285,26 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         tx: RawTx,
         sink: &mut impl ScanSink,
     ) -> Result<(), ScanError> {
+        // P6-X162: the id is computed here only for callers that carried
+        // no id (test peers, cold paths); the wire path uses
+        // [`Self::handle_tx_id`] with the id hashed once on arrival.
         let txid = tx.txid();
+        self.handle_tx_id(p, tx, txid, sink)
+    }
+
+    /// A delivered full tx whose id was computed once on its wire bytes
+    /// ([`ScanMessage::TxWithId`] — P6-X162).
+    fn handle_tx_id(
+        &mut self,
+        p: usize,
+        tx: RawTx,
+        txid: Txid,
+        sink: &mut impl ScanSink,
+    ) -> Result<(), ScanError> {
+        // The id travels BESIDE the tx, never cached inside it: in debug
+        // builds prove it still belongs to this body (an id can never be
+        // stale for a different body).
+        debug_assert_eq!(txid, tx.txid(), "carried txid must match the body");
         let (height, block_hash, delivered, withheld) = match self.expected.get(&txid) {
             Some(e) => (e.height, e.block_hash, e.delivered, e.withheld),
             // An unsolicited tx (no verified PMT match) is relay noise,
@@ -3426,6 +3454,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             tx,
             height,
             block_hash,
+            txid,
         });
         // Defence adjudication (PLAN §5.8, P3-A4-10, P3-A4-12): peer
         // `p`'s fresh PMT matched this txid, but the main scan never

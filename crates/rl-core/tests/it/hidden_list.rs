@@ -143,10 +143,14 @@ impl Node {
                     && !tx.hidden_from_filtered_blocks()
                     && (pays(tx) || spends(tx))
             })
-            .map(|(h, tx)| SpvEvent::ScanTx {
-                tx: tx.clone(),
-                height: *h,
-                block_hash: self.hashes[*h as usize],
+            .map(|(h, tx)| {
+                let __x162 = tx.clone();
+                SpvEvent::ScanTx {
+                    txid: __x162.txid(),
+                    tx: __x162,
+                    height: *h,
+                    block_hash: self.hashes[*h as usize],
+                }
             })
             .collect()
     }

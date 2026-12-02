@@ -1053,10 +1053,14 @@ impl SpvSide for BatchSide {
         let mut kept = Vec::new();
         for (h, payee, tx) in self.queued.lock().unwrap().drain(..) {
             if h >= start && h <= end && watch.hash160s.contains(&payee) {
-                events.push(SpvEvent::ScanTx {
-                    tx,
-                    height: h,
-                    block_hash: Hash256::of(&[0x5A; 32]),
+                events.push({
+                    let __x162 = tx;
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height: h,
+                        block_hash: Hash256::of(&[0x5A; 32]),
+                    }
                 });
             } else {
                 kept.push((h, payee, tx));
@@ -1467,10 +1471,14 @@ impl SpvSide for FloorSide {
         let mut kept = Vec::new();
         for (h, payee, tx) in self.queued.lock().unwrap().drain(..) {
             if h >= start && h <= end && watch.hash160s.contains(&payee) {
-                events.push(SpvEvent::ScanTx {
-                    tx,
-                    height: h,
-                    block_hash: self.hashes[(h - 1) as usize],
+                events.push({
+                    let __x162 = tx;
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height: h,
+                        block_hash: self.hashes[(h - 1) as usize],
+                    }
                 });
             } else {
                 kept.push((h, payee, tx));

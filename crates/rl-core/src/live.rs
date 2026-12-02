@@ -277,10 +277,14 @@ impl LiveSide {
                     tx,
                     height,
                     block_hash,
+                    txid,
                 } => Some(SpvEvent::ScanTx {
                     tx: tx.clone(),
                     height: *height,
                     block_hash: *block_hash,
+                    // P6-X162: the id was computed once where the wire
+                    // bytes arrived — carry it, never re-hash.
+                    txid: *txid,
                 }),
                 ScanEvent::Warning { message } => Some(SpvEvent::ScanWarning {
                     message: message.clone(),
@@ -365,19 +369,22 @@ fn mempool_events(events: Vec<rl_spv::mempool::MempoolEvent>) -> Vec<SpvEvent> {
                 tx,
                 peers,
                 one_peer: only,
+                txid,
             } => {
                 // A `Seen` with 2+ deliverers is the watcher's upgrade.
+                // P6-X162: the id was computed once on the wire bytes —
+                // the deliverer bookkeeping below reads it from the
+                // event instead of hashing the tx twice more.
+                let id = txid;
                 if peers.len() >= 2 {
-                    upgraded.insert(tx.txid());
-                } else if only {
-                    let id = tx.txid();
-                    if !one_peer.contains(&id) {
-                        one_peer.push(id);
-                    }
+                    upgraded.insert(id);
+                } else if only && !one_peer.contains(&id) {
+                    one_peer.push(id);
                 }
                 SpvEvent::Seen {
                     tx,
                     peers: peers.len() as u32,
+                    txid: id,
                 }
             }
             MempoolEvent::Locked { txid } => SpvEvent::Locked { txid },
@@ -1205,6 +1212,7 @@ mod tests {
         let (only, upgraded, plain) = (tx(1), tx(2), tx(3));
         let seen = |t: &RawTx, peers: Vec<usize>, one_peer: bool| MempoolEvent::Seen {
             tx: t.clone(),
+            txid: t.txid(),
             peers,
             one_peer,
         };

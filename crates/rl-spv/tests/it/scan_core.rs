@@ -426,6 +426,7 @@ fn happy_path_two_peers() {
                 tx,
                 height,
                 block_hash,
+                ..
             } => Some((tx.clone(), *height, *block_hash)),
             _ => None,
         })
@@ -616,6 +617,7 @@ fn forged_pmt_bans_peer_and_refetches() {
                 tx,
                 height,
                 block_hash,
+                ..
             } => Some((tx.clone(), *height, *block_hash)),
             _ => None,
         })
@@ -1422,8 +1424,9 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
                 tx,
                 height,
                 block_hash: _,
+                txid,
             } => {
-                tx.txid() == spend.txid() && *height == 4
+                tx.txid() == spend.txid() && *txid == spend.txid() && *height == 4
             }
             _ => false,
         }),
@@ -4145,4 +4148,122 @@ fn x120_the_defence_and_the_audit_wait_for_a_tx() {
         assert!(warnings.is_empty(), "{judged}: {warnings:?}");
         assert!((6_000..20_000).contains(&ms), "{judged}: {ms} ms");
     }
+}
+
+/// P6-X162: the id that arrives with the transaction — hashed once on the
+/// wire bytes by the peer entry — rides the delivered event and equals
+/// what `txid()` would recompute (the decoder consumed exactly those
+/// bytes and they are canonical). A plain `Tx` message (no carried id)
+/// still delivers, falling back to a re-hash in the scanner.
+#[test]
+fn x162_the_carried_id_rides_the_delivered_event() {
+    let blocks = build_chain(3);
+    let tx = blocks[1].txs[0].clone();
+
+    // What the wire entry computes: SHA256d of the exact bytes received,
+    // once — here the canonical serialization of the same tx.
+    let mut e = Encoder::new();
+    tx.encode(&mut e).unwrap();
+    let carried = Hash256::of(&e.finish());
+
+    let (a, _) = MemPeer::new();
+    let (b, _) = MemPeer::new();
+    let mut a = a;
+    let mut b = b;
+    for h in 0..3u64 {
+        let matched: &[usize] = if h == 1 { &[0] } else { &[] };
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            matched,
+        )));
+        if h == 1 {
+            a.enqueue(ScanMessage::TxWithId {
+                tx: tx.clone(),
+                txid: carried,
+            });
+        }
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(1),
+        Box::new(|| NOW),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    let (got_tx, got_id) = sink
+        .0
+        .iter()
+        .find_map(|e| match e {
+            ScanEvent::Tx { tx, txid, .. } => Some((tx.clone(), *txid)),
+            _ => None,
+        })
+        .expect("the matched tx is delivered");
+    assert_eq!(got_tx, tx);
+    // The event carries the id computed on arrival — not a recomputation.
+    assert_eq!(got_id, carried);
+    assert_eq!(got_id, got_tx.txid());
+}
+
+/// P6-X162: a `Tx` message with no carried id (test peers, cold paths)
+/// still delivers — the scanner falls back to computing the id itself.
+#[test]
+fn x162_a_plain_tx_message_still_delivers() {
+    let blocks = build_chain(3);
+    let tx = blocks[1].txs[0].clone();
+
+    let (a, _) = MemPeer::new();
+    let (b, _) = MemPeer::new();
+    let mut a = a;
+    let mut b = b;
+    for h in 0..3u64 {
+        let matched: &[usize] = if h == 1 { &[0] } else { &[] };
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            matched,
+        )));
+        if h == 1 {
+            a.enqueue(ScanMessage::Tx(tx.clone()));
+        }
+        b.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+    }
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(1),
+        Box::new(|| NOW),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+
+    let (got_tx, got_id) = sink
+        .0
+        .iter()
+        .find_map(|e| match e {
+            ScanEvent::Tx { tx, txid, .. } => Some((tx.clone(), *txid)),
+            _ => None,
+        })
+        .expect("the matched tx is delivered");
+    assert_eq!(got_tx, tx);
+    assert_eq!(got_id, got_tx.txid());
 }

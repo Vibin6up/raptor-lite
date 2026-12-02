@@ -91,10 +91,14 @@ impl SpvSide for ScanSide {
         let mut events = Vec::new();
         for (height, (hash, txs)) in chain.iter().enumerate().skip(start as usize) {
             for tx in txs.iter().filter(|tx| asked(tx)) {
-                events.push(SpvEvent::ScanTx {
-                    tx: tx.clone(),
-                    height: height as u64,
-                    block_hash: *hash,
+                events.push({
+                    let __x162 = tx.clone();
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height: height as u64,
+                        block_hash: *hash,
+                    }
                 });
             }
         }
@@ -627,9 +631,13 @@ async fn a_waiting_tx_is_found_while_a_recheck_is_owed() {
     synced(&core, top).await;
     assert_eq!(s.plan(), vec![1], "the tail above the floor waits");
 
-    let seen = SpvEvent::Seen {
-        tx: create.clone(),
-        peers: 2,
+    let seen = {
+        let __x162 = create.clone();
+        SpvEvent::Seen {
+            txid: __x162.txid(),
+            tx: __x162,
+            peers: 2,
+        }
     };
     s.spv.on_event(seen).unwrap();
     assert_eq!(s.plan(), vec![1, 3]);

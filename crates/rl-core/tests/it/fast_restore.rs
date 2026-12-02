@@ -718,10 +718,14 @@ impl SpvSide for FakeSide {
                 .any(|in_| queued_txids.contains(&in_.prev_out.txid));
             if payees.iter().any(|p| watch.hash160s.contains(p)) || spends_tracked {
                 let (tx, height) = s.queued.remove(i);
-                events.push(SpvEvent::ScanTx {
-                    tx,
-                    height,
-                    block_hash: self.blocks[height as usize].hash(),
+                events.push({
+                    let __x162 = tx;
+                    SpvEvent::ScanTx {
+                        txid: __x162.txid(),
+                        tx: __x162,
+                        height,
+                        block_hash: self.blocks[height as usize].hash(),
+                    }
                 });
             } else {
                 i += 1;

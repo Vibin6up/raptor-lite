@@ -192,6 +192,7 @@ fn seens(events: &[MempoolEvent], txid: Hash256) -> Vec<(Vec<usize>, bool)> {
                 tx,
                 peers,
                 one_peer,
+                ..
             } if tx.txid() == txid => Some((peers.clone(), *one_peer)),
             _ => None,
         })

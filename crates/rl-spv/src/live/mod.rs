@@ -1414,7 +1414,8 @@ fn delivery_order(events: &mut Vec<ScanEvent>, frontier: u64, all: bool) -> Vec<
                 .iter()
                 .enumerate()
                 .filter_map(|(k, t)| match &t.2 {
-                    ScanEvent::Tx { tx, .. } => Some((tx.txid(), k)),
+                    // P6-X162: the id arrived with the event — no re-hash.
+                    ScanEvent::Tx { txid, .. } => Some((*txid, k)),
                     _ => None,
                 })
                 .collect();
@@ -1553,6 +1554,7 @@ mod x157_order_tests {
             tx: tx.clone(),
             height,
             block_hash: Hash256::ZERO,
+            txid: tx.txid(),
         }
     }
 
@@ -10085,11 +10087,12 @@ mod tests {
                     tx,
                     height,
                     block_hash,
+                    txid,
                 } = ev
                 {
                     let mut e = Encoder::new();
                     tx.encode(&mut e).unwrap();
-                    ledger.push((*height, *block_hash, tx.txid(), e.finish()));
+                    ledger.push((*height, *block_hash, *txid, e.finish()));
                 }
             }
         }
@@ -10303,11 +10306,12 @@ mod tests {
                     tx,
                     height,
                     block_hash,
+                    txid,
                 } = ev
                 {
                     let mut e = Encoder::new();
                     tx.encode(&mut e).unwrap();
-                    ledger.push((*height, *block_hash, tx.txid(), e.finish()));
+                    ledger.push((*height, *block_hash, *txid, e.finish()));
                 }
             }
         }
