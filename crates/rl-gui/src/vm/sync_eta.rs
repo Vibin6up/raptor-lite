@@ -162,7 +162,7 @@ impl SyncEta {
         // Positive: `feed` only stores the rate of a rising window.
         let rate = self.rate.filter(|r| *r > 0.0)?;
         // The stall rule at read time too: a feed that moved nothing for
-        // 90 s keeps the estimate out of the line.
+        // 10 min (STALL_MS) keeps the estimate out of the line.
         if let Some(last) = self.last_progress_ms
             && now_ms.saturating_sub(last) >= STALL_MS
         {
