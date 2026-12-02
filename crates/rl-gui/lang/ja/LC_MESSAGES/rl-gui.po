@@ -764,6 +764,9 @@ msgstr "取引IDをコピー"
 msgid "Copy {}"
 msgstr "{}をコピー"
 
+msgid "Core Wallet File Restore"
+msgstr "Core ウォレットファイルからの復元"
+
 msgid "Core wallet file"
 msgstr "Core のウォレットファイル"
 
@@ -967,6 +970,9 @@ msgstr "アセットを開いたときのみ、IPFSゲートウェイからプ�
 
 msgid "Dropped"
 msgstr "破棄"
+
+msgid "Dump File Import"
+msgstr "ダンプファイルのインポート"
 
 msgid "Dump file"
 msgstr "ダンプファイル"
@@ -1310,11 +1316,8 @@ msgstr "このウォレットファイルを失い、バックアップがない
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "この設定を無効にすると、ウォレットのロックが解除されている間は、このコンピューターを使える人なら誰でも送金できます。"
 
-msgid "Import a dump file"
-msgstr "ダンプファイルをインポート"
-
-msgid "Import a private key"
-msgstr "秘密鍵をインポート"
+msgid "Import a Key or Wallet"
+msgstr "鍵またはウォレットをインポート"
 
 msgid "Import a wallet"
 msgstr "ウォレットをインポート"
@@ -1775,6 +1778,9 @@ msgstr "アセットが選択されていません"
 msgid "No assets yet"
 msgstr "まだアセットはありません"
 
+msgid "No file chosen"
+msgstr "ファイルが選択されていません"
+
 msgid "No file chosen yet."
 msgstr "まだファイルが選択されていません。"
 
@@ -2087,6 +2093,9 @@ msgstr "優先 · {} sat/vB"
 msgid "Private"
 msgstr "プライベート"
 
+msgid "Private Key (WIF) Import"
+msgstr "秘密鍵（WIF）のインポート"
+
 msgid "Private mode note"
 msgstr "プライベートモードの注意"
 
@@ -2104,6 +2113,9 @@ msgstr "RTM の余り {} sats は手数料に加算されました。おつり�
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite バックアップ"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite のバックアップファイル"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite は設定ファイル (gui.toml) を読み取れませんでした：{}。"
@@ -2213,20 +2225,11 @@ msgstr "ネットワーク設定をリセット"
 msgid "Restore"
 msgstr "復元"
 
-msgid "Restore a wallet"
-msgstr "ウォレットを復元"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "復元はキャンセルされました。入力されたリカバリーワードを消去しました"
 
-msgid "Restore from a Core wallet file"
-msgstr "Core のウォレットファイルから復元"
-
 msgid "Restore from a backup file"
 msgstr "バックアップファイルから復元"
-
-msgid "Restore from words"
-msgstr "リカバリーワードから復元"
 
 msgid "Restore progress"
 msgstr "復元の進捗"
@@ -2332,6 +2335,12 @@ msgstr "セキュリティ"
 
 msgid "See all"
 msgstr "すべて表示"
+
+msgid "Seed Word Restore"
+msgstr "シードワードによる復元"
+
+msgid "Seed word restore"
+msgstr "シードワードで復元"
 
 msgid "Send"
 msgstr "送金"
@@ -3458,6 +3467,9 @@ msgstr "一部の出力が、指定した統合の基準額を下回っていま
 msgid "Warning: {}"
 msgstr "警告: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "監視専用 xpub のインポート"
+
 msgid "Watch-only notice"
 msgstr "監視専用のお知らせ"
 
@@ -3694,9 +3706,6 @@ msgstr "シートを閉じる"
 
 msgid "draft is stale"
 msgstr "下書きが古くなっています"
-
-msgid "dumpwallet file path"
-msgstr "dumpwallet ファイルのパス"
 
 msgid "e.g. main"
 msgstr "例: main"
@@ -3977,6 +3986,9 @@ msgstr "サブネット"
 msgid "subnets"
 msgstr "サブネット"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "ツールで作成した暗号化バックアップファイル"
+
 msgid "the name contains a control character"
 msgstr "名前に制御文字が含まれています"
 
@@ -4039,9 +4051,6 @@ msgstr "確定を待っています"
 
 msgid "waiting for confirmation time"
 msgstr "確定時刻の取得待ち"
-
-msgid "wallet.dat file path"
-msgstr "wallet.dat ファイルのパス"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "監視専用：残高は確認できますが、送金はできません"

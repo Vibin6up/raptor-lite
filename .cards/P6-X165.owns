@@ -31,3 +31,4 @@ crates/rl-gui/ui/screens/onboarding-restore.slint
 crates/rl-gui/ui/screens/onboarding-welcome.slint
 deps-allowlist.toml
 docs/USER-GUIDE.md
+crates/rl-gui/lang/*/LC_MESSAGES/rl-gui.po

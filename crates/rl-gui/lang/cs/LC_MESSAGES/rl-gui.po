@@ -761,6 +761,9 @@ msgstr "Kopírovat ID transakce"
 msgid "Copy {}"
 msgstr "Kopírovat {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Obnova ze souboru peněženky Core"
+
 msgid "Core wallet file"
 msgstr "Soubor peněženky Core"
 
@@ -961,6 +964,9 @@ msgstr "Stahuje náhledový obrázek z brány IPFS pouze při otevření aktiva.
 
 msgid "Dropped"
 msgstr "Vyřazeno"
+
+msgid "Dump File Import"
+msgstr "Import souboru s exportem peněženky"
 
 msgid "Dump file"
 msgstr "Soubor s exportem peněženky"
@@ -1304,11 +1310,8 @@ msgstr "Pokud ztratíte soubor této peněženky a nemáte jeho zálohu, mince o
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Pokud tuto volbu vypnete, může kdokoli u tohoto počítače odesílat platby, dokud je peněženka odemčená."
 
-msgid "Import a dump file"
-msgstr "Importovat soubor s exportem peněženky"
-
-msgid "Import a private key"
-msgstr "Importovat soukromý klíč"
+msgid "Import a Key or Wallet"
+msgstr "Importovat klíč nebo peněženku"
 
 msgid "Import a wallet"
 msgstr "Importovat peněženku"
@@ -1760,6 +1763,9 @@ msgstr "Není vybráno žádné aktivum"
 msgid "No assets yet"
 msgstr "Zatím žádná aktiva"
 
+msgid "No file chosen"
+msgstr "Není vybrán žádný soubor"
+
 msgid "No file chosen yet."
 msgstr "Zatím nebyl vybrán žádný soubor."
 
@@ -2072,6 +2078,9 @@ msgstr "Prioritní · {} sat/vB"
 msgid "Private"
 msgstr "Soukromý"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import soukromého klíče (WIF)"
+
 msgid "Private mode note"
 msgstr "Poznámka o soukromém režimu"
 
@@ -2089,6 +2098,9 @@ msgstr "Přebytek RTM ve výši {} sat byl připočten k poplatku. Transakce nem
 
 msgid "Raptor Lite backup"
 msgstr "Záloha Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Záložní soubor Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Aplikaci Raptor Lite se nepodařilo přečíst soubor s nastavením (gui.toml): {}."
@@ -2198,20 +2210,11 @@ msgstr "Vrátit výchozí nastavení sítě"
 msgid "Restore"
 msgstr "Obnovit"
 
-msgid "Restore a wallet"
-msgstr "Obnovit peněženku"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Obnova byla zrušena. Zadaná slova pro obnovu byla z formuláře vymazána"
 
-msgid "Restore from a Core wallet file"
-msgstr "Obnovit ze souboru peněženky Core"
-
 msgid "Restore from a backup file"
 msgstr "Obnovit ze záložního souboru"
-
-msgid "Restore from words"
-msgstr "Obnovit pomocí slov pro obnovu"
 
 msgid "Restore progress"
 msgstr "Průběh obnovy"
@@ -2314,6 +2317,12 @@ msgstr "Zabezpečení"
 
 msgid "See all"
 msgstr "Zobrazit vše"
+
+msgid "Seed Word Restore"
+msgstr "Obnova pomocí slov pro obnovu"
+
+msgid "Seed word restore"
+msgstr "Obnova pomocí slov pro obnovu"
 
 msgid "Send"
 msgstr "Odeslat"
@@ -3440,6 +3449,9 @@ msgstr "Některé výstupy měly hodnotu nižší než zvolená hranice pro slou
 msgid "Warning: {}"
 msgstr "Varování: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import xpub jen pro sledování"
+
 msgid "Watch-only notice"
 msgstr "Upozornění k režimu pouze ke sledování"
 
@@ -3679,9 +3691,6 @@ msgstr "zavřít panel"
 
 msgid "draft is stale"
 msgstr "koncept už není aktuální"
-
-msgid "dumpwallet file path"
-msgstr "Cesta k souboru dumpwallet"
 
 msgid "e.g. main"
 msgstr "např. hlavní"
@@ -3962,6 +3971,9 @@ msgstr "podsíť"
 msgid "subnets"
 msgstr "podsítě"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "šifrovaný záložní soubor z Nástrojů"
+
 msgid "the name contains a control character"
 msgstr "název obsahuje řídicí znak"
 
@@ -4024,9 +4036,6 @@ msgstr "čeká na potvrzení"
 
 msgid "waiting for confirmation time"
 msgstr "čeká na čas potvrzení"
-
-msgid "wallet.dat file path"
-msgstr "Cesta k souboru wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "pouze ke sledování — zobrazí zůstatky, platby odesílat nelze"

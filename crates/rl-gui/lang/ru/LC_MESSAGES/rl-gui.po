@@ -764,6 +764,9 @@ msgstr "Копировать идентификатор транзакции"
 msgid "Copy {}"
 msgstr "Копировать {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Восстановление из файла кошелька Core"
+
 msgid "Core wallet file"
 msgstr "Файл кошелька Core"
 
@@ -967,6 +970,9 @@ msgstr "Скачивает изображение для предпросмот�
 
 msgid "Dropped"
 msgstr "Исключён"
+
+msgid "Dump File Import"
+msgstr "Импорт файла дампа"
 
 msgid "Dump file"
 msgstr "Файл дампа"
@@ -1310,11 +1316,8 @@ msgstr "Если файл этого кошелька будет потерян,
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Если отключить эту настройку, любой, у кого есть доступ к этому компьютеру, сможет отправлять средства, пока кошелёк разблокирован."
 
-msgid "Import a dump file"
-msgstr "Импортировать файл дампа"
-
-msgid "Import a private key"
-msgstr "Импортировать приватный ключ"
+msgid "Import a Key or Wallet"
+msgstr "Импортировать ключ или кошелёк"
 
 msgid "Import a wallet"
 msgstr "Импортировать кошелёк"
@@ -1775,6 +1778,9 @@ msgstr "Актив не выбран"
 msgid "No assets yet"
 msgstr "Активов пока нет"
 
+msgid "No file chosen"
+msgstr "Файл не выбран"
+
 msgid "No file chosen yet."
 msgstr "Файл ещё не выбран."
 
@@ -2090,6 +2096,9 @@ msgstr "Приоритет · {} sat/vB"
 msgid "Private"
 msgstr "Приватный"
 
+msgid "Private Key (WIF) Import"
+msgstr "Импорт приватного ключа (WIF)"
+
 msgid "Private mode note"
 msgstr "Примечание о приватном режиме"
 
@@ -2107,6 +2116,9 @@ msgstr "Избыток RTM {} sats включён в комиссию (форм�
 
 msgid "Raptor Lite backup"
 msgstr "Резервная копия Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Файл резервной копии Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite не смог прочитать файл настроек (gui.toml): {}."
@@ -2216,20 +2228,11 @@ msgstr "Сбросить настройки сети"
 msgid "Restore"
 msgstr "Восстановить"
 
-msgid "Restore a wallet"
-msgstr "Восстановить кошелёк"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Восстановление отменено. Введённые слова восстановления удалены."
 
-msgid "Restore from a Core wallet file"
-msgstr "Восстановить из файла кошелька Core"
-
 msgid "Restore from a backup file"
 msgstr "Восстановить из файла резервной копии"
-
-msgid "Restore from words"
-msgstr "Восстановить по словам"
 
 msgid "Restore progress"
 msgstr "Прогресс восстановления"
@@ -2332,6 +2335,12 @@ msgstr "Безопасность"
 
 msgid "See all"
 msgstr "Показать все"
+
+msgid "Seed Word Restore"
+msgstr "Восстановление по сид-фразе"
+
+msgid "Seed word restore"
+msgstr "Восстановить по сид-фразе"
 
 msgid "Send"
 msgstr "Отправить"
@@ -3458,6 +3467,9 @@ msgstr "Суммы некоторых выходов оказались ниже
 msgid "Warning: {}"
 msgstr "Предупреждение: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Импорт xpub только для просмотра"
+
 msgid "Watch-only notice"
 msgstr "Уведомление о режиме только просмотра"
 
@@ -3697,9 +3709,6 @@ msgstr "закрыть панель"
 
 msgid "draft is stale"
 msgstr "черновик устарел"
-
-msgid "dumpwallet file path"
-msgstr "Путь к файлу dumpwallet"
 
 msgid "e.g. main"
 msgstr "напр. main"
@@ -3980,6 +3989,9 @@ msgstr "подсеть"
 msgid "subnets"
 msgstr "подсети"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "зашифрованный файл резервной копии из раздела «Инструменты»"
+
 msgid "the name contains a control character"
 msgstr "имя содержит управляющий символ"
 
@@ -4042,9 +4054,6 @@ msgstr "ожидание подтверждения"
 
 msgid "waiting for confirmation time"
 msgstr "Время подтверждения пока неизвестно"
-
-msgid "wallet.dat file path"
-msgstr "Путь к файлу wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "только просмотр — можно видеть балансы, нельзя отправлять"

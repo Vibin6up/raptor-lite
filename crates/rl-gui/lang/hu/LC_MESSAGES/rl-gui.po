@@ -770,6 +770,9 @@ msgstr "Tranzakcióazonosító másolása"
 msgid "Copy {}"
 msgstr "{} másolása"
 
+msgid "Core Wallet File Restore"
+msgstr "Visszaállítás Core-tárcafájlból"
+
 msgid "Core wallet file"
 msgstr "Core-tárcafájl"
 
@@ -970,6 +973,9 @@ msgstr "Csak akkor tölt le előnézeti képet az IPFS-átjáróról, ha megnyit
 
 msgid "Dropped"
 msgstr "Eldobott"
+
+msgid "Dump File Import"
+msgstr "Tárcaexportfájl importálása"
 
 msgid "Dump file"
 msgstr "Tárcaexportfájl"
@@ -1316,11 +1322,8 @@ msgstr "Ha elveszíti ezt a tárcafájlt, és nincs róla biztonsági mentése, 
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Ha kikapcsolja ezt a beállítást, a számítógép bármely használója küldhet a tárcából, amíg az fel van oldva."
 
-msgid "Import a dump file"
-msgstr "Tárcaexportfájl importálása"
-
-msgid "Import a private key"
-msgstr "Privát kulcs importálása"
+msgid "Import a Key or Wallet"
+msgstr "Kulcs vagy tárca importálása"
 
 msgid "Import a wallet"
 msgstr "Tárca importálása"
@@ -1778,6 +1781,9 @@ msgstr "Nincs kiválasztott eszköz"
 msgid "No assets yet"
 msgstr "Még nincsenek eszközök"
 
+msgid "No file chosen"
+msgstr "Nincs kiválasztott fájl"
+
 msgid "No file chosen yet."
 msgstr "Még nem választott fájlt."
 
@@ -2087,6 +2093,9 @@ msgstr "Elsőbbségi · {} sat/vB"
 msgid "Private"
 msgstr "Privát"
 
+msgid "Private Key (WIF) Import"
+msgstr "Privát kulcs (WIF) importálása"
+
 msgid "Private mode note"
 msgstr "Tájékoztató a Privát módról"
 
@@ -2104,6 +2113,9 @@ msgstr "{} sat RTM-többlet került a díjba (visszajáró nélküli forma)"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-mentés"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite biztonsági mentési fájl"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "A Raptor Lite nem tudta beolvasni a beállításfájlját (gui.toml): {}."
@@ -2213,20 +2225,11 @@ msgstr "Hálózati beállítások visszaállítása"
 msgid "Restore"
 msgstr "Visszaállítás"
 
-msgid "Restore a wallet"
-msgstr "Tárca visszaállítása"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "A visszaállítás megszakítva. A megadott visszaállítási szavak törölve."
 
-msgid "Restore from a Core wallet file"
-msgstr "Visszaállítás Core-tárcafájlból"
-
 msgid "Restore from a backup file"
 msgstr "Visszaállítás biztonsági mentési fájlból"
-
-msgid "Restore from words"
-msgstr "Visszaállítás szavakból"
 
 msgid "Restore progress"
 msgstr "A visszaállítás előrehaladása"
@@ -2335,6 +2338,12 @@ msgstr "Biztonság"
 
 msgid "See all"
 msgstr "Összes megtekintése"
+
+msgid "Seed Word Restore"
+msgstr "Visszaállítás helyreállító szavakból"
+
+msgid "Seed word restore"
+msgstr "Visszaállítás helyreállító szavakból"
 
 msgid "Send"
 msgstr "Küldés"
@@ -3461,6 +3470,9 @@ msgstr "Figyelem! Egyes kimenetek értéke a megadott egyesítési küszöb alat
 msgid "Warning: {}"
 msgstr "Figyelmeztetés: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Csak megfigyelő xpub importálása"
+
 msgid "Watch-only notice"
 msgstr "Tájékoztató a csak megfigyelésre szolgáló tárcáról"
 
@@ -3700,9 +3712,6 @@ msgstr "a panel bezárása"
 
 msgid "draft is stale"
 msgstr "a vázlat elavult"
-
-msgid "dumpwallet file path"
-msgstr "A dumpwallet exportfájl elérési útja"
 
 msgid "e.g. main"
 msgstr "pl. fő"
@@ -3995,6 +4004,9 @@ msgstr "alhálózat"
 msgid "subnets"
 msgstr "alhálózatok"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "a Segédeszközök által készített titkosított biztonsági mentési fájl"
+
 msgid "the name contains a control character"
 msgstr "a név vezérlőkaraktert tartalmaz"
 
@@ -4057,9 +4069,6 @@ msgstr "megerősítésre vár"
 
 msgid "waiting for confirmation time"
 msgstr "várakozás a megerősítés időpontjára"
-
-msgid "wallet.dat file path"
-msgstr "A wallet.dat fájl elérési útja"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "csak megfigyelésre – az egyenlegek láthatók, küldeni nem lehet"

@@ -758,6 +758,9 @@ msgstr "Salin ID transaksi"
 msgid "Copy {}"
 msgstr "Salin {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Pemulihan fail dompet Core"
+
 msgid "Core wallet file"
 msgstr "Fail dompet Core"
 
@@ -958,6 +961,9 @@ msgstr "Memuat turun imej pratonton daripada get laluan IPFS hanya apabila anda 
 
 msgid "Dropped"
 msgstr "Digugurkan"
+
+msgid "Dump File Import"
+msgstr "Import fail eksport"
 
 msgid "Dump file"
 msgstr "Fail eksport"
@@ -1295,11 +1301,8 @@ msgstr "Jika anda kehilangan fail dompet ini dan tiada salinan sandarannya, semu
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Jika anda mematikan tetapan ini, sesiapa yang menggunakan komputer ini boleh menghantar semasa dompet tidak dikunci."
 
-msgid "Import a dump file"
-msgstr "Import fail eksport"
-
-msgid "Import a private key"
-msgstr "Import kunci peribadi"
+msgid "Import a Key or Wallet"
+msgstr "Import kunci atau dompet"
 
 msgid "Import a wallet"
 msgstr "Import dompet"
@@ -1742,6 +1745,9 @@ msgstr "Tiada aset dipilih"
 msgid "No assets yet"
 msgstr "Belum ada aset"
 
+msgid "No file chosen"
+msgstr "Tiada fail dipilih"
+
 msgid "No file chosen yet."
 msgstr "Tiada fail dipilih lagi."
 
@@ -2048,6 +2054,9 @@ msgstr "Keutamaan · {} sat/vB"
 msgid "Private"
 msgstr "Peribadi"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import kunci peribadi (WIF)"
+
 msgid "Private mode note"
 msgstr "Nota mod peribadi"
 
@@ -2065,6 +2074,9 @@ msgstr "Lebihan RTM sebanyak {} sats dimasukkan ke dalam yuran kerana tiada baki
 
 msgid "Raptor Lite backup"
 msgstr "Salinan sandaran Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Fail sandaran Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite tidak dapat membaca fail tetapan (gui.toml): {}."
@@ -2177,20 +2189,11 @@ msgstr "Set semula tetapan rangkaian"
 msgid "Restore"
 msgstr "Pulihkan"
 
-msgid "Restore a wallet"
-msgstr "Pulihkan dompet"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Pemulihan dibatalkan — medan perkataan pemulihan telah dikosongkan"
 
-msgid "Restore from a Core wallet file"
-msgstr "Pulihkan daripada fail dompet Core"
-
 msgid "Restore from a backup file"
 msgstr "Pulihkan daripada fail salinan sandaran"
-
-msgid "Restore from words"
-msgstr "Pulihkan daripada perkataan pemulihan"
 
 msgid "Restore progress"
 msgstr "Kemajuan pemulihan"
@@ -2299,6 +2302,12 @@ msgstr "Keselamatan"
 
 msgid "See all"
 msgstr "Lihat semua"
+
+msgid "Seed Word Restore"
+msgstr "Pemulihan dengan perkataan benih"
+
+msgid "Seed word restore"
+msgstr "Pulihkan dengan perkataan benih"
 
 msgid "Send"
 msgstr "Hantar"
@@ -3419,6 +3428,9 @@ msgstr "Amaran: Beberapa output bernilai kurang daripada ambang penyatuan yang a
 msgid "Warning: {}"
 msgstr "Amaran: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import xpub pantau sahaja"
+
 msgid "Watch-only notice"
 msgstr "Notis pantau sahaja"
 
@@ -3658,9 +3670,6 @@ msgstr "tutup panel"
 
 msgid "draft is stale"
 msgstr "draf sudah lapuk"
-
-msgid "dumpwallet file path"
-msgstr "laluan fail dumpwallet"
 
 msgid "e.g. main"
 msgstr "cth. utama"
@@ -3950,6 +3959,9 @@ msgstr "subrangkaian"
 msgid "subnets"
 msgstr "subrangkaian"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "fail sandaran tersulit yang dibuat oleh Alat"
+
 msgid "the name contains a control character"
 msgstr "nama mengandungi aksara kawalan"
 
@@ -4012,9 +4024,6 @@ msgstr "menunggu pengesahan"
 
 msgid "waiting for confirmation time"
 msgstr "menunggu masa pengesahan"
-
-msgid "wallet.dat file path"
-msgstr "laluan fail wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "pantau sahaja — boleh melihat baki, tidak boleh menghantar"

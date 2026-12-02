@@ -764,6 +764,9 @@ msgstr "Kopiuj identyfikator transakcji"
 msgid "Copy {}"
 msgstr "Kopiuj {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Przywracanie z pliku portfela Core"
+
 msgid "Core wallet file"
 msgstr "Plik portfela Core"
 
@@ -967,6 +970,9 @@ msgstr "Pobiera obraz podglądu z bramki IPFS tylko po otwarciu szczegółów ak
 
 msgid "Dropped"
 msgstr "Usunięte"
+
+msgid "Dump File Import"
+msgstr "Import pliku eksportu"
 
 msgid "Dump file"
 msgstr "Plik eksportu"
@@ -1307,11 +1313,8 @@ msgstr "Jeśli stracisz ten plik portfela i nie masz jego kopii zapasowej, strac
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Jeśli wyłączysz tę opcję, każda osoba przy tym komputerze może wysyłać środki, gdy portfel jest odblokowany."
 
-msgid "Import a dump file"
-msgstr "Importuj plik eksportu"
-
-msgid "Import a private key"
-msgstr "Zaimportuj klucz prywatny"
+msgid "Import a Key or Wallet"
+msgstr "Zaimportuj klucz lub portfel"
 
 msgid "Import a wallet"
 msgstr "Importuj portfel"
@@ -1760,6 +1763,9 @@ msgstr "Nie wybrano aktywa"
 msgid "No assets yet"
 msgstr "Brak aktywów"
 
+msgid "No file chosen"
+msgstr "Nie wybrano pliku"
+
 msgid "No file chosen yet."
 msgstr "Nie wybrano jeszcze pliku."
 
@@ -2072,6 +2078,9 @@ msgstr "Priorytet · {} sat/vB"
 msgid "Private"
 msgstr "Prywatny"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import klucza prywatnego (WIF)"
+
 msgid "Private mode note"
 msgstr "Uwaga o trybie prywatnym"
 
@@ -2089,6 +2098,9 @@ msgstr "Nadwyżkę RTM ({} sat) doliczono do opłaty. Nie utworzono wyjścia res
 
 msgid "Raptor Lite backup"
 msgstr "Kopia zapasowa Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Plik kopii zapasowej Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite nie zdołał odczytać pliku ustawień (gui.toml): {}."
@@ -2198,20 +2210,11 @@ msgstr "Zresetuj ustawienia sieci"
 msgid "Restore"
 msgstr "Przywróć"
 
-msgid "Restore a wallet"
-msgstr "Przywróć portfel"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Anulowano przywracanie. Słowa odzyskiwania usunięto z formularza"
 
-msgid "Restore from a Core wallet file"
-msgstr "Przywróć z pliku portfela Core"
-
 msgid "Restore from a backup file"
 msgstr "Przywróć z pliku kopii zapasowej"
-
-msgid "Restore from words"
-msgstr "Przywróć ze słów odzyskiwania"
 
 msgid "Restore progress"
 msgstr "Postęp przywracania"
@@ -2314,6 +2317,12 @@ msgstr "Bezpieczeństwo"
 
 msgid "See all"
 msgstr "Zobacz wszystko"
+
+msgid "Seed Word Restore"
+msgstr "Przywracanie ze słów odzyskiwania"
+
+msgid "Seed word restore"
+msgstr "Przywróć ze słów odzyskiwania"
 
 msgid "Send"
 msgstr "Wyślij"
@@ -3440,6 +3449,9 @@ msgstr "Ostrzeżenie: część wyjść była poniżej wybranego progu konsolidac
 msgid "Warning: {}"
 msgstr "Ostrzeżenie: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import xpub tylko do podglądu"
+
 msgid "Watch-only notice"
 msgstr "Informacja o trybie tylko do odczytu"
 
@@ -3679,9 +3691,6 @@ msgstr "zamknij panel"
 
 msgid "draft is stale"
 msgstr "szkic jest nieaktualny"
-
-msgid "dumpwallet file path"
-msgstr "Ścieżka do pliku dumpwallet"
 
 msgid "e.g. main"
 msgstr "np. główny"
@@ -3962,6 +3971,9 @@ msgstr "podsieć"
 msgid "subnets"
 msgstr "podsieci"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "zaszyfrowany plik kopii zapasowej tworzony w Narzędziach"
+
 msgid "the name contains a control character"
 msgstr "nazwa zawiera znak sterujący"
 
@@ -4024,9 +4036,6 @@ msgstr "oczekiwanie na potwierdzenie"
 
 msgid "waiting for confirmation time"
 msgstr "oczekiwanie na ustalenie czasu potwierdzenia"
-
-msgid "wallet.dat file path"
-msgstr "Ścieżka do pliku wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "tylko do odczytu — można zobaczyć salda, nie można wysyłać"

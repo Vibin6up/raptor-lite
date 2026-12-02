@@ -743,6 +743,9 @@ msgstr "Transactie-ID kopiëren"
 msgid "Copy {}"
 msgstr "{} kopiëren"
 
+msgid "Core Wallet File Restore"
+msgstr "Herstellen uit Core-walletbestand"
+
 msgid "Core wallet file"
 msgstr "Core-walletbestand"
 
@@ -940,6 +943,9 @@ msgstr "Pas wanneer u een asset opent, wordt een voorbeeldafbeelding gedownload 
 
 msgid "Dropped"
 msgstr "Weggevallen"
+
+msgid "Dump File Import"
+msgstr "Dumpbestand importeren"
 
 msgid "Dump file"
 msgstr "Dumpbestand"
@@ -1277,11 +1283,8 @@ msgstr "Als u dit walletbestand kwijtraakt en er geen back-up van hebt, gaan all
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Als u dit uitschakelt, kan iedereen die deze computer gebruikt munten verzenden zolang de wallet ontgrendeld is."
 
-msgid "Import a dump file"
-msgstr "Dumpbestand importeren"
-
-msgid "Import a private key"
-msgstr "Privésleutel importeren"
+msgid "Import a Key or Wallet"
+msgstr "Een sleutel of wallet importeren"
 
 msgid "Import a wallet"
 msgstr "Wallet importeren"
@@ -1709,6 +1712,9 @@ msgstr "Geen asset geselecteerd"
 msgid "No assets yet"
 msgstr "Nog geen assets"
 
+msgid "No file chosen"
+msgstr "Geen bestand gekozen"
+
 msgid "No file chosen yet."
 msgstr "Nog geen bestand gekozen."
 
@@ -2018,6 +2024,9 @@ msgstr "Prioriteit · {} sat/vB"
 msgid "Private"
 msgstr "Privé"
 
+msgid "Private Key (WIF) Import"
+msgstr "Privésleutel (WIF) importeren"
+
 msgid "Private mode note"
 msgstr "Opmerking privémodus"
 
@@ -2035,6 +2044,9 @@ msgstr "RTM-overschot van {} sats opgenomen in de kosten (zonder wisselgeld)"
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-back-up"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor Lite-back-upbestand"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite kon het instellingenbestand (gui.toml) niet lezen: {}."
@@ -2144,20 +2156,11 @@ msgstr "Netwerkinstellingen resetten"
 msgid "Restore"
 msgstr "Herstellen"
 
-msgid "Restore a wallet"
-msgstr "Wallet herstellen"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Herstel geannuleerd — de ingevoerde herstelwoorden zijn gewist"
 
-msgid "Restore from a Core wallet file"
-msgstr "Herstellen uit een Core-walletbestand"
-
 msgid "Restore from a backup file"
 msgstr "Herstellen uit een back-upbestand"
-
-msgid "Restore from words"
-msgstr "Wallet herstellen met herstelwoorden"
 
 msgid "Restore progress"
 msgstr "Herstelvoortgang"
@@ -2263,6 +2266,12 @@ msgstr "Beveiliging"
 
 msgid "See all"
 msgstr "Alles bekijken"
+
+msgid "Seed Word Restore"
+msgstr "Herstellen met herstelwoorden"
+
+msgid "Seed word restore"
+msgstr "Herstellen met herstelwoorden"
 
 msgid "Send"
 msgstr "Verzenden"
@@ -3383,6 +3392,9 @@ msgstr "Sommige outputs lagen onder de gekozen consolidatiedrempel. Om de consol
 msgid "Warning: {}"
 msgstr "Waarschuwing: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Alleen-kijken-xpub importeren"
+
 msgid "Watch-only notice"
 msgstr "Melding over de alleen-lezenmodus"
 
@@ -3622,9 +3634,6 @@ msgstr "venster sluiten"
 
 msgid "draft is stale"
 msgstr "concept is verouderd"
-
-msgid "dumpwallet file path"
-msgstr "Pad naar het dumpwallet-bestand"
 
 msgid "e.g. main"
 msgstr "bijv. Hoofdwallet"
@@ -3908,6 +3917,9 @@ msgstr "Wisselgeld onder de dustgrens ({} sats) wordt bij de kosten opgeteld"
 msgid "subnets"
 msgstr "subnetten"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "het versleutelde back-upbestand dat Hulpmiddelen maakt"
+
 msgid "the name contains a control character"
 msgstr "de naam bevat een besturingsteken"
 
@@ -3970,9 +3982,6 @@ msgstr "wacht op bevestiging"
 
 msgid "waiting for confirmation time"
 msgstr "Wacht tot het bevestigingstijdstip bekend is"
-
-msgid "wallet.dat file path"
-msgstr "Pad naar het wallet.dat-bestand"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "alleen-lezen — kan saldi volgen, kan niet verzenden"

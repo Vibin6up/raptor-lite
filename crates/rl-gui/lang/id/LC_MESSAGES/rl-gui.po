@@ -752,6 +752,9 @@ msgstr "Salin ID transaksi"
 msgid "Copy {}"
 msgstr "Salin {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Pemulihan file dompet Core"
+
 msgid "Core wallet file"
 msgstr "File dompet Core"
 
@@ -952,6 +955,9 @@ msgstr "Mengunduh gambar pratinjau dari gateway IPFS hanya saat Anda membuka ase
 
 msgid "Dropped"
 msgstr "Gugur"
+
+msgid "Dump File Import"
+msgstr "Impor file dump"
 
 msgid "Dump file"
 msgstr "File dump"
@@ -1283,11 +1289,8 @@ msgstr "Jika file dompet ini hilang dan Anda tidak memiliki cadangannya, semua k
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Jika opsi ini dinonaktifkan, siapa pun yang menggunakan komputer ini dapat mengirim koin selama dompet tidak terkunci."
 
-msgid "Import a dump file"
-msgstr "Impor file dump"
-
-msgid "Import a private key"
-msgstr "Impor kunci privat"
+msgid "Import a Key or Wallet"
+msgstr "Impor kunci atau dompet"
 
 msgid "Import a wallet"
 msgstr "Impor dompet"
@@ -1721,6 +1724,9 @@ msgstr "Tidak ada aset yang dipilih"
 msgid "No assets yet"
 msgstr "Belum ada aset"
 
+msgid "No file chosen"
+msgstr "Belum ada file dipilih"
+
 msgid "No file chosen yet."
 msgstr "Belum ada file yang dipilih."
 
@@ -2024,6 +2030,9 @@ msgstr "Prioritas · {} sat/vB"
 msgid "Private"
 msgstr "Privat"
 
+msgid "Private Key (WIF) Import"
+msgstr "Impor kunci privat (WIF)"
+
 msgid "Private mode note"
 msgstr "Catatan mode privat"
 
@@ -2041,6 +2050,9 @@ msgstr "Kembalian RTM {} sats diserap ke dalam biaya (bentuk tanpa kembalian)"
 
 msgid "Raptor Lite backup"
 msgstr "Cadangan Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "File cadangan Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite tidak dapat membaca file pengaturannya (gui.toml): {}."
@@ -2153,20 +2165,11 @@ msgstr "Atur ulang pengaturan jaringan"
 msgid "Restore"
 msgstr "Pulihkan"
 
-msgid "Restore a wallet"
-msgstr "Pulihkan dompet"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Pemulihan dibatalkan — kata-kata yang Anda masukkan dihapus dari formulir"
 
-msgid "Restore from a Core wallet file"
-msgstr "Pulihkan dari file dompet Core"
-
 msgid "Restore from a backup file"
 msgstr "Pulihkan dari file cadangan"
-
-msgid "Restore from words"
-msgstr "Pulihkan dengan kata pemulihan"
 
 msgid "Restore progress"
 msgstr "Progres pemulihan"
@@ -2275,6 +2278,12 @@ msgstr "Keamanan"
 
 msgid "See all"
 msgstr "Lihat semua"
+
+msgid "Seed Word Restore"
+msgstr "Pemulihan dengan kata seed"
+
+msgid "Seed word restore"
+msgstr "Pulihkan dengan kata seed"
 
 msgid "Send"
 msgstr "Kirim"
@@ -3386,6 +3395,9 @@ msgstr "Peringatan: Beberapa output berada di bawah ambang konsolidasi yang Anda
 msgid "Warning: {}"
 msgstr "Peringatan: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Impor xpub hanya pantau"
+
 msgid "Watch-only notice"
 msgstr "Pemberitahuan mode hanya pantau"
 
@@ -3625,9 +3637,6 @@ msgstr "tutup dialog"
 
 msgid "draft is stale"
 msgstr "draf kedaluwarsa"
-
-msgid "dumpwallet file path"
-msgstr "Jalur file dumpwallet"
 
 msgid "e.g. main"
 msgstr "mis. utama"
@@ -3914,6 +3923,9 @@ msgstr "Kembalian sebesar {} sats dimasukkan ke dalam biaya transaksi karena ber
 msgid "subnets"
 msgstr "subnet"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "file cadangan terenkripsi yang dibuat oleh Alat"
+
 msgid "the name contains a control character"
 msgstr "nama mengandung karakter kontrol"
 
@@ -3976,9 +3988,6 @@ msgstr "menunggu konfirmasi"
 
 msgid "waiting for confirmation time"
 msgstr "menunggu waktu konfirmasi"
-
-msgid "wallet.dat file path"
-msgstr "Jalur file wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "hanya pantau — dapat melihat saldo, tidak dapat mengirim"

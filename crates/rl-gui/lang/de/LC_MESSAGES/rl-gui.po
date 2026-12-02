@@ -746,6 +746,9 @@ msgstr "Transaktions-ID kopieren"
 msgid "Copy {}"
 msgstr "{} kopieren"
 
+msgid "Core Wallet File Restore"
+msgstr "Wiederherstellung aus Core-Wallet-Datei"
+
 msgid "Core wallet file"
 msgstr "Core-Wallet-Datei"
 
@@ -946,6 +949,9 @@ msgstr "Lädt ein Vorschaubild vom IPFS-Gateway nur herunter, wenn Sie ein Asset
 
 msgid "Dropped"
 msgstr "Verworfen"
+
+msgid "Dump File Import"
+msgstr "Import einer Dump-Datei"
 
 msgid "Dump file"
 msgstr "Dump-Datei"
@@ -1283,11 +1289,8 @@ msgstr "Wenn Sie diese Wallet-Datei verlieren und keine Sicherung davon haben, g
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Wenn Sie dies deaktivieren, kann jeder an diesem Computer senden, während das Wallet entsperrt ist."
 
-msgid "Import a dump file"
-msgstr "Dump-Datei importieren"
-
-msgid "Import a private key"
-msgstr "Privaten Schlüssel importieren"
+msgid "Import a Key or Wallet"
+msgstr "Schlüssel oder Wallet importieren"
 
 msgid "Import a wallet"
 msgstr "Wallet importieren"
@@ -1727,6 +1730,9 @@ msgstr "Kein Asset ausgewählt"
 msgid "No assets yet"
 msgstr "Noch keine Assets"
 
+msgid "No file chosen"
+msgstr "Keine Datei ausgewählt"
+
 msgid "No file chosen yet."
 msgstr "Noch keine Datei ausgewählt."
 
@@ -2024,6 +2030,9 @@ msgstr "Priorität · {} sat/vB"
 msgid "Private"
 msgstr "Privat"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import eines privaten Schlüssels (WIF)"
+
 msgid "Private mode note"
 msgstr "Hinweis zum Privatmodus"
 
@@ -2041,6 +2050,9 @@ msgstr "RTM-Überschuss {} sats in die Gebühr aufgenommen (keine Wechselgeld-Fo
 
 msgid "Raptor Lite backup"
 msgstr "Raptor Lite-Sicherung"
+
+msgid "Raptor Lite backup file"
+msgstr "Raptor-Lite-Sicherungsdatei"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite konnte die Einstellungsdatei (gui.toml) nicht lesen: {}."
@@ -2150,20 +2162,11 @@ msgstr "Netzwerkeinstellungen zurücksetzen"
 msgid "Restore"
 msgstr "Wiederherstellen"
 
-msgid "Restore a wallet"
-msgstr "Wallet wiederherstellen"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Wiederherstellung abgebrochen – die Wiederherstellungswörter wurden aus der Eingabe entfernt"
 
-msgid "Restore from a Core wallet file"
-msgstr "Aus einer Core-Wallet-Datei wiederherstellen"
-
 msgid "Restore from a backup file"
 msgstr "Aus Sicherungsdatei wiederherstellen"
-
-msgid "Restore from words"
-msgstr "Aus Wörtern wiederherstellen"
 
 msgid "Restore progress"
 msgstr "Wiederherstellungsfortschritt"
@@ -2269,6 +2272,12 @@ msgstr "Sicherheit"
 
 msgid "See all"
 msgstr "Alle anzeigen"
+
+msgid "Seed Word Restore"
+msgstr "Wiederherstellung mit Seed-Wörtern"
+
+msgid "Seed word restore"
+msgstr "Mit Seed-Wörtern wiederherstellen"
 
 msgid "Send"
 msgstr "Senden"
@@ -3383,6 +3392,9 @@ msgstr "Warnung: Einige Ausgänge lagen unter dem gewählten Schwellenwert für 
 msgid "Warning: {}"
 msgstr "Warnung: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "xpub-Import (nur beobachten)"
+
 msgid "Watch-only notice"
 msgstr "Hinweis zum Beobachtungsmodus"
 
@@ -3622,9 +3634,6 @@ msgstr "Dialog schließen"
 
 msgid "draft is stale"
 msgstr "Entwurf ist veraltet"
-
-msgid "dumpwallet file path"
-msgstr "dumpwallet-Dateipfad"
 
 msgid "e.g. main"
 msgstr "z. B. main"
@@ -3905,6 +3914,9 @@ msgstr "Subnetz"
 msgid "subnets"
 msgstr "Subnetze"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "die verschlüsselte Sicherungsdatei, die Werkzeuge erstellt"
+
 msgid "the name contains a control character"
 msgstr "Der Name enthält ein Steuerzeichen"
 
@@ -3967,9 +3979,6 @@ msgstr "Warten auf Bestätigung"
 
 msgid "waiting for confirmation time"
 msgstr "Bestätigungszeitpunkt noch nicht bekannt"
-
-msgid "wallet.dat file path"
-msgstr "wallet.dat-Dateipfad"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "Beobachtungsmodus – Guthaben einsehen, keine Zahlungen senden"

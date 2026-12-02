@@ -758,6 +758,9 @@ msgstr "Copier l’identifiant de la transaction"
 msgid "Copy {}"
 msgstr "Copier {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Restauration d’un fichier de portefeuille Core"
+
 msgid "Core wallet file"
 msgstr "Fichier de portefeuille Core"
 
@@ -961,6 +964,9 @@ msgstr "Télécharge une image d'aperçu depuis la passerelle IPFS uniquement lo
 
 msgid "Dropped"
 msgstr "Abandonné"
+
+msgid "Dump File Import"
+msgstr "Importation d’un fichier d’exportation"
 
 msgid "Dump file"
 msgstr "Fichier d’exportation"
@@ -1304,11 +1310,8 @@ msgstr "Si vous perdez le fichier de ce portefeuille sans en avoir de sauvegarde
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Si vous désactivez cette option, toute personne ayant accès à cet ordinateur pourra envoyer des fonds tant que le portefeuille sera déverrouillé."
 
-msgid "Import a dump file"
-msgstr "Importer un fichier d’exportation"
-
-msgid "Import a private key"
-msgstr "Importer une clé privée"
+msgid "Import a Key or Wallet"
+msgstr "Importer une clé ou un portefeuille"
 
 msgid "Import a wallet"
 msgstr "Importer un portefeuille"
@@ -1757,6 +1760,9 @@ msgstr "Aucun actif sélectionné"
 msgid "No assets yet"
 msgstr "Aucun actif pour l'instant"
 
+msgid "No file chosen"
+msgstr "Aucun fichier choisi"
+
 msgid "No file chosen yet."
 msgstr "Aucun fichier choisi pour l'instant."
 
@@ -2060,6 +2066,9 @@ msgstr "Priorité · {} sat/vB"
 msgid "Private"
 msgstr "Privé"
 
+msgid "Private Key (WIF) Import"
+msgstr "Importation d’une clé privée (WIF)"
+
 msgid "Private mode note"
 msgstr "Note sur le mode privé"
 
@@ -2077,6 +2086,9 @@ msgstr "Excédent RTM de {} sats absorbé dans les frais (forme sans monnaie ren
 
 msgid "Raptor Lite backup"
 msgstr "Sauvegarde Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Fichier de sauvegarde Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite n'a pas pu lire son fichier de configuration (gui.toml) : {}."
@@ -2186,20 +2198,11 @@ msgstr "Réinitialiser les paramètres réseau"
 msgid "Restore"
 msgstr "Restaurer"
 
-msgid "Restore a wallet"
-msgstr "Restaurer un portefeuille"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Restauration annulée — les mots de récupération saisis ont été effacés du formulaire"
 
-msgid "Restore from a Core wallet file"
-msgstr "Restaurer depuis un fichier de portefeuille Core"
-
 msgid "Restore from a backup file"
 msgstr "Restaurer depuis un fichier de sauvegarde"
-
-msgid "Restore from words"
-msgstr "Restaurer à partir des mots"
 
 msgid "Restore progress"
 msgstr "Progression de la restauration"
@@ -2311,6 +2314,12 @@ msgstr "Sécurité"
 
 msgid "See all"
 msgstr "Tout voir"
+
+msgid "Seed Word Restore"
+msgstr "Restauration avec les mots de récupération"
+
+msgid "Seed word restore"
+msgstr "Restaurer avec les mots de récupération"
 
 msgid "Send"
 msgstr "Envoyer"
@@ -3422,6 +3431,9 @@ msgstr "Avertissement : certaines sorties étaient inférieures au seuil de regr
 msgid "Warning: {}"
 msgstr "Avertissement : {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Importation d’une xpub en lecture seule"
+
 msgid "Watch-only notice"
 msgstr "Avis sur le mode lecture seule"
 
@@ -3661,9 +3673,6 @@ msgstr "fermer le panneau"
 
 msgid "draft is stale"
 msgstr "le brouillon est périmé"
-
-msgid "dumpwallet file path"
-msgstr "Chemin du fichier dumpwallet"
 
 msgid "e.g. main"
 msgstr "ex. principal"
@@ -3953,6 +3962,9 @@ msgstr "sous-réseau"
 msgid "subnets"
 msgstr "sous-réseaux"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "le fichier de sauvegarde chiffré créé par Outils"
+
 msgid "the name contains a control character"
 msgstr "le nom contient un caractère de contrôle"
 
@@ -4015,9 +4027,6 @@ msgstr "en attente de confirmation"
 
 msgid "waiting for confirmation time"
 msgstr "en attente de l'heure de confirmation"
-
-msgid "wallet.dat file path"
-msgstr "Chemin du fichier wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "En lecture seule — consultation des soldes, envoi impossible"

@@ -761,6 +761,9 @@ msgstr "Copiază ID-ul tranzacției"
 msgid "Copy {}"
 msgstr "Copiază {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Restaurare din fișier de portofel Core"
+
 msgid "Core wallet file"
 msgstr "Fișier de portofel Core"
 
@@ -964,6 +967,9 @@ msgstr "Descarcă o imagine de previzualizare de la gateway-ul IPFS doar când d
 
 msgid "Dropped"
 msgstr "Eliminat"
+
+msgid "Dump File Import"
+msgstr "Import de fișier de export"
 
 msgid "Dump file"
 msgstr "Fișier de export"
@@ -1301,11 +1307,8 @@ msgstr "Dacă pierdeți fișierul acestui portofel și nu aveți o copie de reze
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Dacă dezactivați această opțiune, oricine folosește acest computer poate trimite fonduri cât timp portofelul este deblocat."
 
-msgid "Import a dump file"
-msgstr "Importă un fișier de export"
-
-msgid "Import a private key"
-msgstr "Importă o cheie privată"
+msgid "Import a Key or Wallet"
+msgstr "Importă o cheie sau un portofel"
 
 msgid "Import a wallet"
 msgstr "Importă un portofel"
@@ -1757,6 +1760,9 @@ msgstr "Niciun activ selectat"
 msgid "No assets yet"
 msgstr "Niciun activ încă"
 
+msgid "No file chosen"
+msgstr "Niciun fișier ales"
+
 msgid "No file chosen yet."
 msgstr "Niciun fișier ales încă."
 
@@ -2066,6 +2072,9 @@ msgstr "Prioritate · {} sat/vB"
 msgid "Private"
 msgstr "Privat"
 
+msgid "Private Key (WIF) Import"
+msgstr "Import de cheie privată (WIF)"
+
 msgid "Private mode note"
 msgstr "Notă mod privat"
 
@@ -2083,6 +2092,9 @@ msgstr "Excedent RTM {} sats absorbit în comision (fără rest)"
 
 msgid "Raptor Lite backup"
 msgstr "Copie de rezervă Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "Fișier de rezervă Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite nu a putut citi fișierul de setări (gui.toml): {}."
@@ -2192,20 +2204,11 @@ msgstr "Resetează setările de rețea"
 msgid "Restore"
 msgstr "Restaurează"
 
-msgid "Restore a wallet"
-msgstr "Restaurează un portofel"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Restaurare anulată — cuvintele de recuperare au fost șterse din formular"
 
-msgid "Restore from a Core wallet file"
-msgstr "Restaurează dintr-un fișier de portofel Core"
-
 msgid "Restore from a backup file"
 msgstr "Restaurează dintr-un fișier cu o copie de rezervă"
-
-msgid "Restore from words"
-msgstr "Restaurează din cuvintele de recuperare"
 
 msgid "Restore progress"
 msgstr "Progresul restaurării"
@@ -2311,6 +2314,12 @@ msgstr "Securitate"
 
 msgid "See all"
 msgstr "Vezi tot"
+
+msgid "Seed Word Restore"
+msgstr "Restaurare din cuvintele de recuperare"
+
+msgid "Seed word restore"
+msgstr "Restaurează din cuvintele de recuperare"
 
 msgid "Send"
 msgstr "Trimite"
@@ -3431,6 +3440,9 @@ msgstr "Unele ieșiri au fost sub pragul de consolidare ales. Pentru a finaliza 
 msgid "Warning: {}"
 msgstr "Avertisment: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Import de xpub doar pentru urmărire"
+
 msgid "Watch-only notice"
 msgstr "Notă despre modul doar vizualizare"
 
@@ -3667,9 +3679,6 @@ msgstr "Închide panoul"
 
 msgid "draft is stale"
 msgstr "ciorna nu mai este valabilă"
-
-msgid "dumpwallet file path"
-msgstr "Calea către fișierul dumpwallet"
 
 msgid "e.g. main"
 msgstr "ex. principal"
@@ -3956,6 +3965,9 @@ msgstr "subrețea"
 msgid "subnets"
 msgstr "subrețele"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "fișierul de rezervă criptat creat de Unelte"
+
 msgid "the name contains a control character"
 msgstr "numele conține un caracter de control"
 
@@ -4018,9 +4030,6 @@ msgstr "în așteptarea confirmării"
 
 msgid "waiting for confirmation time"
 msgstr "se așteaptă ora confirmării"
-
-msgid "wallet.dat file path"
-msgstr "Calea către fișierul wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "doar vizualizare — poate vedea solduri, nu poate trimite"

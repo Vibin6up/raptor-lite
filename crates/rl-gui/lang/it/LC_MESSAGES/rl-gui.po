@@ -758,6 +758,9 @@ msgstr "Copia ID transazione"
 msgid "Copy {}"
 msgstr "Copia {}"
 
+msgid "Core Wallet File Restore"
+msgstr "Ripristino da file portafoglio di Core"
+
 msgid "Core wallet file"
 msgstr "File portafoglio di Core"
 
@@ -961,6 +964,9 @@ msgstr "Scarica un'immagine di anteprima dal gateway IPFS solo quando apri un as
 
 msgid "Dropped"
 msgstr "Scartato"
+
+msgid "Dump File Import"
+msgstr "Importazione file di dump"
 
 msgid "Dump file"
 msgstr "File di dump"
@@ -1295,11 +1301,8 @@ msgstr "Se perdi questo file del portafoglio e non ne hai un backup, tutte le mo
 msgid "If you turn this off, anyone at this computer can send while the wallet is unlocked."
 msgstr "Se disattivi questa opzione, chiunque usi questo computer può inviare fondi mentre il portafoglio è sbloccato."
 
-msgid "Import a dump file"
-msgstr "Importa un file di dump"
-
-msgid "Import a private key"
-msgstr "Importa una chiave privata"
+msgid "Import a Key or Wallet"
+msgstr "Importa una chiave o un portafoglio"
 
 msgid "Import a wallet"
 msgstr "Importa un portafoglio"
@@ -1748,6 +1751,9 @@ msgstr "Nessun asset selezionato"
 msgid "No assets yet"
 msgstr "Nessun asset"
 
+msgid "No file chosen"
+msgstr "Nessun file scelto"
+
 msgid "No file chosen yet."
 msgstr "Nessun file scelto."
 
@@ -2054,6 +2060,9 @@ msgstr "Priorità · {} sat/vB"
 msgid "Private"
 msgstr "Privata"
 
+msgid "Private Key (WIF) Import"
+msgstr "Importazione chiave privata (WIF)"
+
 msgid "Private mode note"
 msgstr "Nota sulla modalità privata"
 
@@ -2071,6 +2080,9 @@ msgstr "Eccedenza RTM di {} sats assorbita nella commissione (forma senza resto)
 
 msgid "Raptor Lite backup"
 msgstr "Backup di Raptor Lite"
+
+msgid "Raptor Lite backup file"
+msgstr "File di backup di Raptor Lite"
 
 msgid "Raptor Lite could not read its settings file (gui.toml): {}."
 msgstr "Raptor Lite non ha potuto leggere il file di configurazione (gui.toml): {}."
@@ -2177,20 +2189,11 @@ msgstr "Reimposta impostazioni di rete"
 msgid "Restore"
 msgstr "Ripristina"
 
-msgid "Restore a wallet"
-msgstr "Ripristina un portafoglio"
-
 msgid "Restore cancelled — your words were cleared"
 msgstr "Ripristino annullato — le parole di recupero sono state rimosse dal modulo"
 
-msgid "Restore from a Core wallet file"
-msgstr "Ripristina da un file portafoglio di Core"
-
 msgid "Restore from a backup file"
 msgstr "Ripristina da un file di backup"
-
-msgid "Restore from words"
-msgstr "Ripristina dalle parole di recupero"
 
 msgid "Restore progress"
 msgstr "Avanzamento ripristino"
@@ -2296,6 +2299,12 @@ msgstr "Sicurezza"
 
 msgid "See all"
 msgstr "Vedi tutto"
+
+msgid "Seed Word Restore"
+msgstr "Ripristino con le parole seed"
+
+msgid "Seed word restore"
+msgstr "Ripristina con le parole seed"
 
 msgid "Send"
 msgstr "Invia"
@@ -3416,6 +3425,9 @@ msgstr "Avviso: alcuni output erano al di sotto della soglia di consolidamento c
 msgid "Warning: {}"
 msgstr "Avviso: {}"
 
+msgid "Watch-Only xpub Import"
+msgstr "Importazione xpub di sola osservazione"
+
 msgid "Watch-only notice"
 msgstr "Avviso sul portafoglio in sola lettura"
 
@@ -3655,9 +3667,6 @@ msgstr "chiudi pannello"
 
 msgid "draft is stale"
 msgstr "bozza non aggiornata"
-
-msgid "dumpwallet file path"
-msgstr "Percorso file dumpwallet"
 
 msgid "e.g. main"
 msgstr "es. principale"
@@ -3935,6 +3944,9 @@ msgstr "Il resto ({} sats) è sotto la soglia dust e viene aggiunto alla commiss
 msgid "subnets"
 msgstr "subnet"
 
+msgid "the encrypted backup file Tools makes"
+msgstr "il file di backup cifrato creato da Strumenti"
+
 msgid "the name contains a control character"
 msgstr "il nome contiene un carattere di controllo"
 
@@ -3997,9 +4009,6 @@ msgstr "in attesa di conferma"
 
 msgid "waiting for confirmation time"
 msgstr "in attesa di conoscere l'ora della conferma"
-
-msgid "wallet.dat file path"
-msgstr "Percorso file wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "in sola lettura — mostra i saldi e non consente l'invio"
