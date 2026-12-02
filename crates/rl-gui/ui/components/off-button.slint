@@ -16,13 +16,21 @@ export component KitOffButton inherits Rectangle {
     in property<bool> disabled: false;
     // Why the button is off ("" = the form decides alone).
     in property<string> reason: "";
+    // P6-X159: the width to fill — `> 0px` takes it (Home passes the stretched
+    // slot's width); `0px` (the default) keeps the button's natural width
+    // (Send-page's Next, asset-detail, asset-create — unchanged).
+    in property<length> fill-width: 0px;
     callback clicked;
 
     // The pointer or the keyboard is on the greyed button.
     out property<bool> explaining: root.on-zone && root.reason != "";
     property<bool> on-zone: false;
 
-    width: b.width;
+    // P6-X159: filled — the root is the width the screen passed in (the
+    // stretched slot) and the button fills it; otherwise the component is
+    // exactly the button's natural width (Send-page's Next, asset-detail,
+    // asset-create — unchanged).
+    width: root.fill-width > 0px ? root.fill-width : b.width;
     height: b.height;
     forward-focus: b;
 
@@ -41,7 +49,12 @@ export component KitOffButton inherits Rectangle {
         }
     }
 
+    // The button. With `fill-width` it fills the root (the slot); without it the
+    // root is its natural width — the same geometry as the plain button.
     b := KitButton {
+        x: 0;
+        y: 0;
+        fill-width: root.fill-width;
         text: root.text;
         disabled: root.disabled || root.reason != "";
         clicked => {

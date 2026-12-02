@@ -1,0 +1,12 @@
+# P6-X159: Home's Send is greyed during the first scan and says why (v1, GUI).
+# Owns: home.slint (send-btn → KitOffButton + send-tip + global property + stretched slots),
+# off-button.slint (fill-width so a KitOffButton fills a stretched slot),
+# button.slint (fill-width so a KitButton fills a stretched slot — opt-in, default 0px),
+# vm/mod.rs (sync_first_scan + write_home write Home.send-off-reason),
+# ui_home.rs (the three card tests).
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/off-button.slint
+crates/rl-gui/ui/screens/home.slint
+RETRY-NOTES-p6-x159.md

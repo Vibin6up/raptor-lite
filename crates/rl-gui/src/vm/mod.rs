@@ -8979,6 +8979,12 @@ impl AppVm {
                 self.issue_history(ctx, None);
             }
         }
+        // P6-X159 (the owner, 12-01): Home's Send is greyed while the first
+        // scan runs and says why on hover (Core's own sentence, already in
+        // all 25 languages — messages).
+        self.app
+            .global::<HomeGlobal>()
+            .set_send_off_reason(messages::while_first_scan(on, messages::FIRST_SCAN_PENDING));
         if let Some(send_vm) = &self.send_vm {
             send_vm
                 .lock()
@@ -9029,6 +9035,15 @@ impl AppVm {
         // the VM keeps a test-seam value the app never overrides.
         self.home.set_scan_state(rl_core::spv::spv_scan_state());
         home::sync_to_global(&self.app, &self.home, home::unix_now());
+        // P6-X159: a wallet that opens mid-scan shows the grey Send at once —
+        // every Home sync re-derives the reason from the flag `sync_first_scan`
+        // reads (otherwise a fresh window's "" would win until the next tick).
+        self.app
+            .global::<HomeGlobal>()
+            .set_send_off_reason(messages::while_first_scan(
+                self.first_scan,
+                messages::FIRST_SCAN_PENDING,
+            ));
     }
 
     /// The routes that show the Send form's state (the form and its review

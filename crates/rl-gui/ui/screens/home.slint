@@ -19,7 +19,7 @@ import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
 import { KitAmountFit } from "../components/amount-fit.slint"; // P6-X133
-import { KitHoverZone, KitHoverTip } from "../components/kit.slint"; // P6-X71: balance tips
+import { KitHoverTip, KitHoverZone, KitOffButton } from "../components/kit.slint"; // P6-X71: balance tips; P6-X159: the greyed Send
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
@@ -113,6 +113,11 @@ export global Home {
     callback scan-notice-closed();
     // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityRow]> rows;
+    // P6-X159 (the owner, 12-01): why Home's Send is greyed while the
+    // wallet's first scan runs (Core's own sentence,
+    // messages::FIRST_SCAN_PENDING — already in all 25 languages);
+    // "" = Send works.
+    in property<string> send-off-reason: "";
     // Fired by the Send / Receive buttons (forward navigation — the VM pushes
     // Screen::Send / Screen::Receive; Escape pops back here).
     callback send-requested;
@@ -802,23 +807,37 @@ export component HomeScreen inherits Rectangle {
                 // P6-UI2c: Receive is the SECONDARY action (surface + outline —
                 // the kit's button contract) while Send stays primary: paying out
                 // is the wallet's main job; receiving is a lookup.
+                // P6-X159 (the owner, 12-01): while the wallet's first scan runs
+                // Send is a KitOffButton — greyed, unpressable, and its hover (or
+                // keyboard focus) says why (`send-off-reason`, drawn by the
+                // screen's `send-tip`). `fill-width` keeps the stretched slot:
+                // Send and Receive stay equal-width on the same row.
                 actions := HorizontalLayout {
                     spacing: Theme.s3;
 
-                    send-btn := KitButton {
-                        text: @tr("Send");
+                    send-slot := Rectangle {
                         horizontal-stretch: 1;
-                        clicked => {
-                            Home.send-requested();
+                        height: Theme.control-h;
+                        send-btn := KitOffButton {
+                            text: @tr("Send");
+                            fill-width: parent.width;
+                            reason: Home.send-off-reason;
+                            clicked => {
+                                Home.send-requested();
+                            }
                         }
                     }
 
-                    receive-btn := KitButton {
-                        text: @tr("Receive");
-                        secondary: true;
+                    receive-slot := Rectangle {
                         horizontal-stretch: 1;
-                        clicked => {
-                            Home.receive-requested();
+                        height: Theme.control-h;
+                        receive-btn := KitButton {
+                            text: @tr("Receive");
+                            secondary: true;
+                            fill-width: parent.width;
+                            clicked => {
+                                Home.receive-requested();
+                            }
                         }
                     }
                 }
@@ -1006,6 +1025,19 @@ export component HomeScreen inherits Rectangle {
         text: self.at-row >= 0 ? Home.rows[self.at-row].badge-tip : "";
         row-txid: self.at-row >= 0 ? Home.rows[self.at-row].txid : "";
         rows-top: rows-col.absolute-position.y;
+        area-width: root.width;
+        area-height: root.height;
+    }
+    // P6-X159 (the owner, 12-01): why Send is greyed while the first scan
+    // runs, on its hover or keyboard focus (drawn last, the send.slint
+    // pattern for next-b).
+    send-tip := KitHoverTip {
+        text: Home.send-off-reason;
+        shown: send-btn.explaining;
+        anchor-x: send-btn.absolute-position.x - root.absolute-position.x;
+        anchor-y: send-btn.absolute-position.y - root.absolute-position.y;
+        anchor-width: send-btn.width;
+        anchor-height: send-btn.height;
         area-width: root.width;
         area-height: root.height;
     }

@@ -18,6 +18,10 @@ export component KitButton inherits FocusScope {
     // read as an accent call-to-action next to a primary button. The disabled
     // look is unchanged (surface fill, border, muted label).
     in property<bool> secondary: false;
+    // P6-X159: the width to fill — `> 0px` takes it (the screen passes the
+    // stretched slot's width); `0px` (the default) keeps the label's natural
+    // width, so every existing call site is unchanged.
+    in property<length> fill-width: 0px;
     callback clicked;
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
@@ -31,8 +35,9 @@ export component KitButton inherits FocusScope {
     out property<bool> focus-ring-shown: focus-ring.visible;
 
     // P6-UI1: 16 px on each side of a centred label (it sat 16 left / 32 right), never
-    // narrower than `control-min-w`; `control-h` high.
-    width: max(label.width + Theme.s6, Theme.control-min-w);
+    // narrower than `control-min-w`; `control-h` high. P6-X159: with `fill-width` set
+    // it takes that width instead (a stretched slot), still `control-h` high.
+    width: root.fill-width > 0px ? root.fill-width : max(label.width + Theme.s6, Theme.control-min-w);
     height: Theme.control-h;
     // P6-X24-R: Slint 1.18.1's FocusScope drops its FocusOut while it is
     // disabled (i-slint-core items/input_items.rs), so a button disabled

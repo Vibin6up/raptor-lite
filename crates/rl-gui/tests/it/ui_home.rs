@@ -3587,3 +3587,194 @@ mod p6_x118_scan_notice {
         }
     }
 }
+
+/// P6-X159 (the owner, 12-01): while the wallet's first scan runs, Home's
+/// Send is greyed — a `KitOffButton` that cannot be pressed — and its hover
+/// (or keyboard focus) says why in a tip; with the scan through the same
+/// button opens Send again, and Send and Receive keep their sizes in both
+/// states. Node-less: the seam stands in for Core's process-wide flag and
+/// the 200 ms tick (`on_auto_lock_tick`) reads it, like ui_assets' X153 test.
+mod p6_x159_first_scan_send {
+    use super::*;
+    use crate::support::input::click_disabled;
+
+    // Core's own sentence (messages::FIRST_SCAN_PENDING, P6-X77-f1) — the
+    // send.rs test pins the constant to Core's words, so no new text here.
+    const SAY: &str = "The wallet is still syncing. You can send once it is synced.";
+
+    /// The seam + the tick that reads it (the ui_assets pattern), then the
+    /// window settles.
+    fn scan(vm: &Rc<Mutex<AppVm>>, first: bool) {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_first_scan_seam(Some(first));
+        v.on_auto_lock_tick();
+        drop(v);
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+    }
+
+    /// The hover zone (content-info): the Tab stop the greyed button is not;
+    /// its accessible label is the sentence.
+    fn zone(app: &Rc<rl_gui::App>) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(app.as_ref(), SAY)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::ContentInfo))
+    }
+
+    /// The tip box (text): shown while the pointer or the keyboard is on the
+    /// greyed button.
+    fn tip(app: &Rc<rl_gui::App>) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(app.as_ref(), SAY)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+    }
+
+    fn send_button(app: &Rc<rl_gui::App>) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Send")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("the Send button"))
+    }
+
+    #[test]
+    fn home_send_is_greyed_and_says_why_while_the_first_scan_runs() {
+        let (app, vm) = app_on_home();
+        assert!(
+            send_button(&app).accessible_enabled().unwrap_or(false),
+            "on before"
+        );
+        assert!(zone(&app).is_none(), "no hover zone without a reason");
+
+        scan(&vm, true);
+
+        // Greyed: the button takes no click and reports disabled.
+        assert!(
+            !send_button(&app).accessible_enabled().unwrap_or(true),
+            "Send is greyed"
+        );
+        // Its hover zone carries the sentence as its accessible label.
+        assert!(zone(&app).is_some(), "the hover zone carries the sentence");
+
+        // Hovering it shows the tip (the 300 ms delay through the mock clock).
+        let (at, size) = (
+            send_button(&app).absolute_position(),
+            send_button(&app).size(),
+        );
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(
+                at.x + size.width / 2.0,
+                at.y + size.height / 2.0,
+            ),
+        });
+        for _ in 0..4 {
+            mock_elapsed_time(Duration::from_millis(200));
+        }
+        assert!(tip(&app).is_some(), "the hover shows the tip");
+
+        // Keyboard focus says the same (the zone is the Tab stop — the
+        // home_balance_tips_follow_the_keyboard pattern; only this tip carries
+        // the sentence, so the Tab loop stops at the right stop).
+        app.window().dispatch_event(WindowEvent::PointerExited);
+        mock_elapsed_time(Duration::from_millis(310));
+        assert!(tip(&app).is_none(), "the pointer left: the tip goes");
+        for _ in 0..40 {
+            press_key(app.as_ref(), Key::Tab);
+            mock_elapsed_time(Duration::from_millis(310));
+            if tip(&app).is_some() {
+                break;
+            }
+        }
+        assert!(tip(&app).is_some(), "the keyboard focus shows the tip too");
+
+        // Pressing the greyed button does nothing: Home stays.
+        click_disabled(app.as_ref(), &send_button(&app));
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Home.discriminant(),
+            "still Home"
+        );
+        assert_eq!(vm.lock().expect("vm lock").route(), Screen::Home);
+    }
+
+    #[test]
+    fn home_send_opens_send_again_once_the_first_scan_is_through() {
+        let (app, vm) = app_on_home();
+        scan(&vm, true);
+        assert!(
+            !send_button(&app).accessible_enabled().unwrap_or(true),
+            "greyed while the scan runs"
+        );
+
+        scan(&vm, false);
+
+        assert!(
+            send_button(&app).accessible_enabled().unwrap_or(false),
+            "Send is back"
+        );
+        assert!(zone(&app).is_none(), "no hover zone without a reason");
+        assert!(tip(&app).is_none(), "no tip");
+
+        // And pressing it opens Send (the X153 page keeps its own greyed
+        // Next until the same flag clears it).
+        send_button(&app).mock_single_click(PointerEventButton::Left);
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Send.discriminant(),
+            "Send opens"
+        );
+        assert_eq!(vm.lock().expect("vm lock").route(), Screen::Send);
+    }
+
+    #[test]
+    fn home_send_and_receive_keep_their_sizes_in_both_states() {
+        for first in [true, false] {
+            let (app, vm) = app_on_home();
+            scan(&vm, first);
+            for (w, h) in [(480.0_f32, 360.0_f32), (1024.0_f32, 700.0_f32)] {
+                app.window()
+                    .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                        width: w,
+                        height: h,
+                    }));
+                for _ in 0..8 {
+                    slint::platform::update_timers_and_animations();
+                }
+                let at = |id: &str| {
+                    let e = ElementHandle::find_by_element_id(app.as_ref(), id)
+                        .next()
+                        .unwrap_or_else(|| panic!("{w}x{h} first={first}: {id} renders"));
+                    (e.absolute_position(), e.size())
+                };
+                let (sp, ss) = at("HomeScreen::send-btn");
+                let (rp, rs) = at("HomeScreen::receive-btn");
+                assert!(
+                    (ss.width - rs.width).abs() < 0.5,
+                    "{w}x{h} first={first}: the same width ({:.1} vs {:.1})",
+                    ss.width,
+                    rs.width
+                );
+                assert!(
+                    (ss.height - rs.height).abs() < 0.5,
+                    "{w}x{h} first={first}: the same height"
+                );
+                assert!(
+                    (sp.y - rp.y).abs() < 0.5,
+                    "{w}x{h} first={first}: the same row"
+                );
+                // Both stay inside the page column, at its padding (Theme.s4).
+                let (cp, cs) = at("HomeScreen::page-col");
+                let pad = 16.0;
+                for (name, p, s) in [("send", sp, ss), ("receive", rp, rs)] {
+                    assert!(
+                        p.x >= cp.x + pad - 0.5 && p.x + s.width <= cp.x + cs.width - pad + 0.5,
+                        "{w}x{h} first={first}: {name} inside the column: {p:?} {s:?} col {cp:?} {cs:?}"
+                    );
+                }
+            }
+        }
+    }
+}
