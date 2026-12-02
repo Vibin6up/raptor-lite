@@ -308,6 +308,16 @@ pub fn key(app: &Rc<rl_gui::App>, k: Key) {
         .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
 }
 
+/// A stand-in for the system file dialog's answer (P6-X165): the picked path
+/// lands in `OnboardingImport.dump-path`, as the dialog's callback writes it
+/// (P6-X145). Here because click-rule 2 allows global writes only in helper
+/// modules; there is no element to click for a native dialog.
+#[allow(dead_code)]
+pub fn answer_file_dialog(app: &rl_gui::App, path: &str) {
+    app.global::<rl_gui::OnboardingImport>()
+        .set_dump_path(slint::SharedString::from(path));
+}
+
 /// An element by its accessible label (the headless send tests' `find`).
 pub fn find(app: &rl_gui::App, label: &str) -> ElementHandle {
     ElementHandle::find_by_accessible_label(app, label)

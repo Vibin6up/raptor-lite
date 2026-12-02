@@ -308,7 +308,7 @@ fn the_other_import_row_starts_its_own_form() {
     by_label(app.as_ref(), "Wallet name", AccessibleRole::TextInput).set_accessible_value("main");
     // The dump path's only way in now: the dialog's answer (the field is
     // gone; its write into the global is the P6-X145 path).
-    g.set_dump_path(slint::SharedString::from("/tmp/dump.txt"));
+    crate::support::answer_file_dialog(&app, "/tmp/dump.txt");
     pump();
     vm.lock().unwrap().onboarding_import_mut().mode_selected(0);
     back();

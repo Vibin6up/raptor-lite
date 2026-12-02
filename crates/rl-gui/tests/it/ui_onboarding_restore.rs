@@ -1776,9 +1776,11 @@ fn restore_form_cancel_returns_to_welcome_and_clears_the_fields() {
         v.start();
     }
     vm::wire(&app, &vm);
-    vm.lock()
-        .expect("vm lock")
-        .navigate(Screen::OnboardingRestore);
+    // Welcome -> Restore by a real click (click-rule 2: no vm.navigate).
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Seed word restore")
+        .next()
+        .expect("the Seed word restore button")
+        .mock_single_click(PointerEventButton::Left);
     flush();
     assert_eq!(
         app.get_route_mirror(),

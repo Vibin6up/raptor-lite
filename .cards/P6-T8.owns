@@ -132,6 +132,7 @@ crates/rl-gui/tests/it/ui_onboarding_restore.rs
 crates/rl-gui/tests/it/ui_scrollbars_main.rs
 crates/rl-gui/tests/it/ui_scrollbars_settings.rs
 crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/support/mod.rs
 crates/rl-gui/tests/ui_onboarding_live.rs
 crates/rl-gui/ui/app.slint
 crates/rl-gui/ui/components/button.slint
