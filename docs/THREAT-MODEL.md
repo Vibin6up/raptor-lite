@@ -175,7 +175,7 @@ could have been mined in, and after a scan the full blocks of the scan range
 that can hold one are read too (`plan_hidden_catchup`,
 `crates/rl-core/src/spv.rs`). On mainnet (owner decision 2026-11-29) those are
 the blocks of a built-in list, `crates/rl-core/src/hidden_heights_mainnet.bin`
-(2,637 blocks up to `LIST_END` = 1,482,000, built from Core's block files by
+(2,638 blocks up to `LIST_END` = 1,484,000, built from Core's block files by
 `cargo xtask hidden-list`; a test pins its SHA-256), and every block above
 `LIST_END`. The list only says what to read: each block is proved against the
 stored header, so a wrong list cannot add a transaction; one that leaves a

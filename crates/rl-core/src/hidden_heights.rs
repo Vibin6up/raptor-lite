@@ -10,7 +10,7 @@
 use std::sync::{Arc, OnceLock};
 
 /// The list is complete up to this height.
-pub const LIST_END: u64 = 1_482_000;
+pub const LIST_END: u64 = 1_484_000;
 
 /// The heights as LEB128 deltas, the first from 0.
 static MAINNET: &[u8] = include_bytes!("hidden_heights_mainnet.bin");
@@ -111,9 +111,9 @@ mod tests {
     #[test]
     fn the_mainnet_list_decodes() {
         let heights = decode(MAINNET, LIST_END).unwrap();
-        assert_eq!(heights.len(), 2_637);
+        assert_eq!(heights.len(), 2_638);
         assert_eq!(heights.first(), Some(&420_421));
-        assert_eq!(heights.last(), Some(&1_466_251));
+        assert_eq!(heights.last(), Some(&1_482_008));
         assert!(heights.windows(2).all(|w| w[0] < w[1]));
         let sha: String = rl_primitives::hash::sha256(MAINNET)
             .iter()
@@ -121,10 +121,10 @@ mod tests {
             .collect();
         assert_eq!(
             sha,
-            "ec4581fe5a235ab6984476dd1a01892c88e2b7ba73ca113fd6f5038a70f6237c"
+            "630530efc4ec959584e1171d6a15caf01d98590194e2ffe963db40b133392743"
         );
         let list = HiddenList::mainnet();
-        assert_eq!((list.len(), list.end()), (2_637, LIST_END));
+        assert_eq!((list.len(), list.end()), (2_638, LIST_END));
         assert_eq!(list.listed(0, LIST_END), heights);
     }
 
