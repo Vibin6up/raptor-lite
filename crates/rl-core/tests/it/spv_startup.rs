@@ -352,6 +352,7 @@ impl WalletWatch for WatchedWallet {
         Ok(WatchSet {
             hash160s: vec![self.0],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -1573,6 +1574,7 @@ impl WalletWatch for EdgeWallet {
         Ok(WatchSet {
             hash160s: self.addrs[..n].to_vec(),
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -1604,6 +1606,7 @@ impl WalletWatch for UnboundedWallet {
         Ok(WatchSet {
             hash160s: self.inner.lock().unwrap().clone(),
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -1684,6 +1687,7 @@ fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
     // only (the fixture wallet's pre-growth state).
     .with_watch(WatchSet {
         hash160s: vec![a],
+        keyed: Default::default(),
         ..Default::default()
     });
 
@@ -1784,6 +1788,7 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
     // only (the fixture wallet's pre-growth state).
     .with_watch(WatchSet {
         hash160s: vec![x],
+        keyed: Default::default(),
         ..Default::default()
     });
 

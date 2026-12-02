@@ -492,6 +492,7 @@ impl Rig {
         let rt = if attached {
             rt.with_watch(WatchSet {
                 hash160s: vec![PAYEE],
+                keyed: Default::default(),
                 ..Default::default()
             })
         } else {
@@ -861,6 +862,7 @@ impl WalletWatch for BookWallet {
             return Ok(WatchSet {
                 hash160s: self.hashes.lock().unwrap().clone(),
                 outpoints: Ledger::watched_outpoints_on(ledger.db().conn()).unwrap(),
+                keyed: Default::default(),
                 pubkeys: self.pubkeys.lock().unwrap().clone(),
             });
         }
@@ -882,6 +884,7 @@ impl WalletWatch for BookWallet {
         Ok(WatchSet {
             hash160s: self.hashes.lock().unwrap().clone(),
             outpoints,
+            keyed: Default::default(),
             pubkeys: self.pubkeys.lock().unwrap().clone(),
         })
     }
@@ -1017,6 +1020,7 @@ fn x107_what_a_switched_session_passed_is_found_by_the_recheck() {
         rig.txs(&[(5, &coin, false), (18, &spend, false), (19, &far, false)]);
         let first = WatchSet {
             hash160s: vec![PAYEE],
+            keyed: Default::default(),
             ..WatchSet::default()
         };
         *rig.side.x69e.session1.lock().unwrap() = Some((20, first));

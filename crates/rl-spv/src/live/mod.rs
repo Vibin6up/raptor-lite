@@ -5043,9 +5043,18 @@ impl LiveNet {
         let outer_o: std::collections::HashSet<&rl_primitives::tx::OutPoint> =
             outer.outpoints.iter().collect();
         let outer_p: HashSet<&[u8]> = outer.pubkeys.iter().map(Vec::as_slice).collect();
+        let outer_k: std::collections::HashSet<&rl_primitives::tx::OutPoint> =
+            outer.keyed.iter().collect();
         inner.hash160s.iter().all(|h| outer_h.contains(h))
             && inner.outpoints.iter().all(|o| outer_o.contains(o))
             && inner.pubkeys.iter().all(|p| outer_p.contains(p.as_slice()))
+            // P6-X168: an outpoint inner left out of its filters must be
+            // left out of outer's too — its spend is caught by a pubkey
+            // only while outer still pushes that pubkey (the clause above
+            // keeps it). A watch that drops the pubkey keeps the
+            // outpoint in its filters instead, so it never leaves this
+            // check unbalanced.
+            && inner.keyed.iter().all(|o| outer_k.contains(o))
     }
 
     /// P6-X157-f1: a fork the header store followed since the session's last
@@ -9199,6 +9208,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let peers: Vec<Box<dyn ScanPeer>> = vec![
@@ -9511,6 +9521,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![watch_h],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let loads = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9581,6 +9592,7 @@ mod tests {
                         txid: Hash256::from_stored([42u8; 32]),
                         vout: 0,
                     }],
+                    keyed: Default::default(),
                     pubkeys: Vec::new(),
                 };
                 sess.scanner.extend_watch(&grown).unwrap();
@@ -9685,6 +9697,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![watch_h],
             outpoints: vec![rx_outpoint],
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let loads = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9829,6 +9842,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![watch_h],
             outpoints: vec![rx1_op],
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let loads = std::sync::Arc::new(AtomicUsize::new(0));
@@ -9958,6 +9972,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let flag = Arc::new(AtomicBool::new(false));
@@ -10005,6 +10020,7 @@ mod tests {
             watch: WatchSet {
                 hash160s: vec![Hash160::from_stored([9u8; 20])],
                 outpoints: Vec::new(),
+                keyed: Default::default(),
                 pubkeys: Vec::new(),
             },
             batch_base: 1,
@@ -10114,6 +10130,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let net = LiveNet::new(
@@ -10329,6 +10346,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![Hash160::from_stored([9u8; 20])],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let net = LiveNet::new(
@@ -11016,6 +11034,7 @@ mod tests {
                 watch: WatchSet {
                     hash160s: vec![mine],
                     outpoints: Vec::new(),
+                    keyed: Default::default(),
                     pubkeys: key.map(|k| vec![k.to_vec()]).unwrap_or_default(),
                 },
                 paces,
@@ -13061,6 +13080,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![h],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: vec![key.clone()],
         };
         let log = OrderLog::default();
@@ -13088,6 +13108,7 @@ mod tests {
         let grown = WatchSet {
             hash160s: vec![h, h2],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: vec![key.clone(), key2.clone()],
         };
         log.adds.lock().unwrap().clear();
@@ -13129,6 +13150,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![h],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: vec![key.clone()],
         };
         let log = OrderLog::default();
@@ -13198,6 +13220,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![h],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: vec![key.clone()],
         };
         let log = OrderLog::default();
@@ -13283,6 +13306,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![h],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: vec![key.clone()],
         };
         let session = |dir: &Path| {
@@ -13363,6 +13387,7 @@ mod tests {
         let watch = WatchSet {
             hash160s: vec![h],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: vec![key.clone()],
         };
         // The first window: MAX_INFLIGHT_BATCHES ranges of BATCH_SIZE.

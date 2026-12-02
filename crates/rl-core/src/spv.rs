@@ -4269,8 +4269,9 @@ impl SpvRuntime {
             eprintln!("scan: check resumed at {from}");
         } else {
             eprintln!(
-                "scan: checking for spent coins {from}..{to} ({} coins)",
-                self.watch.outpoints.len()
+                "scan: checking for spent coins {from}..{to} ({} coins, {} in the filters)",
+                self.watch.outpoints.len(),
+                self.watch.outpoints.len() - self.watch.keyed.len()
             );
         }
         set_scan_state(ScanState::Recheck);
@@ -10173,6 +10174,113 @@ const WATCH_KEY_SQL: &str = "SELECT (SELECT value FROM settings WHERE key = ?1),
 /// v12; NULL until the row's first write by a v12 build).
 const IMPORTED_ROWS_SQL: &str = "SELECT address, pubkey FROM addresses WHERE account = ?1";
 
+/// P6-X168 fallback (a keyed-address set bigger than [`KEYED_IN_CAP`]):
+/// the watched coins (the same two sets [`Ledger::watched_outpoints_on`]
+/// reads, so the same v10/v11 indexes serve them) with their `address`
+/// column, so the build can mark the outpoints whose payee's pubkey is
+/// already in the filters (P2PKH coins — a spend pushes that pubkey, so
+/// the filter catches it without the outpoint element). One pass per set;
+/// the row's `address` is matched as a base58 string against the build's
+/// keyed addresses. Fetches a row per coin — used only when the IN-list
+/// statement cannot carry the key set.
+const WATCHED_COIN_ADDR_SQL: &str =
+    "SELECT txid, vout, address FROM utxos WHERE spent_by_txid IS NULL";
+const WATCHED_SPENT_COIN_ADDR_SQL: &str = "SELECT u.txid, u.vout, u.address FROM transactions t CROSS JOIN utxos u ON u.spent_by_txid = t.txid AND u.spent_by_txid IS NOT NULL WHERE t.status != 'Final'";
+
+/// [`watch_set`]'s keyed-classification IN list stops at this many
+/// addresses (one statement carries the whole list inlined; ~36 bytes
+/// each keeps the SQL under SQLite's length limit with room to spare).
+/// Above it, the per-coin address read above is used instead.
+const KEYED_IN_CAP: usize = 25_000;
+
+/// [`watch_set`]'s keyed classification: the outpoints of the coins paid to
+/// an address in `keyed_addrs` (the base58 display of a P2PKH address whose
+/// pubkey this build pushes — its spend pushes that pubkey in its scriptSig
+/// and Core's matcher tests every scriptSig push, so a peer delivers the
+/// spend without the outpoint element; P6-X168). The coins are the SAME two
+/// sets [`Ledger::watched_outpoints_on`] reads (the unspent, plus the spent
+/// ones whose spending tx is not `Final` yet — P6-M5), so the result is
+/// always a subset of the match set.
+///
+/// At most `cap` addresses classify in ONE statement (the scan probes the
+/// IN list per row; base58 cannot inject a quote — its alphabet is
+/// [1-9A-HJ-NP-Za-km-z]). Above it, the coins' addresses are read (rows
+/// fetched per coin) and classified in Rust: a 130k-coin build would pay
+/// ~120 ms for that read on top of this build, so the cap keeps the common
+/// case on the scan.
+fn classify_keyed(
+    db: &WalletDb,
+    keyed_addrs: &HashSet<String>,
+    cap: usize,
+    keyed: &mut HashSet<OutPoint>,
+) -> Result<(), SpvError> {
+    if keyed_addrs.len() <= cap {
+        bump(|c| c.stmts_prepared += 1);
+        let sql = format!(
+            "SELECT txid, vout FROM utxos WHERE (spent_by_txid IS NULL \
+             OR spent_by_txid IN (SELECT txid FROM transactions \
+             WHERE status != 'Final')) AND address IN ({})",
+            keyed_addrs
+                .iter()
+                .map(|a| format!("'{a}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let mut stmt = db
+            .conn()
+            .prepare_cached(&sql)
+            .map_err(|e| SpvError::Watch(e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                [],
+                // The 32-byte array copies the blob onto the stack
+                // (no per-row heap allocation; a 130k-coin build
+                // materialises every row here) and fails on any
+                // other length.
+                |r| Ok((r.get::<_, [u8; 32]>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .map_err(|e| SpvError::Watch(e.to_string()))?;
+        for row in rows {
+            let (bytes, vout) = row.map_err(|e| SpvError::Watch(e.to_string()))?;
+            keyed.insert(OutPoint {
+                txid: Hash256::from_stored(bytes),
+                vout: vout as u32,
+            });
+        }
+    } else {
+        // A key set too big for one IN list: read the coins' addresses
+        // (rows fetched per coin) and classify in Rust.
+        bump(|c| c.stmts_prepared += 2);
+        for sql in [WATCHED_COIN_ADDR_SQL, WATCHED_SPENT_COIN_ADDR_SQL] {
+            let mut stmt = cached(db.conn(), sql).map_err(|e| SpvError::Watch(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| SpvError::Watch(e.to_string()))?;
+            for row in rows {
+                let (txid, vout, addr) = row.map_err(|e| SpvError::Watch(e.to_string()))?;
+                let bytes: [u8; 32] = txid
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| SpvError::Watch("utxos.txid is not 32 bytes".to_string()))?;
+                let op = OutPoint {
+                    txid: Hash256::from_stored(bytes),
+                    vout: vout as u32,
+                };
+                if keyed_addrs.contains(&addr) {
+                    keyed.insert(op);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read [`WatchKey`] off the runtime: one cached statement on its open
 /// wallet connection, no build.
 fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
@@ -10344,8 +10452,8 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         // P6-V41a (finding 057 item 3): the ledger rows through the
         // runtime's open connection — no second `Ledger` (a fresh
         // connection, the migrations check, a WAL checkpoint) per build.
-        // Two statements (P6-X152: indexes alone serve both, the coins' rows
-        // are not read).
+        // Two statements (P6-X152: the two partial indexes serve the two
+        // sets; the coins' rows are not read — that property stays).
         bump(|c| c.stmts_prepared += 2);
         // P6-M5 (the owner's 11-21 Windows test): a spent coin stays
         // watched until the tx that spends it is Final. A send with
@@ -10358,6 +10466,27 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         let coins =
             Ledger::watched_outpoints_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
         ws.outpoints.extend(coins);
+        //
+        // P6-X168: the outpoints the filters may leave out (`keyed`) are
+        // the coins paid to a P2PKH address whose pubkey this same build
+        // pushes into the filters — a spend of such a coin pushes that
+        // pubkey in its scriptSig and Core's matcher tests every scriptSig
+        // push, so a peer delivers the spend without the outpoint element.
+        // That is what keeps a 128k-coin restore under the BIP37 filter
+        // cap (the owner's big-wallet run, 12-02). A coin on a P2SH
+        // address, or on an imported row whose pubkey is NULL, keeps its
+        // outpoint. The address set is built once from this build's
+        // pubkeys (base58 display; no per-coin decode), and the coins
+        // are classified against it in one statement — the read above
+        // stays index-only (P6-X152).
+        let keyed_addrs: HashSet<String> = ws
+            .pubkeys
+            .iter()
+            .map(|pk| Address::p2pkh(Hash160::from_stored(hash160(pk))).display(&rt.params))
+            .collect();
+        if !keyed_addrs.is_empty() {
+            classify_keyed(db, &keyed_addrs, KEYED_IN_CAP, &mut ws.keyed)?;
+        }
     }
     Ok(ws)
 }
@@ -12580,6 +12709,311 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// P6-X168: `watch_set` marks only the outpoints the filters may leave
+    /// out — a coin on a P2PKH address whose pubkey the build pushes (the
+    /// derived coin); not a coin on an imported row whose pubkey is NULL,
+    /// and not a coin on a P2SH address. The match set keeps all three.
+    #[test]
+    fn x168_watch_set_keys_only_p2pkh_coins_with_a_pubkey_in_the_build() {
+        let dir = std::env::temp_dir().join(format!("p6x168-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test dir creates");
+        let wallets_dir = dir.join("wallets");
+        let net = Params::REGTEST;
+        let path = dir.join("wallet.sqlite");
+        let ledger = Ledger::create(&path, net).expect("ledger creates");
+
+        // The derived coin's address: index 0 of the gap window, its pubkey
+        // known to the build through `watch_only`.
+        let kc = rl_wallet::keys::Keychain::from_seed(&[0u8; 64], &net).expect("keychain");
+        let wo = rl_wallet::keys::WatchOnly::from_xpub(
+            &kc.xpub_for_account(0).expect("xpub").to_string(),
+            0,
+            &net,
+        )
+        .expect("watch-only imports");
+        let pk = wo.derive_pub_key(false, 0).expect("derive").public_key;
+        let derived_h = Hash160::from_stored(rl_primitives::hash::hash160(&pk.serialize()));
+        let derived_addr = rl_primitives::address::Address::p2pkh(derived_h).display(&net);
+
+        // An imported P2PKH row written before v12: its `pubkey` column is
+        // NULL, so the build has no pubkey for the address.
+        let imported_h = Hash160::from_stored([0xab; 20]);
+        let imported_addr = rl_primitives::address::Address::p2pkh(imported_h).display(&net);
+        // An imported P2SH row: no P2PKH payee at all.
+        let p2sh_addr =
+            rl_primitives::address::Address::p2sh(Hash160::from_stored([0xcd; 20])).display(&net);
+
+        let conn = ledger.db().conn();
+        conn.execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (?1, 0, 100, ?2)",
+            rusqlite::params![IMPORTED_ACCOUNT as i64, &imported_addr],
+        )
+        .expect("imported P2PKH row inserts");
+        conn.execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (?1, 0, 101, ?2)",
+            rusqlite::params![IMPORTED_ACCOUNT as i64, &p2sh_addr],
+        )
+        .expect("imported P2SH row inserts");
+        // One unspent coin on each address.
+        for (i, addr) in [
+            derived_addr.clone(),
+            imported_addr.clone(),
+            p2sh_addr.clone(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut txid = [0u8; 32];
+            txid[..4].copy_from_slice(&((i + 1) as u32).to_le_bytes());
+            conn.execute(
+                "INSERT INTO utxos (txid, vout, address, amount_sat, status, flags, is_coinbase) VALUES (?1, 0, ?2, 1000, 'Confirmed', 0, 0)",
+                rusqlite::params![txid.to_vec(), addr],
+            )
+            .expect("coin books");
+        }
+        drop(ledger);
+
+        let cfg = crate::api::CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: Vec::new(),
+            paranoid: false,
+        };
+        let db = WalletDb::open(&path).expect("wallet db opens");
+        let rt = crate::wallet_runtime::CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.clone(),
+            wallets_dir,
+            Some(db),
+            Some("w".to_owned()),
+            Arc::new(EventBus::new(64)),
+        )
+        .expect("runtime assembles");
+        let mut rt = rt;
+        rt.watch_only = Some(wo);
+
+        let ws = watch_set(&rt).expect("watch set");
+        let coin = |i: u32| {
+            let mut t = [0u8; 32];
+            t[..4].copy_from_slice(&i.to_le_bytes());
+            OutPoint {
+                txid: Hash256::from_stored(t),
+                vout: 0,
+            }
+        };
+        let derived_coin = coin(1);
+        let imported_coin = coin(2);
+        let p2sh_coin = coin(3);
+        // The match set keeps every coin.
+        for c in [derived_coin, imported_coin, p2sh_coin] {
+            assert!(ws.outpoints.contains(&c), "match set keeps {c:?}");
+        }
+        assert!(
+            ws.keyed.contains(&derived_coin),
+            "a derived P2PKH coin (pubkey in the build) is keyed"
+        );
+        assert!(
+            !ws.keyed.contains(&imported_coin),
+            "an imported NULL-pubkey coin stays in the filters"
+        );
+        assert!(
+            !ws.keyed.contains(&p2sh_coin),
+            "a P2SH coin stays in the filters"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X168: the fallback classification (a key set above the IN-list
+    /// cap — `cap = 0` here) marks the SAME coins as the one-statement
+    /// path: the unspent coin on the keyed address AND the spent coin
+    /// whose spending tx is not `Final` yet (P6-M5); never the coin on
+    /// the other address.
+    #[test]
+    fn x168_keyed_classification_fallback_marks_the_same_coins() {
+        let dir = std::env::temp_dir().join(format!("p6x168-fb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test dir creates");
+        let net = Params::REGTEST;
+        let path = dir.join("wallet.sqlite");
+        let ledger = Ledger::create(&path, net).expect("ledger creates");
+
+        // One keyed address (its pubkey known to a build) and one other.
+        let kc = rl_wallet::keys::Keychain::from_seed(&[0u8; 64], &net).expect("keychain");
+        let wo = rl_wallet::keys::WatchOnly::from_xpub(
+            &kc.xpub_for_account(0).expect("xpub").to_string(),
+            0,
+            &net,
+        )
+        .expect("watch-only imports");
+        let pk = wo.derive_pub_key(false, 0).expect("derive").public_key;
+        let keyed_h = Hash160::from_stored(rl_primitives::hash::hash160(&pk.serialize()));
+        let keyed_addr = rl_primitives::address::Address::p2pkh(keyed_h).display(&net);
+        let other_addr =
+            rl_primitives::address::Address::p2pkh(Hash160::from_stored([0xef; 20])).display(&net);
+
+        let conn = ledger.db().conn();
+        let txid = |i: u32| {
+            let mut t = [0u8; 32];
+            t[..4].copy_from_slice(&i.to_le_bytes());
+            t
+        };
+        let coin = |i: u32, addr: &str| {
+            conn.execute(
+                "INSERT INTO utxos (txid, vout, address, amount_sat, status, flags, is_coinbase) \
+                 VALUES (?1, 0, ?2, 1000, 'Confirmed', 0, 0)",
+                rusqlite::params![txid(i).to_vec(), addr],
+            )
+            .expect("coin books");
+        };
+        coin(1, &keyed_addr); // unspent, keyed
+        coin(2, &other_addr); // unspent, not keyed
+        coin(3, &keyed_addr); // spent by a not-yet-Final tx, keyed
+        conn.execute(
+            "INSERT INTO transactions (txid, status, time) VALUES (?1, 'Pending', 0)",
+            rusqlite::params![txid(99).to_vec()],
+        )
+        .expect("spending tx books");
+        conn.execute(
+            "UPDATE utxos SET spent_by_txid = ?1 WHERE txid = ?2 AND vout = 0",
+            rusqlite::params![txid(99).to_vec(), txid(3).to_vec()],
+        )
+        .expect("coin spends");
+        drop(ledger);
+
+        let db = WalletDb::open(&path).expect("wallet db opens");
+        let keyed_addrs = std::collections::HashSet::from([keyed_addr.clone()]);
+        let mut fallback = std::collections::HashSet::new();
+        classify_keyed(&db, &keyed_addrs, 0, &mut fallback).expect("the fallback path classifies");
+        let mut in_list = std::collections::HashSet::new();
+        classify_keyed(&db, &keyed_addrs, 1, &mut in_list).expect("the IN-list path classifies");
+        assert_eq!(fallback, in_list, "both paths mark the same coins");
+
+        let op = |i: u32| OutPoint {
+            txid: Hash256::from_stored(txid(i)),
+            vout: 0,
+        };
+        assert!(fallback.contains(&op(1)), "the unspent keyed coin is keyed");
+        assert!(
+            fallback.contains(&op(3)),
+            "the not-yet-Final spent coin stays keyed (P6-M5)"
+        );
+        assert!(
+            !fallback.contains(&op(2)),
+            "the other address's coin stays in the filters"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X168 measurement (reported on the card, not a standing test): a
+    /// fresh `watch_set` build over a synthetic 130,000-coin ledger on
+    /// 2,000 keyed addresses, timed.
+    #[test]
+    fn x168_bench_watch_set_130k() {
+        use rl_primitives::hash::hash160;
+        let dir = std::env::temp_dir().join(format!("p6x168-bench-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test dir creates");
+        let wallets_dir = dir.join("wallets");
+        let net = Params::REGTEST;
+        let path = dir.join("wallet.sqlite");
+        const N_KEYS: u32 = 2000;
+        const N_COINS: u32 = 130_000;
+        let ledger = Ledger::create(&path, net).expect("ledger creates");
+        {
+            let conn = ledger.db().conn();
+            // 2,000 imported-account addresses, each with its `pubkey` column
+            // written (v12) so every one pushes a pubkey into the build —
+            // every coin below lands on a keyed address. The blobs are not
+            // real keys; the build only checks length and that the blob
+            // hashes to the row's address, which holds by construction.
+            let mut key_stmt = conn
+            .prepare_cached(
+                "INSERT INTO addresses (account, chain, derivation_index, address, pubkey) VALUES (?1, 0, ?2, ?3, ?4)",
+            )
+            .expect("key stmt prepares");
+            let mut addrs = Vec::with_capacity(N_KEYS as usize);
+            for i in 0..N_KEYS {
+                let ib = i.to_le_bytes();
+                let mut pk = vec![0x02];
+                for b in 0..32u8 {
+                    pk.push(
+                        ib[(b as usize) % 4]
+                            .wrapping_mul(b.wrapping_add(1))
+                            .wrapping_add(b)
+                            .wrapping_add(i as u8 % 7),
+                    );
+                }
+                let h = Hash160::from_stored(hash160(&pk));
+                let addr = rl_primitives::address::Address::p2pkh(h).display(&net);
+                key_stmt
+                    .execute(rusqlite::params![
+                        IMPORTED_ACCOUNT as i64,
+                        i as i64,
+                        &addr,
+                        &pk
+                    ])
+                    .expect("key row books");
+                addrs.push(addr);
+            }
+            let mut coin_stmt = conn
+            .prepare_cached(
+                "INSERT INTO utxos (txid, vout, address, amount_sat, status, flags, is_coinbase) VALUES (?1, 0, ?2, 1000, 'Confirmed', 0, 0)",
+            )
+            .expect("coin stmt prepares");
+            for i in 0..N_COINS {
+                let mut txid = [0u8; 32];
+                txid[..4].copy_from_slice(&i.to_le_bytes());
+                coin_stmt
+                    .execute(rusqlite::params![
+                        txid.to_vec(),
+                        &addrs[(i % N_KEYS) as usize]
+                    ])
+                    .expect("coin books");
+            }
+        }
+        let cfg = crate::api::CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: Vec::new(),
+            paranoid: false,
+        };
+        let db = WalletDb::open(&path).expect("wallet db opens");
+        let rt = crate::wallet_runtime::CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.clone(),
+            wallets_dir,
+            Some(db),
+            Some("w".to_owned()),
+            Arc::new(EventBus::new(64)),
+        )
+        .expect("runtime assembles");
+        let mut times = Vec::new();
+        let mut ws = WatchSet::default();
+        for _ in 0..5 {
+            let t0 = std::time::Instant::now();
+            ws = watch_set(&rt).expect("builds");
+            times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert_eq!(ws.outpoints.len(), N_COINS as usize);
+        assert_eq!(ws.keyed.len(), N_COINS as usize);
+        let mut sorted = times.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "X168-BENCH watch_set over {N_COINS} coins / {N_KEYS} keyed addresses: runs {times:?} ms; min {min:.1} ms",
+            min = sorted[0]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn diff_watch_reports_new_elements_only() {
         let h1 = Hash160::of(&[7u8; 20]);
@@ -12591,11 +13025,13 @@ pub(crate) mod tests {
         let before = WatchSet {
             hash160s: vec![h1],
             outpoints: vec![o],
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let after = WatchSet {
             hash160s: vec![h1, h2],
             outpoints: vec![o],
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let added = diff_watch(&before, &after);
@@ -12722,6 +13158,7 @@ pub(crate) mod tests {
                 Ok(WatchSet {
                     hash160s: vec![Hash160::of(&[9u8; 20])],
                     outpoints: Vec::new(),
+                    keyed: Default::default(),
                     pubkeys: Vec::new(),
                 })
             }
@@ -19317,6 +19754,7 @@ mod v41a_tests {
         let set = |hs: &[u8], os: &[u8]| WatchSet {
             hash160s: hs.iter().map(|n| h(*n)).collect(),
             outpoints: os.iter().map(|n| o(*n)).collect(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
         let have = set(&[1, 2, 3], &[10, 11, 12]);

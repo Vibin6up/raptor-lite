@@ -324,6 +324,7 @@ impl WalletWatch for Wallet {
         Ok(WatchSet {
             hash160s: self.window.lock().unwrap().clone(),
             outpoints,
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

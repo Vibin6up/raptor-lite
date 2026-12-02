@@ -1598,6 +1598,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // load.
         let mut watch = self.watch.clone();
         watch.outpoints = self.minted.clone();
+        // P6-X168: the replacement drops every other outpoint, so the
+        // keyed subset (always ⊆ `outpoints`) goes with them; the minted
+        // coins stay in the pass-2 filters (they are few, and a mid-pass
+        // mint may not leave until the next watch build — the next batch
+        // boundary).
+        watch.keyed.clear();
         tlog!(
             "TRACE second-pass lo={lo} hi={} minted={} outpoints={}",
             self.tip,
@@ -1955,7 +1961,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             }
             self.watch.outpoints.push(*o);
-            added.push(e.finish());
+            if new.keyed.contains(o) {
+                // P6-X168: a keyed outpoint is never sent — its pubkey
+                // is in this same growth (sent above like a hash160) or
+                // already in the filters, and it stays out of every
+                // later load in this session too (the spend is caught
+                // by the pubkey). A growth of keyed outpoints alone
+                // sends nothing and triggers no rescan: nothing its
+                // spend could have matched is missing from the old
+                // filters.
+                self.watch.keyed.insert(*o);
+            } else {
+                added.push(e.finish());
+            }
         }
         if added.is_empty() {
             return Ok(());

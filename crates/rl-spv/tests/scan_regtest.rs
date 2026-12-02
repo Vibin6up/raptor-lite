@@ -634,6 +634,7 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
             .map(|a| hash160_of(a))
             .collect::<Result<_, _>>()?,
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
 
@@ -911,6 +912,7 @@ fn scan_session_shares_one_inbound_channel() {
     let watch = WatchSet {
         hash160s: vec![hash160_of(&addr).expect("hash160 of the watched address")],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let mut scanner = Scanner::new(

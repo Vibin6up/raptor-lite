@@ -51,6 +51,7 @@ impl WalletWatch for WatchedWallet {
         Ok(WatchSet {
             hash160s: vec![self.0],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -73,6 +74,7 @@ impl WalletWatch for FlakyWatch {
         Ok(WatchSet {
             hash160s: vec![self.payee],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

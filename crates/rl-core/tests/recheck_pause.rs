@@ -54,6 +54,7 @@ impl WalletWatch for OneWallet {
         Ok(WatchSet {
             hash160s: vec![self.0],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -589,6 +590,7 @@ impl WalletWatch for BookWallet {
         Ok(WatchSet {
             hash160s: self.hashes.lock().unwrap().clone(),
             outpoints,
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -790,6 +792,7 @@ fn x107_a_pause_right_after_a_switch_keeps_what_the_session_passed() {
         let spend = pay(&FAR, outpoint(coin.txid()));
         let first = WatchSet {
             hash160s: vec![PAYEE],
+            keyed: Default::default(),
             ..WatchSet::default()
         };
         let (mut rt, db_path, _) = tx_fixture("x107-switch-pause", |base, watch| TxSide {

@@ -787,6 +787,7 @@ impl WalletWatch for ScriptedWallet {
         Ok(WatchSet {
             hash160s: self.window(),
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

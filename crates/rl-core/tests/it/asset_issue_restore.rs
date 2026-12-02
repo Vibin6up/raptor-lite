@@ -152,6 +152,7 @@ impl Session {
             .with_watch(WatchSet {
                 hash160s: vec![me],
                 outpoints: Vec::new(),
+                keyed: Default::default(),
                 pubkeys: Vec::new(),
             })
             .with_catchup_range(Some((0, top)));

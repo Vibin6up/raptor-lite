@@ -503,6 +503,7 @@ fn run_disagreement(seed: u64) -> (usize, bool, usize) {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
 
@@ -597,6 +598,7 @@ fn disagreement_warns_and_triggers_extra_pass() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -777,6 +779,7 @@ fn audit_catches_a_withhold_outside_the_defence_window() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored(ELEM)],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
 
@@ -925,6 +928,7 @@ fn audit_catch_fires(seed: u64) -> bool {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored(elem)],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let holder = rl_spv::bloom::policy::share_of(&PART_KEY, &elem, 3);
@@ -1001,6 +1005,7 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
     let watch = WatchSet {
         hash160s: hash160s.clone(),
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
 
@@ -1097,6 +1102,7 @@ fn fp_tx_for(seed: u64) -> Option<RawTx> {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let mut rng = StdRng::seed_from_u64(seed);
@@ -1158,6 +1164,7 @@ fn defence_false_positive_is_counted_not_warned() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([9u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -1253,6 +1260,7 @@ fn growth_filteradd_and_rescan() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([1u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -1273,6 +1281,7 @@ fn growth_filteradd_and_rescan() {
     let grown = WatchSet {
         hash160s: vec![Hash160::from_stored([4u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     scanner.extend_watch(&grown).unwrap();
@@ -1360,6 +1369,7 @@ fn reload_cadence_every_500_blocks() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([1u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let mut scanner = rl_spv::scan::Scanner::new(
@@ -1478,4 +1488,295 @@ fn a_p2pkh_script_cut_short_pays_nobody() {
     watch.hash160s.push(hash);
     let paid = watched_outpoint_values(&tx, &watch);
     assert_eq!(paid.iter().map(|o| o.vout).collect::<Vec<_>>(), [1]);
+}
+
+// --------------------------------------------------------------------
+// P6-X168 (the P6-M5 case): a keyed coin's spend is matched by its
+// scriptSig's pubkey push
+// --------------------------------------------------------------------
+
+/// The data pushes of a script (the standard push opcodes; a non-push
+/// opcode ends the walk — Core's relevance test probes pushes the same
+/// way it reads them).
+fn script_pushes(script: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < script.len() {
+        let op = script[i];
+        i += 1;
+        let (n, len_bytes) = match op {
+            0..=0x4b => (op as usize, 0),
+            0x4c => (1, 1),
+            0x4d => (2, 1),
+            0x4e => (4, 1),
+            _ => break,
+        };
+        let mut n = n;
+        for k in 0..len_bytes {
+            match script.get(i + k) {
+                Some(b) => n |= (usize::from(*b)) << (8 * k),
+                None => return out,
+            }
+        }
+        i += len_bytes;
+        match script.get(i..i + n) {
+            Some(bytes) => out.push(bytes.to_vec()),
+            None => return out,
+        }
+        i += n;
+    }
+    out
+}
+
+/// BIP37 relevance the way Core tests it (the card's "IsRelevantAndUpdate
+/// tests every scriptSig push"): an output pays a watched hash160, or any
+/// input's scriptSig as a whole, any data push within it (a P2PKH spend
+/// pushes the key's pubkey), or its prevout outpoint.
+fn bip37_relevant(filter: &BloomFilter, tx: &RawTx) -> bool {
+    for out in &tx.outputs {
+        if rl_spv::scan::scanner::p2pkh_hash160(&out.script)
+            .is_some_and(|h| filter.contains(h.as_bytes()))
+        {
+            return true;
+        }
+    }
+    for inp in &tx.inputs {
+        if !inp.script_sig.is_empty() && filter.contains(&inp.script_sig) {
+            return true;
+        }
+        for push in script_pushes(&inp.script_sig) {
+            if !push.is_empty() && filter.contains(&push) {
+                return true;
+            }
+        }
+        let mut e = Encoder::new();
+        if inp.prev_out.encode(&mut e).is_ok() && filter.contains(&e.finish()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A peer that honours its bloom filter with the FULL BIP37 relevance
+/// test (outpoints aside — see [`bip37_relevant`]): unlike [`FilterPeer`],
+/// its input side also matches the scriptSig and its data pushes, the way
+/// Core's `IsRelevantAndUpdate` does.
+struct KeyedSpendPeer {
+    log: Arc<Mutex<PeerLog>>,
+    chain: Vec<Block>,
+    filter: Option<BloomFilter>,
+    queue: VecDeque<ScanMessage>,
+}
+
+impl KeyedSpendPeer {
+    fn new(chain: Vec<Block>) -> (Self, Arc<Mutex<PeerLog>>) {
+        let log = Arc::new(Mutex::new(PeerLog::default()));
+        (
+            Self {
+                log: log.clone(),
+                chain,
+                filter: None,
+                queue: VecDeque::new(),
+            },
+            log,
+        )
+    }
+}
+
+impl ScanPeer for KeyedSpendPeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().filters.push(filter.to_bytes());
+        self.filter = Some(filter.clone());
+        Ok(())
+    }
+
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested.push(heights.to_vec());
+        for &h in heights {
+            let block = &self.chain[h as usize];
+            let matched: Vec<usize> = match &self.filter {
+                Some(f) => block
+                    .txs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tx)| bip37_relevant(f, tx))
+                    .map(|(i, _)| i)
+                    .collect(),
+                None => Vec::new(),
+            };
+            self.queue
+                .push_back(ScanMessage::MerkleBlock(merkleblock(block, &matched)));
+            for i in &matched {
+                self.queue.push_back(ScanMessage::Tx(block.txs[*i].clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested_txs.push(txids.to_vec());
+        Ok(())
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().added.extend_from_slice(items);
+        Ok(())
+    }
+
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.queue.pop_front()
+    }
+
+    fn exhausted(&self) -> bool {
+        false
+    }
+}
+
+/// P6-X168 (the P6-M5 case): a no-change send spends a coin whose outpoint
+/// is KEYED out of every main-scan filter (the coin's address's pubkey is
+/// in the build, P6-X157) — yet the send is still delivered, because its
+/// scriptSig pushes that pubkey and Core's relevance test probes every
+/// scriptSig push. Before this card the outpoint was the only element a
+/// filtered block could match it by (P6-M5).
+#[test]
+fn x168_a_keyed_no_change_spend_is_delivered_by_its_pubkey_push() {
+    let ours = Hash160::from_stored([9u8; 20]);
+    let theirs = [4u8; 20];
+    let mut pubkey = vec![0x02];
+    pubkey.extend_from_slice(&[0xe7; 32]);
+    let sig = vec![0x30; 71];
+    let mut script_sig = vec![0x21];
+    script_sig.extend_from_slice(&pubkey);
+    script_sig.push(0x47);
+    script_sig.extend_from_slice(&sig);
+
+    // The funding pays our address (an output match); the send spends it
+    // with no change (its output pays nobody we watch).
+    let funding = RawTx {
+        version: 2,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: vec![TxOut {
+            value: 1_000_000,
+            script: p2pkh_script(ours.as_bytes()),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+    let outpoint = rl_primitives::tx::OutPoint {
+        txid: funding.txid(),
+        vout: 0,
+    };
+    let send = RawTx {
+        version: 2,
+        tx_type: 0,
+        inputs: vec![rl_primitives::tx::TxIn {
+            prev_out: outpoint,
+            script_sig,
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 999_600,
+            script: p2pkh_script(&theirs),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); 8];
+    extras[2].push(funding.clone());
+    extras[5].push(send.clone());
+    let blocks = chain_with_extras(8, &extras);
+
+    let (a, alog) = KeyedSpendPeer::new(blocks.clone());
+    let (b, blog) = KeyedSpendPeer::new(blocks.clone());
+    let (c, clog) = KeyedSpendPeer::new(blocks.clone());
+
+    // The coin is keyed: its spend is caught by the pubkey, so the
+    // outpoint stays out of the main-scan filters.
+    let watch = WatchSet {
+        hash160s: vec![ours],
+        outpoints: vec![outpoint],
+        pubkeys: vec![pubkey.clone()],
+        keyed: std::collections::HashSet::from([outpoint]),
+    };
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(3),
+        quick_clock(),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    let events = &sink.0;
+
+    let delivered: Vec<(Hash256, u64)> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            ScanEvent::Tx { tx, height, .. } => Some((tx.txid(), *height)),
+            _ => None,
+        })
+        .collect();
+    let funded = delivered
+        .iter()
+        .filter(|(id, _)| *id == funding.txid())
+        .count();
+    let sent = delivered
+        .iter()
+        .filter(|(id, _)| *id == send.txid())
+        .count();
+    assert_eq!(
+        funded, 1,
+        "the funding is delivered once (its output match)"
+    );
+    assert_eq!(
+        sent, 1,
+        "the no-change send is delivered once by its scriptSig's pubkey push"
+    );
+    assert_eq!(
+        delivered
+            .iter()
+            .find(|(id, _)| *id == send.txid())
+            .map(|(_, h)| *h),
+        Some(5),
+        "at its true height"
+    );
+
+    // What the peers were actually given in the MAIN scan (each peer's
+    // first filterload): the keyed outpoint is in none, the pubkey in
+    // exactly one, and nothing else of the send's shape — its scriptSig
+    // as a whole, its signature push — matches any filter. Later
+    // generations (the minted pass keeps the minted outpoint, which the
+    // card allows) may carry the outpoint again.
+    let mut e = Encoder::new();
+    outpoint.encode(&mut e).unwrap();
+    let op_bytes = e.finish();
+    for log in [&alog, &blog, &clog] {
+        let filters = log.lock().unwrap().filters.clone();
+        let first = BloomFilter::from_bytes(&filters[0]).unwrap();
+        assert!(
+            !first.contains(&op_bytes),
+            "the keyed outpoint is in no main-scan filter"
+        );
+        assert!(
+            !first.contains(&send.inputs[0].script_sig),
+            "no whole-scriptSig match"
+        );
+        assert!(!first.contains(&sig), "no signature-push match");
+    }
+    let holders = [&alog, &blog, &clog]
+        .iter()
+        .map(|log| {
+            BloomFilter::from_bytes(&log.lock().unwrap().filters[0])
+                .unwrap()
+                .contains(&pubkey)
+        })
+        .filter(|h| *h)
+        .count();
+    assert_eq!(holders, 1, "exactly one peer holds the pubkey");
 }

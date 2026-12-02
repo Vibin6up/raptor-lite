@@ -156,6 +156,7 @@ impl WalletWatch for FakeWallet {
         Ok(WatchSet {
             hash160s: self.inner.lock().unwrap().clone(),
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

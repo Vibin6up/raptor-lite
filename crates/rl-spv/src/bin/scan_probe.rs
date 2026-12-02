@@ -1362,6 +1362,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let watch = WatchSet {
         hash160s: watched.iter().map(|w| w.hash160).collect(),
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let forward_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1543,6 +1544,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let watch_stats = WatchSet {
         hash160s: watched.iter().map(|w| w.hash160).collect(),
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     let ids: Vec<usize> = (0..n_peers).collect();
