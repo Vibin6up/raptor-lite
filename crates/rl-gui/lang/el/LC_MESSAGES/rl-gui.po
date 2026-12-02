@@ -212,6 +212,9 @@ msgstr "Υπάρχει ήδη πορτοφόλι με αυτό το όνομα. 
 msgid "About"
 msgstr "Σχετικά"
 
+msgid "About this import"
+msgstr "Σχετικά με αυτήν την εισαγωγή"
+
 msgid "About {} left"
 msgstr "Περίπου {} ακόμη"
 
@@ -563,9 +566,6 @@ msgstr "Επανέλεγχος μερικών μπλοκ"
 msgid "Checking for spent coins"
 msgstr "Έλεγχος για νομίσματα που έχουν ξοδευτεί"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Έλεγχος για νομίσματα που έχουν ξοδευτεί, {} από {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Έλεγχος πληρωμής {} από {}"
 
@@ -619,6 +619,9 @@ msgstr "Η εξαγωγή δημιουργεί ένα αρχείο CSV απλο�
 
 msgid "Close"
 msgstr "Κλείσιμο"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Κλείστε το Raptoreum Core πριν από την εισαγωγή. Έπειτα χρησιμοποιείτε μόνο ένα από τα δύο πορτοφόλια: τα νομίσματα που λαμβάνει το Core σε νέα κλειδιά δεν φαίνονται εδώ."
 
 msgid "Close anyway"
 msgstr "Κλείσιμο παρ’ όλα αυτά"
@@ -763,6 +766,9 @@ msgstr "Αντιγραφή αναγνωριστικού συναλλαγής"
 
 msgid "Copy {}"
 msgstr "Αντιγραφή {}"
+
+msgid "Core wallet file"
+msgstr "Αρχείο πορτοφολιού του Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Δεν ήταν δυνατό το άνοιγμα του εξερευνητή μπλοκ: {}"
@@ -956,9 +962,6 @@ msgstr "Λήψη κεφαλίδων μπλοκ"
 msgid "Downloading headers"
 msgstr "Λήψη κεφαλίδων"
 
-msgid "Downloading headers, {}"
-msgstr "Λήψη κεφαλίδων, {}"
-
 msgid "Downloading older headers"
 msgstr "Λήψη παλαιότερων κεφαλίδων"
 
@@ -1072,6 +1075,9 @@ msgstr "Εισάγετε τον κωδικό πρόσβασης με τον οπ
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Εισαγάγετε τη διαδρομή του αρχείου που δημιούργησε η εντολή dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Εισαγάγετε τη διαδρομή του αρχείου wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Εισαγάγετε τον κωδικό επαναφοράς που αποθηκεύσατε όταν ενεργοποιήσατε τον έλεγχο ταυτότητας δύο παραγόντων (2FA), καθώς και τον κωδικό πρόσβασής σας. Ο έλεγχος 2FA απενεργοποιείται, ενώ το πορτοφόλι παραμένει κλειδωμένο."
@@ -1432,6 +1438,9 @@ msgstr "Τελευταία έκδοση: {}  ·  διαθέσιμη ενημέρ
 
 msgid "Leave"
 msgstr "Έξοδος"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Αφήστε το κενό αν το πορτοφόλι δεν έχει"
 
 msgid "Leave onboarding?"
 msgstr "Έξοδος από την αρχική ρύθμιση;"
@@ -2120,6 +2129,15 @@ msgstr "Raptor Lite — σετ συστατικών 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Εξαγωγή dumpwallet από Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Το αρχείο ήταν ανοιχτό στο Raptoreum Core όταν αντιγράφηκε, οπότε μπορεί να λείπουν τα πιο πρόσφατα κλειδιά του. Για σιγουριά κλείστε το Raptoreum Core και εισαγάγετε ξανά το αρχείο."
+
+msgid "Raptoreum Core password"
+msgstr "Κωδικός πρόσβασης του Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Το wallet.dat του Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Μόνο ομότιμοι κόμβοι Raptoreum. Η σάρωση κλειδιού ή πορτοφολιού με εκτενές ιστορικό μπορεί να διαρκέσει μία ώρα ή περισσότερο."
 
@@ -2204,6 +2222,9 @@ msgstr "Επαναφορά πορτοφολιού"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Η επαναφορά ακυρώθηκε — οι λέξεις ανάκτησης αφαιρέθηκαν από τη φόρμα"
 
+msgid "Restore from a Core wallet file"
+msgstr "Επαναφορά από αρχείο πορτοφολιού του Core"
+
 msgid "Restore from a backup file"
 msgstr "Επαναφορά από αρχείο αντιγράφου ασφαλείας"
 
@@ -2284,9 +2305,6 @@ msgstr "Σάρωση μπλοκ για αυτό το πορτοφόλι"
 
 msgid "Scan paused"
 msgstr "Η σάρωση έχει διακοπεί προσωρινά"
-
-msgid "Scanned {} blocks"
-msgstr "Σαρώθηκαν {} μπλοκ"
 
 msgid "Scanning blocks"
 msgstr "Σάρωση μπλοκ"
@@ -2870,6 +2888,9 @@ msgstr "Το πορτοφόλι είναι κλειδωμένο — ξεκλει
 msgid "The wallet is still locked"
 msgstr "Το πορτοφόλι είναι ακόμα κλειδωμένο"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Όλη η δραστηριότητά σας θα εμφανιστεί μόλις συγχρονιστεί."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Η συγχώνευση μπορεί να ξεκινήσει μόλις συγχρονιστεί"
 
@@ -2878,6 +2899,9 @@ msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Η συγ
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Περιμένετε να ολοκληρωθεί ο συγχρονισμός και μετά προχωρήστε στην έκδοση."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Μπορείτε να δημιουργήσετε περιουσιακό στοιχείο μόλις συγχρονιστεί."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Το πορτοφόλι συγχρονίζεται ακόμα. Μπορείτε να προχωρήσετε στην έκδοση μόλις ολοκληρωθεί ο συγχρονισμός."
@@ -2975,6 +2999,9 @@ msgstr "Ανοίγει τον εξερευνητή μπλοκ στον περι�
 msgid "This password is too common. Choose another."
 msgstr "Αυτός ο κωδικός πρόσβασης είναι πολύ συνηθισμένος. Επιλέξτε άλλον."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Αυτός ο κωδικός είναι πολύ αδύναμος για το Raptor Lite. Επιλέξτε νέον παρακάτω."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Αυτός ο σύνδεσμος πληρωμής ζητά μηδενικό ποσό"
 
@@ -3037,6 +3064,12 @@ msgstr "Το πορτοφόλι δεν κατέχει τα εξής μοναδι
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Αυτό το πορτοφόλι δεν κατέχει το περιουσιακό στοιχείο, οπότε δεν μπορεί να εκδώσει μονάδες του."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Αυτό το αρχείο πορτοφολιού δεν έχει κωδικό. Αφήστε αυτό το πεδίο κενό και επιλέξτε νέο κωδικό παρακάτω."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Αυτό το αρχείο πορτοφολιού είναι κλειδωμένο. Εισαγάγετε τον κωδικό του."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Αυτό το πορτοφόλι δεν έχει νομίσματα που μπορεί να στείλει αυτή τη στιγμή."
@@ -3329,8 +3362,14 @@ msgstr "Χρησιμοποιήστε το πολύ 1 δεκαδικό ψηφίο
 msgid "Use at most {} decimal places"
 msgstr "Χρησιμοποιήστε το πολύ {} δεκαδικά ψηφία"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Από εδώ και πέρα χρησιμοποιείτε μόνο ένα από τα δύο πορτοφόλια: τα νομίσματα που λαμβάνει το Raptoreum Core σε νέα κλειδιά δεν φαίνονται εδώ."
+
 msgid "Use this address"
 msgstr "Χρήση αυτής της διεύθυνσης"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Χρήση αυτού του κωδικού και για το Raptor Lite"
 
 msgid "Used"
 msgstr "Χρησιμοποιημένη"
@@ -3490,6 +3529,9 @@ msgstr "Καταγράψτε τις λέξεις"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Καταγράψτε τις λέξεις τώρα. Μπορείτε να τις δείτε ξανά αργότερα στις Ρυθμίσεις → Ασφάλεια, χρησιμοποιώντας τον κωδικό πρόσβασής σας."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Λάθος κωδικός πρόσβασης του Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Λάθος κωδικός πρόσβασης"
@@ -4009,6 +4051,9 @@ msgstr "αναμονή για επιβεβαίωση"
 
 msgid "waiting for confirmation time"
 msgstr "αναμονή για την ώρα επιβεβαίωσης"
+
+msgid "wallet.dat file path"
+msgstr "Διαδρομή αρχείου wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "μόνο παρακολούθηση — προβολή υπολοίπων, χωρίς αποστολή"

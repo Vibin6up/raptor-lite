@@ -1128,9 +1128,33 @@ impl std::fmt::Debug for ImportResult {
 /// material).
 pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, ImportError> {
     let file = parse_dumpwallet(bytes)?;
+    // The birthday's time set: every key line's timestamp plus every
+    // script line that carries one.
+    let mut times: Vec<i64> = Vec::new();
+    for key in &file.keys {
+        times.push(key.time);
+    }
+    for sc in &file.scripts {
+        if let Some(t) = sc.time {
+            times.push(t);
+        }
+    }
+    import_file(&file, params, &times)
+}
+
+/// The shared ingest half of every importer (P7-W1b): decode every WIF
+/// for `params`, verify each key's `# addr=`, cross-check the HD block,
+/// ingest the keys the restored mnemonic does not cover, and assemble the
+/// [`ImportResult`] from a parsed [`DumpFile`] (either source). `times` is
+/// the creation-time set driving the birthday — the dump passes its lines'
+/// times; the wallet.dat reader passes its keymeta times (`1` = unknown).
+pub(crate) fn import_file(
+    file: &DumpFile,
+    params: &Params,
+    times: &[i64],
+) -> Result<ImportResult, ImportError> {
     let mut imported = ImportedAccount::new();
     let mut labels = Vec::new();
-    let mut times: Vec<i64> = Vec::new();
     let secp = Secp256k1::new();
 
     // HD cross-checks (only when present): the four HD lines must agree
@@ -1267,7 +1291,6 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
                     detail: e.to_string(),
                 })?;
         }
-        times.push(key.time);
     }
 
     for sc in &file.scripts {
@@ -1275,9 +1298,6 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
         let expected = Address::p2sh(Hash160::from_stored(hash160(&sc.script))).display(params);
         if expected != sc.address {
             return Err(ImportError::ScriptAddressMismatch { line: sc.line });
-        }
-        if let Some(t) = sc.time {
-            times.push(t);
         }
     }
 
@@ -1307,10 +1327,10 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
     Ok(ImportResult {
         labels,
         scan_ranges,
-        birthday: birthday_from_times(&times),
-        hd: file.hd,
+        birthday: birthday_from_times(times),
+        hd: file.hd.clone(),
         imported,
-        scripts: file.scripts,
+        scripts: file.scripts.clone(),
         warnings,
     })
 }

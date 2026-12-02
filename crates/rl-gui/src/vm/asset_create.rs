@@ -685,6 +685,7 @@ struct View {
     outside_done: bool,
     popup_open: bool,
     review_enabled: bool,
+    first_scan: bool,
     in_flight: bool,
     refusal: String,
     fee_line: String,
@@ -741,6 +742,8 @@ pub struct AssetCreateVm {
     voided: Option<u64>,
     /// Another send or mint is still out (its sheet was left): Review waits.
     frozen: bool,
+    /// P6-X153: the wallet's first scan runs ([`Self::set_first_scan`]).
+    first_scan: bool,
     refusal: String,
     fee_rtm: Option<u32>,
     clears: u64,
@@ -780,6 +783,7 @@ impl AssetCreateVm {
             press: None,
             voided: None,
             frozen: false,
+            first_scan: false,
             refusal: String::new(),
             fee_rtm: None,
             clears: 0,
@@ -1111,6 +1115,12 @@ impl AssetCreateVm {
         self.frozen = frozen;
     }
 
+    /// P6-X153: the wallet's first scan runs, so Core refuses the create
+    /// (`CoreError::FirstScanPending`): Review is off and says why.
+    pub fn set_first_scan(&mut self, on: bool) {
+        self.first_scan = on;
+    }
+
     /// Review stays off while any field is bad (card item 2): all of them
     /// entered and valid, an owner picked, an outside target valid, the name
     /// not known as taken — and nothing out.
@@ -1118,6 +1128,7 @@ impl AssetCreateVm {
     pub fn review_enabled(&self) -> bool {
         self.press.is_none()
             && !self.frozen
+            && !self.first_scan
             && self.name_state != NameState::Taken
             && self.build_request().is_some()
     }
@@ -1396,6 +1407,7 @@ impl AssetCreateVm {
             outside_done: matches!(self.target_sel, TargetSel::Other) && self.outside_confirmed,
             popup_open: self.popup_is_open(),
             review_enabled: self.review_enabled(),
+            first_scan: self.first_scan,
             in_flight: self.in_flight(),
             refusal: if self.refusal.is_empty() {
                 self.choices_refusal.clone()
@@ -1464,6 +1476,10 @@ pub fn sync_to_global(app: &Rc<App>, vm: &mut AssetCreateVm) {
     g.set_outside_done(v.outside_done);
     g.set_popup_open(v.popup_open);
     g.set_review_enabled(v.review_enabled);
+    g.set_off_reason(super::messages::while_first_scan(
+        v.first_scan,
+        super::messages::FIRST_SCAN_CREATE,
+    ));
     g.set_in_flight(v.in_flight);
     g.set_refusal(SharedString::from(v.refusal));
     g.set_fee_line(SharedString::from(v.fee_line));

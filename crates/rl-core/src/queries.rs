@@ -148,16 +148,61 @@ pub(crate) fn decode_raw(raw: &Option<Vec<u8>>, txid: &Txid) -> Result<Option<Ra
 }
 
 /// `address_book` as address → label (the history label source).
-fn load_labels(conn: &Connection) -> Result<HashMap<String, String>, CoreError> {
+struct Labels {
+    by_text: HashMap<String, String>,
+    /// P2PKH (0) and P2SH (1) addresses by the hash an output pays
+    /// ([`Labels::by_hash`]); `None` = by the text alone.
+    by_hash: Option<HashMap<(u8, [u8; 20]), String>>,
+}
+
+impl Labels {
+    fn key(a: &Address) -> Option<(u8, [u8; 20])> {
+        match a {
+            Address::P2pkh(h) => Some((0, *h.as_bytes())),
+            Address::P2sh(h) => Some((1, *h.as_bytes())),
+            Address::Bech32 { .. } => None,
+        }
+    }
+
+    /// P6-X152: for a page of rows: without it every output of every row is
+    /// written out as an address text (a checksum and a base58 each), most of
+    /// a page's time when the transactions are big.
+    fn by_hash(mut self, params: &Params) -> Labels {
+        self.by_hash = Some(
+            self.by_text
+                .iter()
+                .filter_map(|(text, label)| {
+                    let a = Address::parse(text, params).ok()?;
+                    let key = Self::key(&a)?;
+                    // Only the text an output would show.
+                    (a.display(params) == *text).then(|| (key, label.clone()))
+                })
+                .collect(),
+        );
+        self
+    }
+
+    fn get(&self, a: &Address, params: &Params) -> Option<&String> {
+        match (&self.by_hash, Self::key(a)) {
+            (Some(map), Some(k)) => map.get(&k),
+            _ => self.by_text.get(&a.display(params)),
+        }
+    }
+}
+
+fn load_labels(conn: &Connection) -> Result<Labels, CoreError> {
     let mut stmt = conn
         .prepare("SELECT address, label FROM address_book")
         .map_err(db_err)?;
-    let rows = stmt
+    let by_text = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map_err(db_err)?
-        .collect::<Result<Vec<_>, _>>()
+        .collect::<Result<_, _>>()
         .map_err(db_err)?;
-    Ok(rows.into_iter().collect())
+    Ok(Labels {
+        by_text,
+        by_hash: None,
+    })
 }
 
 /// One row through the connection's statement cache (P6-V41c, finding 069
@@ -282,14 +327,13 @@ fn amounts_for(
 }
 
 /// The first output address of `tx` that carries an `address_book` label.
-fn first_labeled_output(
-    tx: &RawTx,
-    params: &crate::Params,
-    labels: &HashMap<String, String>,
-) -> Option<String> {
-    tx.outputs.iter().find_map(|out| {
-        script_addr_enum(&out.script).and_then(|a| labels.get(&a.display(params)).cloned())
-    })
+fn first_labeled_output(tx: &RawTx, params: &crate::Params, labels: &Labels) -> Option<String> {
+    if labels.by_text.is_empty() {
+        return None;
+    }
+    tx.outputs
+        .iter()
+        .find_map(|out| script_addr_enum(&out.script).and_then(|a| labels.get(&a, params).cloned()))
 }
 
 /// P6-V27 (consolidation spec §3.4): `tx` (whose txid bytes are `txid`) has
@@ -345,6 +389,26 @@ fn tx_kind(tx: Option<&RawTx>) -> TxKind {
         return TxKind::Asset;
     }
     TxKind::Rtm
+}
+
+/// The txids that can be of `kinds` (its `rtm` is off), as SQL: a future by
+/// its type; an asset transaction by its type, or by the `rtm` mark of an
+/// asset output's script somewhere in its body. [`tx_kind`] decides.
+fn kind_candidates(kinds: TxKinds) -> String {
+    let mut arms: Vec<&str> = Vec::new();
+    if kinds.futures {
+        arms.push("SELECT txid FROM transactions WHERE substr(raw, 3, 2) = x'0700'");
+    }
+    if kinds.assets {
+        arms.push(
+            "SELECT txid FROM transactions WHERE substr(raw, 3, 2) IN (x'0800', x'0900', x'0a00')",
+        );
+        arms.push("SELECT txid FROM transactions WHERE instr(raw, x'72746d') > 0");
+    }
+    if arms.is_empty() {
+        arms.push("SELECT txid FROM transactions WHERE 0");
+    }
+    arms.join(" UNION ALL ")
 }
 
 /// P6-X142: which kinds of transaction the ledger holds: a future by its
@@ -523,61 +587,7 @@ fn fetch_history_page(
     cursor: Option<(i64, Txid)>,
     count: usize,
 ) -> Result<Vec<RawTxRow>, CoreError> {
-    let mut clauses: Vec<String> = Vec::new();
-    let mut binds: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-    if let Some(from) = q.from {
-        clauses.push("time >= ?".into());
-        binds.push(Box::new(from));
-    }
-    if let Some(to) = q.to {
-        clauses.push("time <= ?".into());
-        binds.push(Box::new(to));
-    }
-    if q.futures_only {
-        // The Futures chip's keep-set (Fable 020 item 1) — the same rule
-        // as [`future_lock_txids`], read inside the listing.
-        clauses.push(
-            "txid IN (SELECT txid FROM utxos WHERE (flags & ?) != 0 AND spent_by_txid IS NULL)"
-                .into(),
-        );
-        binds.push(Box::new(FLAG_FUTURE_LOCKED as i64));
-    }
-    if q.futures_history {
-        // The Futures page's history (P6-X130): keep exactly the wallet's
-        // transactions that ARE futures — transaction type 7. The version
-        // field's upper 16 bits are the type and `raw` starts with the
-        // version (little endian), so bytes 3-4 of `raw` are `x'0700'`.
-        // A row without `raw` (a legacy NULL) is kept only when it is in
-        // the `futures_only` keep-set above (mirrors the oracle).
-        clauses.push(
-            "(substr(raw, 3, 2) = x'0700' OR (raw IS NULL AND txid IN \
-             (SELECT txid FROM utxos WHERE (flags & ?) != 0 AND spent_by_txid IS NULL)))"
-                .into(),
-        );
-        binds.push(Box::new(FLAG_FUTURE_LOCKED as i64));
-    }
-    if let Some((c_time, c_txid)) = cursor {
-        // Strictly after the cursor in the existing order (time DESC,
-        // txid DESC) — exclusive, so a run of equal timestamps can't stall
-        // paging the way the old inclusive `to = oldest` did. In parentheses
-        // (P6-X48): the clauses are joined with a bare AND, and an unwrapped
-        // OR let rows sharing the cursor's time escape every other filter.
-        clauses.push("(time < ? OR (time = ? AND txid < ?))".into());
-        binds.push(Box::new(c_time));
-        binds.push(Box::new(c_time));
-        binds.push(Box::new(c_txid.as_bytes().to_vec()));
-    }
-    let mut sql =
-        String::from("SELECT txid, raw, status, height, time, instant_locked FROM transactions");
-    if !clauses.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&clauses.join(" AND "));
-    }
-    sql.push_str(" ORDER BY time DESC, txid DESC");
-    if count != usize::MAX {
-        sql.push_str(" LIMIT ?");
-        binds.push(Box::new(count as i64));
-    }
+    let (sql, binds) = history_page_sql(q, cursor, count);
     let binds_refs: Vec<&dyn rusqlite::types::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
     stmt.query_map(&binds_refs[..], |r| {
@@ -593,6 +603,100 @@ fn fetch_history_page(
     .map_err(db_err)?
     .collect::<Result<Vec<_>, _>>()
     .map_err(db_err)
+}
+
+/// [`fetch_history_page`]'s statement and its values.
+fn history_page_sql(
+    q: &HistoryQuery,
+    cursor: Option<(i64, Txid)>,
+    count: usize,
+) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    if let Some(from) = q.from {
+        clauses.push("time >= ?".into());
+        binds.push(Box::new(from));
+    }
+    if let Some(to) = q.to {
+        clauses.push("time <= ?".into());
+        binds.push(Box::new(to));
+    }
+    if q.futures_only {
+        // The Futures chip's keep-set (Fable 020 item 1) — the same rule
+        // as [`future_lock_txids`], read inside the listing.
+        clauses.push(format!(
+            "txid IN (SELECT txid FROM utxos \
+             WHERE (flags & {FLAG_FUTURE_LOCKED}) != 0 AND spent_by_txid IS NULL)"
+        ));
+    }
+    if q.futures_history {
+        // The Futures page's history (P6-X130): keep exactly the wallet's
+        // transactions that ARE futures — transaction type 7. The version
+        // field's upper 16 bits are the type and `raw` starts with the
+        // version (little endian), so bytes 3-4 of `raw` are `x'0700'`.
+        // A row without `raw` (a legacy NULL) is kept only when it is in
+        // the `futures_only` keep-set above (mirrors the oracle).
+        clauses.push(format!(
+            "txid IN (SELECT txid FROM transactions WHERE substr(raw, 3, 2) = x'0700' \
+             UNION ALL SELECT t.txid FROM utxos u CROSS JOIN transactions t ON t.txid = u.txid \
+             WHERE (u.flags & {FLAG_FUTURE_LOCKED}) != 0 AND u.spent_by_txid IS NULL \
+             AND t.raw IS NULL)"
+        ));
+    }
+    match q.direction {
+        // P6-X152: the rows a direction can keep, from the coins (the sign of
+        // the net amount still decides): a receipt holds a coin of this
+        // wallet; a payment spends one, and only a transaction no block holds
+        // can name a coin that another one is recorded to spend.
+        Some(Direction::Received) => {
+            clauses.push("EXISTS (SELECT 1 FROM utxos u WHERE u.txid = transactions.txid)".into());
+        }
+        Some(Direction::Sent) => clauses.push(
+            "(EXISTS (SELECT 1 FROM utxos u WHERE u.spent_by_txid = transactions.txid) \
+             OR txid IN (SELECT txid FROM transactions WHERE status NOT IN ('Confirmed', 'Final')))"
+                .into(),
+        ),
+        None => {}
+    }
+    if !q.kinds.rtm {
+        // P6-X152: only futures or asset transactions are asked for. SQL
+        // names the rows that can be one ([`tx_kind`] still decides), so a
+        // wallet without any reads nothing.
+        clauses.push(format!("txid IN ({})", kind_candidates(q.kinds)));
+    }
+    if let Some((c_time, c_txid)) = cursor {
+        // Strictly after the cursor in the existing order (time DESC,
+        // txid DESC) — exclusive, so a run of equal timestamps can't stall
+        // paging the way the old inclusive `to = oldest` did. In parentheses
+        // (P6-X48): the clauses are joined with a bare AND, and an unwrapped
+        // OR let rows sharing the cursor's time escape every other filter.
+        // P6-X152: `time <= ?` stands alone, so the page is one range of
+        // `idx_transactions_time`. As one OR of two ranges SQLite collected
+        // every older row, its whole body included, and sorted them — for
+        // each page.
+        clauses.push("time <= ? AND (time < ? OR txid < ?)".into());
+        binds.push(Box::new(c_time));
+        binds.push(Box::new(c_time));
+        binds.push(Box::new(c_txid.as_bytes().to_vec()));
+    }
+    // P6-X152: the history index (time, txid) answers every clause above, so
+    // the walk reads no row; only the page's own rows are read, by rowid.
+    let mut walk = String::from("SELECT rowid FROM transactions INDEXED BY idx_transactions_time");
+    if !clauses.is_empty() {
+        walk.push_str(" WHERE ");
+        walk.push_str(&clauses.join(" AND "));
+    }
+    walk.push_str(" ORDER BY time DESC, txid DESC");
+    if count != usize::MAX {
+        walk.push_str(" LIMIT ?");
+        binds.push(Box::new(count as i64));
+    }
+    let sql = format!(
+        "SELECT t.txid, t.raw, t.status, t.height, t.time, t.instant_locked \
+         FROM ({walk}) w CROSS JOIN transactions t ON t.rowid = w.rowid \
+         ORDER BY t.time DESC, t.txid DESC"
+    );
+    (sql, binds)
 }
 
 /// Transaction history rows matching `q` (api.rs row 526), newest first.
@@ -673,7 +777,7 @@ fn history_rows(
 ) -> Result<Vec<TxSummary>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let conn = db.conn();
-    let labels = load_labels(conn)?;
+    let labels = load_labels(conn)?.by_hash(&rt.params);
 
     // The per-coin facts the oracle fetched row by row — one `utxos`
     // scan, cached process-wide by the ledger's change counter (P6-A2f).
@@ -1356,13 +1460,11 @@ pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
     let conn = db.conn();
-    let views = ledger.utxos().map_err(map_ledger)?;
+    // P6-X152: the future-locked coins alone (an index names them).
+    let views = ledger.future_locked_utxos().map_err(map_ledger)?;
 
     let mut out = Vec::new();
     for v in views {
-        if !v.is_future_locked() || v.spent_by.is_some() {
-            continue;
-        }
         let t = future_triggers(conn, &v.txid)?;
         // Same rule, same inputs as the ledger's balances and coin
         // selection (P4-B1-F3 decision 1): `future_lock` ran
@@ -1399,7 +1501,10 @@ fn outgoing_futures(
     out: &mut Vec<FutureLock>,
 ) -> Result<(), CoreError> {
     let mut stmt = conn
-        .prepare("SELECT txid, raw, status, height, time FROM transactions")
+        .prepare(
+            "SELECT txid, raw, status, height, time FROM transactions \
+             WHERE substr(raw, 3, 2) = x'0700' ORDER BY rowid",
+        )
         .map_err(db_err)?;
     let rows = stmt
         .query_map([], |r| {
@@ -2577,6 +2682,195 @@ mod tests {
                 fast, old,
                 "history diverged from the per-row oracle for {q:?}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X152: Received, Sent and the kinds are narrowed in SQL now. Walked
+    /// page by page (as the Activity screen loads them) each choice returns
+    /// exactly the rows the decoded rules keep of the whole list.
+    #[test]
+    fn filtered_pages_are_the_rows_the_decoded_rules_keep() {
+        let _g = crate::core::test_guard();
+        let (dir, rt) = rt_with_ledger(2000, "hist-kinds");
+        {
+            // The generated ledger records no spends: a coin is spent by the
+            // mined transaction that names it, as the ledger books it, and a
+            // second one that names it lost to the first (`on_conflict`).
+            let conn = rt.db.as_ref().expect("wallet db").conn();
+            let rows: Vec<(Vec<u8>, Option<Vec<u8>>, String)> = conn
+                .prepare("SELECT txid, raw, status FROM transactions")
+                .and_then(|mut s| {
+                    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                        .collect()
+                })
+                .expect("rows");
+            let mut lost = 0;
+            for (txid, raw, status) in rows {
+                let Some(tx) = raw.and_then(|r| RawTx::decode(&mut Decoder::new(&r)).ok()) else {
+                    continue;
+                };
+                if !matches!(status.as_str(), "Confirmed" | "Final") {
+                    continue;
+                }
+                let taken = tx.inputs.iter().any(|i| {
+                    conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM utxos                          WHERE txid = ?1 AND vout = ?2 AND spent_by_txid IS NOT NULL)",
+                        params![i.prev_out.txid.as_bytes().to_vec(), i.prev_out.vout as i64],
+                        |r| r.get(0),
+                    )
+                    .expect("spender")
+                });
+                if taken {
+                    lost += 1;
+                    conn.execute(
+                        "UPDATE transactions SET status = 'Conflicted' WHERE txid = ?1",
+                        params![txid],
+                    )
+                    .expect("conflict");
+                    continue;
+                }
+                for (vin, i) in tx.inputs.iter().enumerate() {
+                    conn.execute(
+                        "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = ?2                          WHERE txid = ?3 AND vout = ?4",
+                        params![
+                            txid,
+                            vin as i64,
+                            i.prev_out.txid.as_bytes().to_vec(),
+                            i.prev_out.vout as i64
+                        ],
+                    )
+                    .expect("spend");
+                }
+            }
+            assert!(lost > 0, "the fixture double-spends somewhere");
+        }
+        let all = history_oracle(&rt, &HistoryQuery::default()).expect("all rows");
+        let kinds = |rtm, futures, assets| TxKinds {
+            rtm,
+            futures,
+            assets,
+        };
+        let mut kept = Vec::new();
+        for direction in [None, Some(Direction::Received), Some(Direction::Sent)] {
+            for k in [
+                TxKinds::ALL,
+                kinds(true, false, false),
+                kinds(false, true, false),
+                kinds(false, false, true),
+                kinds(false, true, true),
+                kinds(true, false, true),
+                kinds(false, false, false),
+            ] {
+                for (from, to) in [(None, None), (Some(T1), None), (None, Some(T0))] {
+                    let want: Vec<&TxSummary> = all
+                        .iter()
+                        .filter(|t| k.has(t.kind))
+                        .filter(|t| match direction {
+                            Some(Direction::Received) => t.net_sats > 0,
+                            Some(Direction::Sent) => t.net_sats < 0,
+                            None => true,
+                        })
+                        .filter(|t| from.is_none_or(|f| t.timestamp >= f))
+                        .filter(|t| to.is_none_or(|f| t.timestamp <= f))
+                        .collect();
+                    let mut q = HistoryQuery {
+                        direction,
+                        kinds: k,
+                        from,
+                        to,
+                        limit: Some(37),
+                        ..Default::default()
+                    };
+                    let mut got: Vec<TxSummary> = Vec::new();
+                    loop {
+                        let page = history(&rt, &q).expect("page");
+                        let Some(last) = page.last() else { break };
+                        q.before = Some((last.timestamp, last.txid));
+                        let short = page.len() < 37;
+                        got.extend(page);
+                        if short {
+                            break;
+                        }
+                    }
+                    assert_eq!(got.iter().collect::<Vec<_>>(), want, "{direction:?} {k:?}");
+                    kept.push((direction, k, want.len()));
+                }
+            }
+        }
+        for d in [None, Some(Direction::Received), Some(Direction::Sent)] {
+            let n = kept
+                .iter()
+                .find(|(x, k, _)| *x == d && *k == TxKinds::ALL)
+                .map_or(0, |x| x.2);
+            assert!(n > 37, "{d:?}: more than one page ({n})");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X152: a history page walks the (time, txid) index alone, in order,
+    /// and reads the rows of its page by rowid: no body of another row is
+    /// read, whatever the filters (a 900 MB wallet re-read every body for
+    /// each page).
+    #[test]
+    fn a_history_page_reads_only_its_own_rows() {
+        let _g = crate::core::test_guard();
+        let (dir, rt) = rt_with_ledger(300, "hist-plan");
+        let conn = rt.db.as_ref().expect("wallet db").conn();
+        let cursor = Some((T1, txid_from_bytes(&[9u8; 32]).expect("txid")));
+        let assets = TxKinds {
+            rtm: false,
+            futures: false,
+            assets: true,
+        };
+        let futures = TxKinds {
+            rtm: false,
+            futures: true,
+            assets: false,
+        };
+        for direction in [None, Some(Direction::Received), Some(Direction::Sent)] {
+            for kinds in [TxKinds::ALL, assets, futures] {
+                for (from, futures_history) in [(None, false), (Some(T0), false), (None, true)] {
+                    let q = HistoryQuery {
+                        direction,
+                        kinds,
+                        from,
+                        futures_history,
+                        ..Default::default()
+                    };
+                    let (sql, binds) = history_page_sql(&q, cursor, 200);
+                    let refs: Vec<&dyn rusqlite::types::ToSql> =
+                        binds.iter().map(|b| b.as_ref()).collect();
+                    let steps: Vec<String> = conn
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                        .and_then(|mut s| {
+                            s.query_map(&refs[..], |r| r.get::<_, String>(3))?.collect()
+                        })
+                        .expect("plan");
+                    let plan = steps.join("\n");
+                    for step in steps.iter().filter(|s| s.contains("transactions")) {
+                        assert!(
+                            step.contains("COVERING INDEX")
+                                || step.contains("SEARCH transactions USING INDEX idx_transactions_type (<expr>=?)")
+                                || step.contains("SEARCH transactions USING INDEX idx_transactions_asset (<expr>>?)")
+                                || step.contains("INTEGER PRIMARY KEY")
+                                || step.contains("sqlite_autoindex_transactions_1"),
+                            "reads rows: {step}\n{plan}"
+                        );
+                    }
+                    assert!(
+                        plan.contains("COVERING INDEX idx_transactions_time (time>? AND time<?)")
+                            || plan.contains("COVERING INDEX idx_transactions_time (time<?)"),
+                        "not one range of the time index:\n{plan}"
+                    );
+                    assert!(
+                        !steps
+                            .iter()
+                            .any(|s| s == "SCAN t" || s.contains("MULTI-INDEX")),
+                        "{plan}"
+                    );
+                }
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

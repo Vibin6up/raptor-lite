@@ -10,6 +10,7 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitBadge, KitButton, KitScrollbar, BadgeStatus } from "../components/kit.slint";
+import { KitOffButton, KitHoverTip } from "../components/kit.slint"; // P6-X153
 import { KitAddressInput } from "../components/address-input.slint";
 import { KitAmountFit } from "../components/amount-fit.slint"; // P6-X133
 import { KitAmountInput } from "../components/amount-input.slint";
@@ -47,6 +48,8 @@ export global AssetDetail {
     // The form is complete and valid (the Send button enables on top of the
     // verified-only `send-enabled`).
     in property<bool> send-ready: false;
+    // P6-X153: why Send is greyed while the first scan runs ("" = it does not).
+    in property<string> off-reason: "";
     // A `draft_asset_send` is in flight (the double-send guard).
     in property<bool> send-busy: false;
     // Raw text up to the VM (it owns all validation).
@@ -653,11 +656,23 @@ export component AssetDetailScreen inherits Rectangle {
             // P6-AS10: no Send for an owned asset the wallet holds none of
             // (the page has no form then).
             if AssetDetail.has-asset && (AssetDetail.send-enabled || AssetDetail.unverified):
-            send-b := KitButton {
+            send-b := KitOffButton {
                 text: @tr("Send");
                 // Verified (PLAN §6.8) AND the form is complete/valid, and
                 // nothing is in flight (the double-send guard, P5-A4-1b).
                 disabled: !AssetDetail.send-enabled || !AssetDetail.send-ready || AssetDetail.send-busy;
+                reason: AssetDetail.off-reason;
+                // The box is the screen's: the place is taken as it opens.
+                init => {
+                    root.send-tip = false;
+                }
+                changed explaining => {
+                    root.send-tip = self.explaining;
+                    root.send-x = self.absolute-position.x - root.absolute-position.x;
+                    root.send-y = self.absolute-position.y - root.absolute-position.y;
+                    root.send-w = self.width;
+                    root.send-h = self.height;
+                }
                 clicked => {
                     AssetDetail.send-requested();
                 }
@@ -673,5 +688,22 @@ export component AssetDetailScreen inherits Rectangle {
         viewport-height: flick.height;
         content-height: flick.content-height;
         viewport-y <=> flick.content-y;
+    }
+
+    // P6-X153: why Send is greyed, on its hover (drawn last).
+    property<bool> send-tip: false;
+    property<length> send-x: 0px;
+    property<length> send-y: 0px;
+    property<length> send-w: 0px;
+    property<length> send-h: 0px;
+    off-tip := KitHoverTip {
+        text: AssetDetail.off-reason;
+        shown: root.send-tip;
+        anchor-x: root.send-x;
+        anchor-y: root.send-y;
+        anchor-width: root.send-w;
+        anchor-height: root.send-h;
+        area-width: root.width;
+        area-height: root.height;
     }
 }

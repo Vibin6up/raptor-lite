@@ -643,7 +643,8 @@ pub struct CreateWallet {
     pub passphrase: Option<SecretString>,
 }
 
-/// Source of [`Core::restore_wallet`] (spec 13: words|xpub|dumpwallet|wif).
+/// Source of [`Core::restore_wallet`] (spec 13: words|xpub|dumpwallet|wif;
+/// P7 adds the Core `wallet.dat` file).
 #[derive(Clone, Debug)]
 pub enum RestoreSource {
     /// BIP39 mnemonic words (12–24) plus optional passphrase.
@@ -657,6 +658,20 @@ pub enum RestoreSource {
     Xpub(String),
     /// A `dumpwallet` file path (spec 13 format).
     DumpFile(PathBuf),
+    /// A Core `wallet.dat` file path (P7-W2) — the BDB file itself is
+    /// imported, plain or encrypted.
+    ///
+    /// `password` is that file's OWN passphrase (the one Core asks for,
+    /// `wallet.dat`'s lock) — NOT the new wallet's vault password, which
+    /// arrives in [`RestoreWallet::password`]. `None` imports a plain
+    /// file; an encrypted file without it is refused with the typed
+    /// "it needs a password" before any KDF round runs.
+    WalletDat {
+        /// The `wallet.dat` path (an `OsStr`; a symlink is refused).
+        path: PathBuf,
+        /// The file's own passphrase (Core's), if the file is locked.
+        password: Option<SecretString>,
+    },
     /// A WIF private key (import).
     Wif(String),
 }
@@ -684,11 +699,12 @@ pub struct RestoreWallet {
 /// Runs the SAME parsers the import runs and nothing else (no file, no
 /// wallet, no log line): a WIF through the importer's `decode_wif`, an
 /// xpub through the same `WatchOnly::from_xpub` call the restore makes
-/// (account-level shape, network checked); a dump file path carries no
-/// parse to judge, so it is `true` — the file itself is what the import
-/// reads. Mnemonic words are judged by `check_words` on the restore
-/// screen, not here. A decoded key is zeroed before returning; the
-/// answer is a bare `bool`, so no key material can escape.
+/// (account-level shape, network checked); a dump file path and a
+/// `wallet.dat` path carry no parse to judge, so they are `true` — the
+/// file itself is what the import reads. Mnemonic words are judged by
+/// `check_words` on the restore screen, not here. A decoded key is zeroed
+/// before returning; the answer is a bare `bool`, so no key material can
+/// escape.
 #[must_use]
 pub fn import_source_reads(source: &RestoreSource, network: Chain) -> bool {
     let params = Params::for_chain(network);
@@ -711,9 +727,21 @@ pub fn import_source_reads(source: &RestoreSource, network: Chain) -> bool {
             &params,
         )
         .is_ok(),
-        RestoreSource::DumpFile(_) | RestoreSource::Mnemonic { .. } => true,
+        RestoreSource::DumpFile(_)
+        | RestoreSource::WalletDat { .. }
+        | RestoreSource::Mnemonic { .. } => true,
     }
 }
+
+/// The single warning a `wallet.dat` restore ALWAYS carries in
+/// `WalletInfo.warnings` (P7-W2): the imported wallet and Core's own
+/// wallet diverge the moment Core writes to one of its keys. The CLI
+/// repeats the same sentence in its `--wallet-dat` help line.
+pub const WALLET_DAT_ONE_WALLET_WARNING: &str = "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here.";
+
+/// The warning line of a wallet-file restore whose file Core had not closed
+/// when it was copied (P6-X148).
+pub use rl_wallet::import::COPIED_WHILE_OPEN as WALLET_DAT_COPIED_OPEN_WARNING;
 
 /// Info returned by create/restore. `words` is returned **once** (PLAN §4.7)
 /// — the UI must show it for backup and never store it again.
@@ -727,11 +755,12 @@ pub struct WalletInfo {
     pub words: Option<Vec<String>>,
     /// The default account's xpub (watch-only shareability).
     pub xpub: Option<String>,
-    /// Restore warning lines (dumpwallet source only): the accounts Core
-    /// reported missing ("Core reported account N missing") and the P2SH
-    /// script lines this wallet version cannot restore ("N P2SH scripts
-    /// not restored (v0 has no P2SH)"). Empty on create and on the
-    /// mnemonic / xpub / WIF restore sources.
+    /// Restore warning lines (dumpwallet and `wallet.dat` sources): the
+    /// accounts Core reported missing ("Core reported account N missing"),
+    /// the P2SH script lines this wallet version cannot restore ("N P2SH
+    /// scripts not restored (v0 has no P2SH)"), and — for a `wallet.dat`
+    /// restore, always — [`WALLET_DAT_ONE_WALLET_WARNING`]. Empty on create
+    /// and on the mnemonic / xpub / WIF restore sources.
     ///
     /// Contract change (card P3-H10, decision 2, verified): B3's
     /// `ImportResult.warnings` reaches the CLI result through this field

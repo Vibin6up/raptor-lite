@@ -422,6 +422,20 @@ impl OnboardingRestoreVm {
         self.first.unreachable()
     }
 
+    /// P6-X151: why this restore's Fast pick runs on the peer-to-peer network
+    /// after all ("" = it does not; it outlives the screen).
+    #[must_use]
+    pub const fn fallback_line(&self) -> &'static str {
+        self.first.note_line()
+    }
+
+    /// P6-X151: Core's warning said why, while the screen is up.
+    pub fn note_fallback(&mut self, line: &'static str) {
+        if self.step == Step::Restoring {
+            self.first.note_reason(line);
+        }
+    }
+
     /// P6-X63b: the restore runs P2P only after all (a Fast pick with no
     /// startup config to restart on): the step list is the Private one.
     pub fn scan_as_private(&mut self) {

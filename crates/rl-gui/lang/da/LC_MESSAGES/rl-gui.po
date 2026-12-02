@@ -206,6 +206,9 @@ msgstr "En tegnebog med dette navn findes allerede. Vælg et andet navn."
 msgid "About"
 msgstr "Om"
 
+msgid "About this import"
+msgstr "Om denne import"
+
 msgid "About {} left"
 msgstr "Ca. {} tilbage"
 
@@ -560,9 +563,6 @@ msgstr "Tjekker nogle blokke én gang til"
 msgid "Checking for spent coins"
 msgstr "Tjekker for brugte mønter"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Tjekker for brugte mønter, {} af {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Tjekker betaling {} af {}"
 
@@ -613,6 +613,9 @@ msgstr "Når du eksporterer, får du en CSV-fil i klartekst med alle transaktion
 
 msgid "Close"
 msgstr "Luk"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Luk Raptoreum Core, før du importerer. Brug derefter kun én af de to tegnebøger: mønter, som Core modtager på nye nøgler, kan ikke ses her."
 
 msgid "Close anyway"
 msgstr "Luk alligevel"
@@ -757,6 +760,9 @@ msgstr "Kopiér transaktions-id"
 
 msgid "Copy {}"
 msgstr "Kopiér {}"
+
+msgid "Core wallet file"
+msgstr "Core-tegnebogsfil"
 
 msgid "Could not open the explorer: {}"
 msgstr "Kunne ikke åbne blokudforskeren: {}"
@@ -947,9 +953,6 @@ msgstr "Hent blokhoveder"
 msgid "Downloading headers"
 msgstr "Henter blokhoveder"
 
-msgid "Downloading headers, {}"
-msgstr "Henter blokhoveder, {}"
-
 msgid "Downloading older headers"
 msgstr "Henter ældre blokhoveder"
 
@@ -1063,6 +1066,9 @@ msgstr "Indtast den adgangskode, sikkerhedskopien blev lavet med."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Indtast stien til dumpfilen fra dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Indtast stien til din wallet.dat-fil"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Indtast nulstillingskoden, du gemte, da du aktiverede tofaktorgodkendelse (2FA), og din adgangskode. Dette slår 2FA fra; tegnebogen forbliver låst."
@@ -1411,6 +1417,9 @@ msgstr "Seneste udgave: {}  ·  opdatering tilgængelig"
 
 msgid "Leave"
 msgstr "Forlad"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Lad feltet stå tomt, hvis tegnebogen ingen har"
 
 msgid "Leave onboarding?"
 msgstr "Vil du forlade opsætningen?"
@@ -2087,6 +2096,15 @@ msgstr "Raptor Lite — komponentkit 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Raptoreum Core dumpwallet-output"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core havde filen åben, da den blev kopieret, så de nyeste nøgler kan mangle. Luk Raptoreum Core, og importér filen igen for en sikkerheds skyld."
+
+msgid "Raptoreum Core password"
+msgstr "Adgangskode til Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "wallet.dat fra Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Kun netværksnoder på Raptoreum-netværket. Det kan tage en time eller mere at scanne en nøgle eller tegnebog med lang historik."
 
@@ -2171,6 +2189,9 @@ msgstr "Gendan en tegnebog"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Gendannelsen blev annulleret. De indtastede gendannelsesord blev fjernet"
 
+msgid "Restore from a Core wallet file"
+msgstr "Gendan fra en Core-tegnebogsfil"
+
 msgid "Restore from a backup file"
 msgstr "Gendan fra en sikkerhedskopifil"
 
@@ -2254,9 +2275,6 @@ msgstr "Scan blokke for denne tegnebog"
 
 msgid "Scan paused"
 msgstr "Scanning sat på pause"
-
-msgid "Scanned {} blocks"
-msgstr "{} blokke scannet"
 
 msgid "Scanning blocks"
 msgstr "Scanner blokke"
@@ -2831,6 +2849,9 @@ msgstr "Tegnebogen er låst — lås den op først"
 msgid "The wallet is still locked"
 msgstr "Tegnebogen er stadig låst"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Tegnebogen synkroniserer stadig. Al din aktivitet vises, når den er synkroniseret."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Tegnebogen synkroniserer stadig. Du kan samle input, når tegnebogen er synkroniseret"
 
@@ -2839,6 +2860,9 @@ msgstr "Tegnebogen synkroniserer stadig. Du kan samle input, når tegnebogen er 
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Tegnebogen synkroniserer stadig. Vent til synkroniseringen er færdig, og udsted derefter."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Tegnebogen synkroniserer stadig. Du kan oprette et aktiv, når den er synkroniseret."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Tegnebogen synkroniserer stadig. Du kan udstede, når den er synkroniseret."
@@ -2936,6 +2960,9 @@ msgstr "Dette åbner blokudforskeren i din browser. Webstedet får kendskab til 
 msgid "This password is too common. Choose another."
 msgstr "Denne adgangskode er for almindelig. Vælg en anden."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Denne adgangskode er for svag til Raptor Lite. Vælg en ny nedenfor."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Dette betalingslink beder om et beløb på nul"
 
@@ -2998,6 +3025,12 @@ msgstr "Denne tegnebog har ikke de unikke {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Denne tegnebog ejer ikke aktivet og kan derfor ikke udstede nye enheder af det."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Denne tegnebogsfil har ingen adgangskode. Lad feltet stå tomt, og vælg en ny adgangskode nedenfor."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Denne tegnebogsfil er låst. Indtast dens adgangskode."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Denne tegnebog har ingen mønter, den kan sende lige nu."
@@ -3290,8 +3323,14 @@ msgstr "Brug højst én decimal"
 msgid "Use at most {} decimal places"
 msgstr "Brug højst {} decimaler"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Brug fra nu af kun én af de to tegnebøger: mønter, som Raptoreum Core modtager på nye nøgler, kan ikke ses her."
+
 msgid "Use this address"
 msgstr "Brug denne adresse"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Brug også denne adgangskode til Raptor Lite"
 
 msgid "Used"
 msgstr "Brugt"
@@ -3448,6 +3487,9 @@ msgstr "Skriv ordene ned"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Skriv dem ned nu; du kan se dem igen senere under Indstillinger → Sikkerhed med din adgangskode."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Forkert adgangskode til Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Forkert adgangskode"
@@ -3961,6 +4003,9 @@ msgstr "venter på bekræftelse"
 
 msgid "waiting for confirmation time"
 msgstr "venter på tidspunktet for bekræftelsen"
+
+msgid "wallet.dat file path"
+msgstr "wallet.dat-filsti"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "kun visning — kan se saldoer, kan ikke sende"

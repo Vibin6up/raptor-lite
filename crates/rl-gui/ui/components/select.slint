@@ -21,6 +21,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { KitFocusRing } from "focus.slint";
+import { KitIcon } from "icons.slint";
 import { KitScrollbar } from "scrollbar.slint";
 import { AutoLock } from "auto-lock.slint";
 
@@ -166,12 +167,17 @@ export component KitSelect inherits VerticalLayout {
                     horizontal-stretch: 1;
                 }
 
-                chevron-t := Text {
-                    accessible-role: none;
-                    text: root.is-open ? "▴" : "▾";
-                    color: Theme.muted;
-                    font-size: Theme.t-body;
-                    vertical-alignment: center;
+                // P6-X151: a vector shape, never a font character (cookbook
+                // pattern 31): the bundled font has no "▾".
+                Rectangle {
+                    width: chevron.width;
+
+                    chevron := KitIcon {
+                        y: (parent.height - self.height) / 2;
+                        key: root.is-open ? "▴" : "▾";
+                        color: Theme.muted;
+                        size: Theme.s4;
+                    }
                 }
             }
         }

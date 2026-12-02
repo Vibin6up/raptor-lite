@@ -54,6 +54,7 @@ fn watch(paid: Hash160) -> WatchSet {
     WatchSet {
         hash160s,
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     }
 }
 

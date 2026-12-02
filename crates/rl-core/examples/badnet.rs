@@ -1553,6 +1553,7 @@ fn run() -> Result<u8, String> {
     let watch1 = WatchSet {
         hash160s: kept.clone(),
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let p1 = scan_pass(
         "pass1",
@@ -1584,6 +1585,7 @@ fn run() -> Result<u8, String> {
     let watch2 = WatchSet {
         hash160s: kept.clone(),
         outpoints: outpoints.clone(),
+        pubkeys: Vec::new(),
     };
     let p2 = scan_pass(
         "pass2",

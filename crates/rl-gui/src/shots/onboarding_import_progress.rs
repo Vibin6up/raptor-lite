@@ -42,6 +42,7 @@ pub fn render(
                 "",
                 "a key",
                 "",
+                "",
             )
             .ok_or("import: the form refused")?;
         let _ = import.apply_import(Ok(WalletInfo {

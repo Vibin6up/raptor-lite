@@ -212,6 +212,9 @@ msgstr "Гаманець із такою назвою вже існує. Обе�
 msgid "About"
 msgstr "Про програму"
 
+msgid "About this import"
+msgstr "Про цей імпорт"
+
 msgid "About {} left"
 msgstr "Залишилося близько {}"
 
@@ -563,9 +566,6 @@ msgstr "Перевіряємо кілька блоків ще раз"
 msgid "Checking for spent coins"
 msgstr "Перевіряємо, які монети вже витрачено"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Перевіряємо, які монети вже витрачено, {} із {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Перевірка платежу {} з {}"
 
@@ -619,6 +619,9 @@ msgstr "Під час експорту ви отримаєте CSV-файл у �
 
 msgid "Close"
 msgstr "Закрити"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Закрийте Raptoreum Core перед імпортом. Потім користуйтеся лише одним із двох гаманців: монет, які Core отримає на нові ключі, тут не видно."
 
 msgid "Close anyway"
 msgstr "Усе одно закрити"
@@ -763,6 +766,9 @@ msgstr "Копіювати ідентифікатор транзакції"
 
 msgid "Copy {}"
 msgstr "Копіювати {}"
+
+msgid "Core wallet file"
+msgstr "Файл гаманця Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Не вдалося відкрити експлорер: {}"
@@ -956,9 +962,6 @@ msgstr "Завантажити заголовки блоків"
 msgid "Downloading headers"
 msgstr "Завантаження заголовків"
 
-msgid "Downloading headers, {}"
-msgstr "Завантаження заголовків, {}"
-
 msgid "Downloading older headers"
 msgstr "Завантаження раніших заголовків"
 
@@ -1072,6 +1075,9 @@ msgstr "Введіть пароль, за допомогою якого була
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Введіть шлях до файлу, створеного командою dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Введіть шлях до файлу wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Введіть код скидання, який ви зберегли, коли увімкнули двофакторну автентифікацію (2FA), та ваш пароль. Це вимкне 2FA; гаманець залишиться заблокованим."
@@ -1435,6 +1441,9 @@ msgstr "Останній реліз: {} · доступне оновлення"
 
 msgid "Leave"
 msgstr "Вийти"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Залиште порожнім, якщо гаманець не має пароля"
 
 msgid "Leave onboarding?"
 msgstr "Вийти з майстра налаштування?"
@@ -2123,6 +2132,15 @@ msgstr "Raptor Lite — набір компонентів 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Результат виконання dumpwallet у Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Під час копіювання файл був відкритий у Raptoreum Core, тому в ньому може бракувати найновіших ключів. Для певності закрийте Raptoreum Core та імпортуйте файл ще раз."
+
+msgid "Raptoreum Core password"
+msgstr "Пароль Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Файл wallet.dat із Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "З’єднання лише з вузлами Raptoreum. Сканування історії ключа чи гаманця може тривати годину або довше, якщо історія велика."
 
@@ -2207,6 +2225,9 @@ msgstr "Відновити гаманець"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Відновлення скасовано. Поля зі словами відновлення очищено"
 
+msgid "Restore from a Core wallet file"
+msgstr "Відновити з файлу гаманця Core"
+
 msgid "Restore from a backup file"
 msgstr "Відновити з файлу резервної копії"
 
@@ -2290,9 +2311,6 @@ msgstr "Сканувати блоки для цього гаманця"
 
 msgid "Scan paused"
 msgstr "Сканування призупинено"
-
-msgid "Scanned {} blocks"
-msgstr "Проскановано блоків: {}"
 
 msgid "Scanning blocks"
 msgstr "Сканування блоків"
@@ -2876,6 +2894,9 @@ msgstr "Гаманець заблоковано — спочатку розбл�
 msgid "The wallet is still locked"
 msgstr "Гаманець все ще заблокований"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Гаманець досі синхронізується. Уся ваша активність з'явиться, коли синхронізація завершиться."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Гаманець ще синхронізується. Об'єднання можна почати після завершення синхронізації"
 
@@ -2884,6 +2905,9 @@ msgstr "Гаманець ще синхронізується. Об'єднанн�
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Гаманець ще синхронізується. Дочекайтеся завершення синхронізації, а тоді карбуйте."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Гаманець досі синхронізується. Ви зможете створити актив, коли синхронізація завершиться."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Гаманець ще синхронізується. Карбувати можна після завершення синхронізації."
@@ -2981,6 +3005,9 @@ msgstr "Експлорер блокчейну відкриється у вашо
 msgid "This password is too common. Choose another."
 msgstr "Цей пароль занадто поширений. Оберіть інший."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Цей пароль заслабкий для Raptor Lite. Оберіть новий нижче."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "У цьому платіжному посиланні вказано нульову суму"
 
@@ -3043,6 +3070,12 @@ msgstr "Цей гаманець не містить унікальних {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Цей гаманець не є власником цього активу, тому не може його карбувати."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Цей файл гаманця не має пароля. Залиште це поле порожнім і оберіть новий пароль нижче."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Цей файл гаманця заблоковано. Введіть його пароль."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "У цього гаманця немає монет, які можна надіслати зараз."
@@ -3335,8 +3368,14 @@ msgstr "Використовуйте не більше 1 знака після �
 msgid "Use at most {} decimal places"
 msgstr "Використовуйте не більше {} знаків після коми"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Відтепер користуйтеся лише одним із двох гаманців: монет, які Raptoreum Core отримає на нові ключі, тут не видно."
+
 msgid "Use this address"
 msgstr "Використати цю адресу"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Використовувати цей пароль і для Raptor Lite"
 
 msgid "Used"
 msgstr "Використано"
@@ -3496,6 +3535,9 @@ msgstr "Запишіть слова"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Запишіть їх зараз. Згодом їх можна знову переглянути в розділі «Налаштування» → «Безпека», ввівши пароль."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Неправильний пароль Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Неправильний пароль"
@@ -4009,6 +4051,9 @@ msgstr "очікування підтвердження"
 
 msgid "waiting for confirmation time"
 msgstr "очікування даних про час підтвердження"
+
+msgid "wallet.dat file path"
+msgstr "Шлях до файлу wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "лише для перегляду — показує баланси й не дає надсилати кошти"

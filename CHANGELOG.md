@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the label, open the explorer.
 - The Futures page shows the five newest futures you received or sent, and says when none is locked.
 - The welcome screen has **Import a dump file** beside **Import a private key**.
+- **Restore from a Core wallet file**: the import form takes Raptoreum Core's `wallet.dat` (up to 4 GB), plain or
+  encrypted with its own password. That password can be kept for Raptor Lite when it is strong enough, or a new one
+  chosen. Keys made under another coin number by an older Core are found too.
 - Choose the dump file with the system's file dialog.
 - The import form asks when a private key or an xpub was created, so the scan can start there instead of at the first
   block.
@@ -43,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings: Language comes first, the colour schemes are the **Palette** (Blue, Ink, Raptoreum Classic), and a service
   switch takes effect as soon as it is changed (no Save button).
 - Export transactions and About have a new layout, and the box Receive shows for a wallet of imported keys fits its text.
+- The Windows download and the installed app are smaller: the C++ runtime comes without its debug data.
 
 ### Fixed
 

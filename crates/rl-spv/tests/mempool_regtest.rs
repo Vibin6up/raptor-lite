@@ -328,6 +328,7 @@ fn watch_share(h160: Hash160) -> Share<usize> {
         hash160s: vec![h160],
         outpoints: Vec::new(),
         decoys,
+        pubkeys: Vec::new(),
     }
 }
 

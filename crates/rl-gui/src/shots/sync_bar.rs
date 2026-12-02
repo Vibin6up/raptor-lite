@@ -92,7 +92,7 @@ fn render(
     if scene.notice {
         let handle = ctx.active_world().vm()?;
         let mut g = handle.lock().unwrap_or_else(|p| p.into_inner());
-        g.home_mut().arm_scan_notice();
+        g.home_mut().arm_scan_notice("");
     }
     for &(at, phase, height) in scene.lines {
         let sync = SyncProgress {

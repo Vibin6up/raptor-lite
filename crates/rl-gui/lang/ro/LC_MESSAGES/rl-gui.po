@@ -212,6 +212,9 @@ msgstr "Există deja aici un portofel cu acest nume. Alegeți alt nume."
 msgid "About"
 msgstr "Despre"
 
+msgid "About this import"
+msgstr "Despre acest import"
+
 msgid "About {} left"
 msgstr "Timp rămas: aproximativ {}"
 
@@ -563,9 +566,6 @@ msgstr "Se verifică din nou câteva blocuri"
 msgid "Checking for spent coins"
 msgstr "Se verifică monedele cheltuite"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Se verifică monedele cheltuite · {} din {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Se verifică plata {} din {}"
 
@@ -616,6 +616,9 @@ msgstr "Exportul generează un fișier CSV în format text simplu cu toate tranz
 
 msgid "Close"
 msgstr "Închide"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Închideți Raptoreum Core înainte de import. Apoi folosiți doar unul dintre cele două portofele: monedele primite de Core pe chei noi nu se văd aici."
 
 msgid "Close anyway"
 msgstr "Închide oricum"
@@ -757,6 +760,9 @@ msgstr "Copiază ID-ul tranzacției"
 
 msgid "Copy {}"
 msgstr "Copiază {}"
+
+msgid "Core wallet file"
+msgstr "Fișier de portofel Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Nu s-a putut deschide exploratorul: {}"
@@ -950,9 +956,6 @@ msgstr "Descărcarea antetelor blocurilor"
 msgid "Downloading headers"
 msgstr "Se descarcă antetele"
 
-msgid "Downloading headers, {}"
-msgstr "Se descarcă antetele · {}"
-
 msgid "Downloading older headers"
 msgstr "Se descarcă antete mai vechi"
 
@@ -1066,6 +1069,9 @@ msgstr "Introduceți parola folosită la crearea copiei de rezervă."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Introduceți calea către fișierul de export generat de comanda dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Introduceți calea către fișierul wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Introduceți codul de resetare pe care l-ați salvat când ați activat autentificarea cu doi factori (2FA) și parola portofelului. Astfel dezactivați 2FA. Portofelul rămâne blocat."
@@ -1414,6 +1420,9 @@ msgstr "Ultima versiune: {}  ·  actualizare disponibilă"
 
 msgid "Leave"
 msgstr "Ieși"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Lăsați gol dacă portofelul nu are parolă"
 
 msgid "Leave onboarding?"
 msgstr "Ieșiți din configurare?"
@@ -2096,6 +2105,15 @@ msgstr "Raptor Lite — kit de componente 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Fișier generat de comanda dumpwallet din Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core avea acest fișier deschis când a fost copiat, așa că cele mai noi chei pot lipsi. Pentru siguranță, închideți Raptoreum Core și importați din nou fișierul."
+
+msgid "Raptoreum Core password"
+msgstr "Parola Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Fișierul wallet.dat din Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Doar noduri P2P Raptoreum. Pentru o cheie sau un portofel cu istoric lung, sincronizarea poate dura o oră sau mai mult."
 
@@ -2180,6 +2198,9 @@ msgstr "Restaurează un portofel"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Restaurare anulată — cuvintele de recuperare au fost șterse din formular"
 
+msgid "Restore from a Core wallet file"
+msgstr "Restaurează dintr-un fișier de portofel Core"
+
 msgid "Restore from a backup file"
 msgstr "Restaurează dintr-un fișier cu o copie de rezervă"
 
@@ -2263,9 +2284,6 @@ msgstr "Scanarea blocurilor pentru acest portofel"
 
 msgid "Scan paused"
 msgstr "Scanare întreruptă temporar"
-
-msgid "Scanned {} blocks"
-msgstr "Blocuri scanate: {}"
 
 msgid "Scanning blocks"
 msgstr "Se scanează blocurile"
@@ -2849,6 +2867,9 @@ msgstr "Portofelul este blocat — deblocați-l mai întâi"
 msgid "The wallet is still locked"
 msgstr "Portofelul este încă blocat"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Portofelul încă se sincronizează. Toată activitatea dvs. apare după finalizarea sincronizării."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Portofelul încă se sincronizează. Consolidarea poate începe după finalizarea sincronizării"
 
@@ -2857,6 +2878,9 @@ msgstr "Portofelul încă se sincronizează. Consolidarea poate începe după fi
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Portofelul încă se sincronizează. Așteptați finalizarea sincronizării, apoi emiteți unitățile."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Portofelul încă se sincronizează. Puteți crea un activ după finalizarea sincronizării."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Portofelul încă se sincronizează. Puteți emite unități după finalizarea sincronizării."
@@ -2954,6 +2978,9 @@ msgstr "Această acțiune deschide exploratorul de blocuri în browser. Site-ul 
 msgid "This password is too common. Choose another."
 msgstr "Această parolă este prea comună. Alegeți alta."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Această parolă este prea slabă pentru Raptor Lite. Alegeți una nouă mai jos."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Acest link de plată solicită o plată cu suma zero"
 
@@ -3016,6 +3043,12 @@ msgstr "ID-uri unice care lipsesc din acest portofel: {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Acest portofel nu deține activul, așa că nu poate emite unități noi din el."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Acest fișier de portofel nu are parolă. Lăsați acest câmp gol și alegeți o parolă nouă mai jos."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Acest fișier de portofel este blocat. Introduceți parola lui."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Acest portofel nu are monede pe care le poate trimite chiar acum."
@@ -3302,8 +3335,14 @@ msgstr "Folosiți cel mult o zecimală"
 msgid "Use at most {} decimal places"
 msgstr "Folosiți cel mult {} zecimale"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "De acum folosiți doar unul dintre cele două portofele: monedele primite de Raptoreum Core pe chei noi nu se văd aici."
+
 msgid "Use this address"
 msgstr "Folosește această adresă"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Folosește această parolă și pentru Raptor Lite"
 
 msgid "Used"
 msgstr "Utilizată"
@@ -3460,6 +3499,9 @@ msgstr "Notați cuvintele"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Notați-le acum. Le puteți vedea din nou mai târziu în Setări → Securitate, după ce introduceți parola."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Parolă Raptoreum Core greșită"
 
 msgid "Wrong password"
 msgstr "Parolă greșită"
@@ -3976,6 +4018,9 @@ msgstr "în așteptarea confirmării"
 
 msgid "waiting for confirmation time"
 msgstr "se așteaptă ora confirmării"
+
+msgid "wallet.dat file path"
+msgstr "Calea către fișierul wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "doar vizualizare — poate vedea solduri, nu poate trimite"

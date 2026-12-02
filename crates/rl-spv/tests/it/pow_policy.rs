@@ -623,7 +623,7 @@ fn smoke_real_pow_hash_matches_core_vectors() {
 }
 
 // --------------------------------------------------------------------------
-// P2-A4-F — the batch gate: tip-window PoW on up to 4 threads (ADR-0002)
+// P2-A4-F — the batch gate: tip-window PoW on up to 8 threads (ADR-0002)
 // --------------------------------------------------------------------------
 
 /// Sequential reference gate: per-header `verify_sync` in batch order —

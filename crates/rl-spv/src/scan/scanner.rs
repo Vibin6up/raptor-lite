@@ -709,7 +709,14 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// of an O(n) walk on the hot path (X64-DIAG HashSets).
     watch_outpoints_set: HashSet<OutPoint>,
     watch_hash160s_set: HashSet<Hash160>,
+    /// P6-X157: the watch's pubkeys as a set (`extend_watch` membership,
+    /// and `handle_tx`'s scriptSig check for a spend matched by its key).
+    watch_pubkeys_set: HashSet<Vec<u8>>,
     minted_set: HashSet<OutPoint>,
+    /// P6-X157-f1: the highest height any pass has requested (0 before the
+    /// first request): every block this scanner has delivered, or may still
+    /// deliver from what is in flight, is at or below it.
+    reach: u64,
     /// Heights fully confirmed under the CURRENT pass's loads. Reset when
     /// any later pass begins; [`Self::progress`] stays global so no
     /// height is reported twice and progress never goes backwards.
@@ -924,6 +931,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // built before `watch` moves into the struct.
         let watch_outpoints_set: HashSet<OutPoint> = watch.outpoints.iter().copied().collect();
         let watch_hash160s_set: HashSet<Hash160> = watch.hash160s.iter().copied().collect();
+        let watch_pubkeys_set: HashSet<Vec<u8>> = watch.pubkeys.iter().cloned().collect();
         let mut s = Self {
             headers,
             peers,
@@ -976,7 +984,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             minted: Vec::new(),
             watch_outpoints_set,
             watch_hash160s_set,
+            watch_pubkeys_set,
             minted_set: HashSet::new(),
+            reach: 0,
             pass_done: BTreeSet::new(),
             // The first requests below run `request_batch`, which
             // brings the counter up with the mask (P6-F013).
@@ -1837,7 +1847,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         if n == 0 {
             return None;
         }
-        Some(self.audit_main_load_peers[policy::share_of(&self.partition_key, elem, n)])
+        Some(self.audit_main_load_peers[policy::element_share_of(&self.partition_key, elem, n)])
     }
 
     /// Shared pass setup: point the scanner at `[lo ..= hi]`, reset the
@@ -1920,6 +1930,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 added.push(h.as_bytes().to_vec());
             }
         }
+        // P6-X157: a new key's pubkey goes out like its hash160, to the one
+        // peer the load would give it (`send_to_share_peers` places it by
+        // `policy::element_share_of`: the peer after its hash160's).
+        for p in &new.pubkeys {
+            if self.watch_pubkeys_set.insert(p.clone()) {
+                self.watch.pubkeys.push(p.clone());
+                added.push(p.clone());
+            }
+        }
         for o in &new.outpoints {
             if !self.watch_outpoints_set.insert(*o) {
                 continue;
@@ -1972,7 +1991,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         let mut buckets: Vec<Vec<Vec<u8>>> = vec![Vec::new(); n];
         for e in elems {
-            buckets[policy::share_of(&self.partition_key, e, n)].push(e.clone());
+            buckets[policy::element_share_of(&self.partition_key, e, n)].push(e.clone());
         }
         for (pos, bucket) in buckets.into_iter().enumerate() {
             if bucket.is_empty() {
@@ -2107,6 +2126,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             batch.heights.first().copied().unwrap_or(0),
             batch.heights.last().copied().unwrap_or(0),
         );
+        if let Some(&top) = batch.heights.last() {
+            self.reach = self.reach.max(top);
+        }
         // Defence heights confirm against the defence peers only;
         // everything else against the live set.
         let mask = self.defence_mask();
@@ -2208,21 +2230,20 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     self.load_traces.push(LoadTrace {
                         peer: i,
                         elements: load.shares[k].element_count() as u32,
-                        real_elements: (load.shares[k].hash160s.len()
-                            + load.shares[k].outpoints.len())
-                            as u32,
+                        real_elements: load.shares[k].real_count() as u32,
                         decoys: load.shares[k].decoys.len() as u32,
                         bytes: filters[k].to_bytes().len() as u32,
                         n_hash_funcs: filters[k].n_hash_funcs(),
                     });
                     self.filteradds_since_load[i] = 0;
                     tlog!(
-                        "TRACE reload gen={} peer={i} phase={} elems={} h160={} outpt={} decoy={} bytes={}",
+                        "TRACE reload gen={} peer={i} phase={} elems={} h160={} outpt={} pubkey={} decoy={} bytes={}",
                         self.filter_loads,
                         self.phase,
                         load.shares[k].element_count(),
                         load.shares[k].hash160s.len(),
                         load.shares[k].outpoints.len(),
+                        load.shares[k].pubkeys.len(),
                         load.shares[k].decoys.len(),
                         filters[k].data().len(),
                     );
@@ -3022,6 +3043,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.tip
     }
 
+    /// P6-X157-f1: the highest height any pass has requested so far (0
+    /// before the first request). A block above it was never asked for.
+    pub(crate) fn reach(&self) -> u64 {
+        self.reach
+    }
+
     /// P6-X107: the scan's clock.
     pub(crate) fn now(&self) -> u32 {
         (self.clock)()
@@ -3355,7 +3382,17 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // A re-delivered receive still TOUCHES the watch — it pays a
         // watched hash160 — even when its outpoint is already in it
         // (P6-X64a (4a) only stops the redundant MINT, not the touch).
+        // P6-X157: and a spend whose scriptSig carries a watched pubkey (the
+        // element it matched by when its coin's outpoint was not in the
+        // filter yet).
+        let spent_keys: Vec<&[u8]> = tx
+            .inputs
+            .iter()
+            .flat_map(|i| script_pushes(&i.script_sig))
+            .filter(|d| policy::is_pubkey_len(d.len()) && self.watch_pubkeys_set.contains(*d))
+            .collect();
         let touches_watch = !mints.is_empty()
+            || !spent_keys.is_empty()
             || tx.inputs.iter().any(|i| {
                 self.watch_outpoints_set.contains(&i.prev_out)
                     || self.minted_set.contains(&i.prev_out)
@@ -3380,6 +3417,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     elems.push(outpoint_bytes(&i.prev_out).to_vec());
                 }
             }
+            elems.extend(spent_keys.iter().map(|d| d.to_vec()));
             elems
         } else {
             Vec::new()
@@ -3879,6 +3917,54 @@ pub fn p2pkh_hash160(script: &[u8]) -> Option<Hash160> {
         return None;
     }
     Some(Hash160::from_stored(*hash))
+}
+
+/// P6-X157: the non-empty data pushes of `script`, in order: the items
+/// Core's bloom matcher tests in a scriptSig (`CBloomFilter::
+/// IsRelevantAndUpdate`, src/bloom.cpp @458a069, through `GetOp`). A direct
+/// push (0x01..=0x4b) or `OP_PUSHDATA1/2/4` (0x4c/0x4d/0x4e, 1/2/4-byte
+/// little-endian length); other opcodes push nothing. A push cut off by the
+/// script's end stops the walk, as `GetOp`'s failure does: any transaction
+/// in a block can carry such a script, so it is never a panic.
+pub fn script_pushes(script: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+        while i < script.len() {
+            let op = script[i];
+            i += 1;
+            let width = match op {
+                0x01..=0x4b => 0,
+                0x4c => 1,
+                0x4d => 2,
+                0x4e => 4,
+                _ => continue,
+            };
+            let len = if width == 0 {
+                Some(usize::from(op))
+            } else {
+                let bytes = script.get(i..i + width);
+                i += width;
+                bytes.map(|b| {
+                    b.iter()
+                        .rev()
+                        .fold(0usize, |acc, x| (acc << 8) | usize::from(*x))
+                })
+            };
+            let Some(data) = len
+                .and_then(|n| i.checked_add(n))
+                .and_then(|end| script.get(i..end))
+            else {
+                // Cut off: the walk ends here for good (fused).
+                i = script.len();
+                return None;
+            };
+            i += data.len();
+            if !data.is_empty() {
+                return Some(data);
+            }
+        }
+        None
+    })
 }
 
 /// The outpoints (txid, vout) `tx` mints for the wallet: every P2PKH

@@ -73,7 +73,7 @@ impl Step {
     }
 }
 
-/// The source the form is showing (the three selection rows, decision 1).
+/// The source the form is showing (the four selection rows, decision 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// A `dumpwallet` file path.
@@ -82,16 +82,21 @@ pub enum Source {
     Wif,
     /// An account xpub (watch-only).
     Xpub,
+    /// P7-W3: a Raptoreum Core `wallet.dat` file (plain or encrypted, with
+    /// its own password field).
+    WalletDat,
 }
 
 impl Source {
-    /// The row index (0 = dump file, 1 = WIF, 2 = xpub).
+    /// The row index (0 = dump file, 1 = WIF, 2 = xpub, 3 = Core wallet
+    /// file).
     #[must_use]
     pub const fn discriminant(self) -> i32 {
         match self {
             Source::DumpFile => 0,
             Source::Wif => 1,
             Source::Xpub => 2,
+            Source::WalletDat => 3,
         }
     }
 
@@ -101,6 +106,7 @@ impl Source {
         match d {
             1 => Source::Wif,
             2 => Source::Xpub,
+            3 => Source::WalletDat,
             _ => Source::DumpFile,
         }
     }
@@ -234,6 +240,24 @@ pub struct OnboardingImportVm {
     /// P6-X145: the dialog handed over a dump file: the screen moves the
     /// focus to the form's next field on every increment.
     dump_choice_seq: i32,
+    /// P7-W3: the Core wallet file's OWN password field error ("" = none)
+    /// — the file's row has its own error line, so a wrong password keeps
+    /// the file row clean and lands red at this field instead.
+    dat_password_error: String,
+    /// P6-X148: the typed Core password meets the rule for a wallet's own
+    /// password (an empty one doesn't).
+    dat_rule_ok: bool,
+    /// P6-X148: the typed Core password is too weak, said once its field has
+    /// been left (not while it is being typed).
+    dat_weak: bool,
+    /// P6-X148: the user wants the Core password for the new wallet as well
+    /// (until they switch it off).
+    dat_keep_wanted: bool,
+    /// P7-W3: the wallet file's password field focus sequence — bumped when
+    /// a password refusal (wrong password / the locked file needs one)
+    /// lands from a result; the screen focuses the field on every bump
+    /// (the WIF field's `source-focus-seq` model, its own sequence).
+    dat_pw_focus_seq: i32,
 }
 
 impl OnboardingImportVm {
@@ -275,6 +299,11 @@ impl OnboardingImportVm {
             dialog_open: false,
             dialog_dropped: false,
             dump_choice_seq: 0,
+            dat_password_error: String::new(),
+            dat_rule_ok: false,
+            dat_weak: false,
+            dat_keep_wanted: true,
+            dat_pw_focus_seq: 0,
         }
     }
 
@@ -308,11 +337,12 @@ impl OnboardingImportVm {
     /// P7-S3: the Unix seconds this form's submit sends as the birthday —
     /// the restore form's value for the same month (midnight of the day
     /// before that month's first day). `None` = full history: "I don't
-    /// know", or a dump file (its dates come with it — the pick is ignored).
+    /// know", or a file source (a dump or a wallet.dat brings its own
+    /// dates — the pick is ignored).
     #[must_use]
     pub fn birthday_unix(&self) -> Option<i64> {
         match self.source_sel {
-            Source::DumpFile => None,
+            Source::DumpFile | Source::WalletDat => None,
             Source::Wif | Source::Xpub => birthday_unix(self.birthday_sel, self.now),
         }
     }
@@ -468,6 +498,20 @@ impl OnboardingImportVm {
         self.first.unreachable()
     }
 
+    /// P6-X151: why this import's Fast pick runs on the peer-to-peer network
+    /// after all ("" = it does not; it outlives the screen).
+    #[must_use]
+    pub const fn fallback_line(&self) -> &'static str {
+        self.first.note_line()
+    }
+
+    /// P6-X151: Core's warning said why, while the screen is up.
+    pub fn note_fallback(&mut self, line: &'static str) {
+        if self.step == Step::Importing {
+            self.first.note_reason(line);
+        }
+    }
+
     /// P6-X63b: the Private / Fast picker (0 = Private, 1 = Fast).
     pub fn mode_selected(&mut self, m: i32) {
         self.mode = match m {
@@ -523,11 +567,16 @@ impl OnboardingImportVm {
 
     // ── transitions ────────────────────────────────────────────────────────
 
-    /// A source row was picked (0/1/2): switches the field and clears its
-    /// error (a different field is now in play).
+    /// A source row was picked (0/1/2/3): switches the field and clears
+    /// its error (a different field is now in play).
     pub fn source_selected(&mut self, n: i32) {
         self.source_sel = Source::from_discriminant(n);
         self.source_error.clear();
+        // P7-W3: the wallet file's password error belongs to the wallet
+        // row alone — a switch clears it too (its field comes off with
+        // the row).
+        self.dat_password_error.clear();
+        self.reset_dat_password();
     }
 
     /// P7-S3: a month row was picked (0 = "I don't know"). Bounded like the
@@ -552,6 +601,19 @@ impl OnboardingImportVm {
         ALL_FILES,
     ];
 
+    /// P7-W3: the Core wallet file's Open dialog filters: `wallet.dat` and
+    /// the backups Core makes of it first (P6-X151: Core names an automatic
+    /// backup `wallet.dat.2026-12-01-21-22`, so its last part is the date),
+    /// then every file (the dump's all-files filter — a renamed file stays
+    /// choosable).
+    pub const IMPORT_WALLET_DAT_FILTERS: [FileFilter; 2] = [
+        FileFilter {
+            name: "Raptoreum Core wallet files",
+            extensions: &["dat", "dat.*", "20??-??-??-??-??", "bak"],
+        },
+        ALL_FILES,
+    ];
+
     /// P6-X145: the dump field's placeholder, set from Rust (not
     /// translated): `C:\path\to\dump.txt` on Windows, `/path/to/dump.txt`
     /// everywhere else (the old hard-coded Linux path showed on Windows).
@@ -561,6 +623,18 @@ impl OnboardingImportVm {
             "C:\\path\\to\\dump.txt"
         } else {
             "/path/to/dump.txt"
+        }
+    }
+
+    /// P7-W3: the Core wallet file's placeholder (the dump field's twin —
+    /// the row is shared by the two file sources): `C:\path\to\wallet.dat`
+    /// on Windows, `/path/to/wallet.dat` everywhere else.
+    #[must_use]
+    pub const fn dat_placeholder() -> &'static str {
+        if cfg!(windows) {
+            "C:\\path\\to\\wallet.dat"
+        } else {
+            "/path/to/wallet.dat"
         }
     }
 
@@ -577,6 +651,22 @@ impl OnboardingImportVm {
     #[must_use]
     pub const fn dump_choice_seq(&self) -> i32 {
         self.dump_choice_seq
+    }
+
+    /// P7-W3: the Core wallet file's password field error ("" = none) —
+    /// the wrong-password / needs-password refusals land there (the file
+    /// row keeps its own error line clean).
+    #[must_use]
+    pub fn dat_password_error(&self) -> &str {
+        &self.dat_password_error
+    }
+
+    /// P7-W3: the wallet file's password field focus sequence — bumped
+    /// when a password refusal lands from a result; the screen focuses
+    /// the field on every bump.
+    #[must_use]
+    pub const fn dat_pw_focus_seq(&self) -> i32 {
+        self.dat_pw_focus_seq
     }
 
     /// P6-X145: the "Choose dump file…" press: the AppVm opens the system's
@@ -654,6 +744,53 @@ impl OnboardingImportVm {
         }
     }
 
+    /// P6-X148: the Core password (or the wallet's name) was edited: may it
+    /// be the new wallet's password too? A standing "too weak" goes as soon
+    /// as it isn't any more.
+    pub fn dat_password_edited(&mut self, password: &str, name: &str) {
+        self.dat_rule_ok =
+            !password.is_empty() && password_checklist::problem_message(password, name).is_none();
+        if self.dat_rule_ok || password.is_empty() {
+            self.dat_weak = false;
+        }
+        self.dat_password_error.clear();
+    }
+
+    /// P6-X148: the Core password's field was left: a weak one is said now.
+    pub fn dat_password_left(&mut self, password: &str) {
+        self.dat_weak = !password.is_empty() && !self.dat_rule_ok;
+    }
+
+    /// P6-X148: the switch under the Core password.
+    pub fn dat_keep_changed(&mut self, keep: bool) {
+        self.dat_keep_wanted = keep;
+    }
+
+    /// P6-X148: the new wallet gets the Core password.
+    #[must_use]
+    pub const fn dat_keep(&self) -> bool {
+        matches!(self.source_sel, Source::WalletDat) && self.dat_keep_wanted && self.dat_rule_ok
+    }
+
+    /// P6-X148: the Core password may be kept (the switch can be used).
+    #[must_use]
+    pub const fn dat_rule_ok(&self) -> bool {
+        self.dat_rule_ok
+    }
+
+    /// P6-X148: the "too weak" line shows.
+    #[must_use]
+    pub const fn dat_weak(&self) -> bool {
+        self.dat_weak
+    }
+
+    /// P6-X148: the Core password's field was emptied by the app.
+    pub fn reset_dat_password(&mut self) {
+        self.dat_rule_ok = false;
+        self.dat_weak = false;
+        self.dat_keep_wanted = true;
+    }
+
     /// P6-X121: the repeat field lost the focus: it says its mismatch there,
     /// not only on the submit (an empty field has nothing to say yet).
     pub fn confirm_blurred(&mut self, password: &str, confirm: &str) {
@@ -687,12 +824,14 @@ impl OnboardingImportVm {
     /// the password is read out. An unreadable key sets the field's error
     /// (the same sentence a failed import shows for that kind) and the
     /// answer is `false`: the passwords and the key stay as typed. Empty
-    /// fields (and the dump-file row — the file itself is judged by Core)
-    /// pass to `begin_import`, which says them.
+    /// fields (and the file rows — a dump or a wallet.dat is judged by
+    /// Core) pass to `begin_import`, which says them.
     #[must_use]
     pub fn source_precheck(&mut self, wif: &str, xpub: &str) -> bool {
         let source = match self.source_sel {
-            Source::DumpFile => return true,
+            // The dump and the wallet.dat rows are judged by Core at the
+            // import (the files themselves).
+            Source::DumpFile | Source::WalletDat => return true,
             Source::Wif if wif.trim().is_empty() => return true,
             Source::Xpub if xpub.trim().is_empty() => return true,
             Source::Wif => RestoreSource::Wif(wif.trim().to_string()),
@@ -737,9 +876,9 @@ impl OnboardingImportVm {
         let source = match sel {
             Source::Wif => RestoreSource::Wif(t.to_string()),
             Source::Xpub => RestoreSource::Xpub(t.to_string()),
-            // The dump path is judged by Core at the import, like the
-            // file itself.
-            Source::DumpFile => return,
+            // The dump and the wallet.dat paths are judged by Core at the
+            // import, like the files themselves.
+            Source::DumpFile | Source::WalletDat => return,
         };
         self.judge_source(source);
     }
@@ -752,6 +891,10 @@ impl OnboardingImportVm {
         self.password_error.clear();
         self.confirm_error.clear();
         self.source_error.clear();
+        // P7-W3: the wallet file's password error goes with the emptied
+        // fields too (a fresh visit starts clean at both fields).
+        self.dat_password_error.clear();
+        self.reset_dat_password();
         // P7-S3: the month pick goes with the emptied fields — a fresh
         // visit starts at "I don't know".
         self.birthday_sel = 0;
@@ -764,6 +907,13 @@ impl OnboardingImportVm {
     ///
     /// The secrets are KEPT until the result returns (the AppVm needs the
     /// password for `restore_wallet`); they clear inside `apply_import`.
+    ///
+    /// P7-W3: the Core wallet file's own password rides along too (the
+    /// wallet.dat's lock — not the new vault's, which is the form's
+    /// password above): empty = `None` (a plain file), anything else is
+    /// passed to Core byte for byte (no trimming — a password can be any
+    /// text).
+    #[allow(clippy::too_many_arguments)] // the request's parts, all borrowed
     pub fn begin_import(
         &mut self,
         name: &str,
@@ -772,6 +922,7 @@ impl OnboardingImportVm {
         dump_path: &str,
         wif: &str,
         xpub: &str,
+        dat_password: &str,
     ) -> Option<ImportRequest> {
         if self.step != Step::Form || self.import_in_flight {
             return None;
@@ -803,9 +954,26 @@ impl OnboardingImportVm {
                 self.source_error = crate::i18n::tr("Enter your account xpub").to_string();
                 None
             }
+            // P7-W3: the shared file row (the dump source's field) — an
+            // empty path is refused with the wallet file's own sentence.
+            Source::WalletDat if dump_path.trim().is_empty() => {
+                self.source_error =
+                    crate::i18n::tr("Enter the path to your wallet.dat file").to_string();
+                None
+            }
             Source::DumpFile => Some(RestoreSource::DumpFile(PathBuf::from(dump_path.trim()))),
             Source::Wif => Some(RestoreSource::Wif(wif.trim().to_string())),
             Source::Xpub => Some(RestoreSource::Xpub(xpub.trim().to_string())),
+            // P7-W3: the file's OWN password — empty = `None` (a plain
+            // file), never trimmed (byte for byte, the core's rule).
+            Source::WalletDat => Some(RestoreSource::WalletDat {
+                path: PathBuf::from(dump_path.trim()),
+                password: if dat_password.is_empty() {
+                    None
+                } else {
+                    Some(SecretString::new(dat_password.to_string()))
+                },
+            }),
         };
         let others_ok = self.name_error.is_empty()
             && self.password_error.is_empty()
@@ -954,26 +1122,68 @@ impl OnboardingImportVm {
             Err(e) => {
                 self.step = Step::Form;
                 self.lines = None;
-                match messages::import_source_rejection(&e) {
-                    // P6-X135: the refusal is about the source (a key, an
-                    // xpub, a file unreadable or not a dump): the same
-                    // fixed sentence goes to the source's own field — red,
-                    // scrolled to, focused — not the bar. (The passwords
-                    // were cleared above on the send; that stays.)
-                    // Kind-only log: an import error must never carry key
-                    // text.
-                    Some(s) => {
-                        tracing::warn!(kind = messages::kind(&e), "import refused at the source");
-                        self.error.clear();
-                        self.source_error = s.into_owned();
-                        self.source_focus_seq += 1;
+                if self.source_sel == Source::WalletDat {
+                    // P7-W3: the wallet file's refusals land at the form's
+                    // OWN fields with the core's sentences (its typed text
+                    // names public metadata only — never pasted input):
+                    // the password refusals red at the password field
+                    // (focus there; the file path stays), the file
+                    // refusals red at the file row (focus there).
+                    match messages::wallet_dat_rejection(&e) {
+                        Some((messages::WalletDatRefusal::PasswordField, s)) => {
+                            tracing::warn!(
+                                kind = messages::kind(&e),
+                                "import refused at the wallet file's password"
+                            );
+                            self.error.clear();
+                            self.source_error.clear();
+                            self.dat_password_error = s.into_owned();
+                            self.dat_pw_focus_seq += 1;
+                        }
+                        Some((messages::WalletDatRefusal::FileRow, s)) => {
+                            tracing::warn!(
+                                kind = messages::kind(&e),
+                                "import refused at the wallet file's row"
+                            );
+                            self.error.clear();
+                            self.source_error = s.into_owned();
+                            // A file-row refusal clears the password field's
+                            // line (and vice versa above): only the field the
+                            // new refusal names stays red (P7-W3 review).
+                            self.dat_password_error.clear();
+                            self.source_focus_seq += 1;
+                        }
+                        None => {
+                            // Anything else keeps the form's red line.
+                            self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                        }
                     }
-                    None => {
-                        // Anything else keeps the form's red line.
-                        self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                    ImportOutcome::None
+                } else {
+                    match messages::import_source_rejection(&e) {
+                        // P6-X135: the refusal is about the source (a key, an
+                        // xpub, a file unreadable or not a dump): the same
+                        // fixed sentence goes to the source's own field — red,
+                        // scrolled to, focused — not the bar. (The passwords
+                        // were cleared above on the send; that stays.)
+                        // Kind-only log: an import error must never carry key
+                        // text.
+                        Some(s) => {
+                            tracing::warn!(
+                                kind = messages::kind(&e),
+                                "import refused at the source"
+                            );
+                            self.error.clear();
+                            self.source_error = s.into_owned();
+                            self.source_focus_seq += 1;
+                        }
+                        None => {
+                            // Anything else keeps the form's red line.
+                            self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
+                        }
                     }
+                    ImportOutcome::None
                 }
-                ImportOutcome::None
             }
         }
     }
@@ -998,6 +1208,9 @@ impl fmt::Debug for OnboardingImportVm {
             .field("password_error", &self.password_error)
             .field("confirm_error", &self.confirm_error)
             .field("source_error", &self.source_error)
+            // P7-W3: an error sentence, not a secret — the password itself
+            // never lands here (the field stays empty on a refusal).
+            .field("dat_password_error", &self.dat_password_error)
             .field("error", &self.error)
             .field("import_in_flight", &self.import_in_flight)
             .field("created", &self.created)
@@ -1028,7 +1241,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let req = vm
-            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "", "")
             .expect("ready");
         assert_eq!(req.name, "imp");
         assert_eq!(req.password.as_str(), "Gu7$hYp2!kMz");
@@ -1045,7 +1258,15 @@ mod tests {
         let mut v2 = OnboardingImportVm::new();
         v2.source_selected(1);
         let req = v2
-            .begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "  Kabc123  ", "")
+            .begin_import(
+                "i",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "",
+                "  Kabc123  ",
+                "",
+                "",
+            )
             .expect("trimmed");
         assert!(matches!(req.source, RestoreSource::Wif(w) if w == "Kabc123"));
     }
@@ -1061,6 +1282,7 @@ mod tests {
                 "/tmp/dump.txt",
                 "",
                 "",
+                "",
             )
             .expect("ready");
         assert!(
@@ -1074,7 +1296,15 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(2);
         let req = vm
-            .begin_import("watch", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "tpubABC")
+            .begin_import(
+                "watch",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "",
+                "",
+                "tpubABC",
+                "",
+            )
             .expect("ready");
         assert!(
             matches!(req.source, RestoreSource::Xpub(x) if x == "tpubABC"),
@@ -1082,12 +1312,294 @@ mod tests {
         );
     }
 
+    // ── P7-W3: the Core wallet file (the fourth source) ────────────────────
+
+    /// P7-W3: the wallet file's request carries the shared file row's path
+    /// and the file's OWN password — empty = the file has none (`None`). A
+    /// picked month is ignored (the file brings its own dates).
+    #[test]
+    fn begin_import_walletdat_carries_the_path_and_password() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.birthday_selected(3); // picked: ignored for the wallet file
+        let req = vm
+            .begin_import(
+                "imp",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "/tmp/wallet.dat",
+                "",
+                "",
+                "C0re#pass",
+            )
+            .expect("ready");
+        assert!(
+            matches!(&req.source,
+                RestoreSource::WalletDat { path, password }
+                    if path.as_path() == "/tmp/wallet.dat"
+                        && password.as_deref() == Some(&"C0re#pass".to_string())),
+            "the file row's path and the password reach Core as RestoreSource::WalletDat"
+        );
+        assert_eq!(
+            req.birthday, None,
+            "the file brings its own dates (a picked month is ignored)"
+        );
+    }
+
+    /// P7-W3: an empty "Raptoreum Core password" field means the file has
+    /// no password — the request carries `None`.
+    #[test]
+    fn begin_import_walletdat_empty_password_is_none() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        let req = vm
+            .begin_import(
+                "imp",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "/tmp/wallet.dat",
+                "",
+                "",
+                "",
+            )
+            .expect("ready");
+        assert!(
+            matches!(&req.source,
+                RestoreSource::WalletDat { path, password }
+                    if path.as_path() == "/tmp/wallet.dat" && password.is_none()),
+            "an empty field is a plain file (password None)"
+        );
+    }
+
+    /// P7-W3: an empty path is refused with the wallet file's own sentence
+    /// (at the file row, like the dump's).
+    #[test]
+    fn begin_import_walletdat_empty_path_is_refused() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        assert!(
+            vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "", "")
+                .is_none(),
+            "no path, no import"
+        );
+        assert_eq!(vm.source_error(), "Enter the path to your wallet.dat file");
+        assert_eq!(vm.step(), Step::Form);
+    }
+
+    /// P7-W3: a wrong-password / needs-password refusal lands red at the
+    /// password field (focus there; the file row's error line stays clean —
+    /// the path stays), the form's red line clean too.
+    #[test]
+    fn apply_import_walletdat_password_refusal_lands_at_the_password_field() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.begin_import(
+            "imp",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/wallet.dat",
+            "",
+            "",
+            "bad",
+        )
+        .expect("ready");
+        let outcome = vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: wrong password for the master key".to_string(),
+        )));
+        assert_eq!(outcome, ImportOutcome::None);
+        assert_eq!(vm.step(), Step::Form);
+        assert!(
+            !vm.dat_password_error().is_empty(),
+            "the core's sentence lands at the password field"
+        );
+        assert_eq!(vm.dat_pw_focus_seq(), 1, "focus goes to the password field");
+        assert_eq!(
+            vm.source_error(),
+            "",
+            "the file row stays clean (the path stays)"
+        );
+        assert_eq!(vm.error(), "", "the form's red line stays clean");
+    }
+
+    /// P7-W3: a file refusal (not a wallet file, damaged, not supported,
+    /// …) lands red at the file row with the core's sentence — the password
+    /// field stays clean.
+    #[test]
+    fn apply_import_walletdat_file_refusal_lands_at_the_file_row() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.begin_import(
+            "imp",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/wallet.dat",
+            "",
+            "",
+            "bad",
+        )
+        .expect("ready");
+        let outcome = vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: the file could not be read (it is not a wallet file)".to_string(),
+        )));
+        assert_eq!(outcome, ImportOutcome::None);
+        assert!(
+            !vm.source_error().is_empty(),
+            "the core's sentence lands at the file row"
+        );
+        assert_eq!(vm.source_focus_seq(), 1, "focus goes to the file row");
+        assert_eq!(
+            vm.dat_password_error(),
+            "",
+            "the password field stays clean"
+        );
+    }
+
+    /// P7-W3 review: a wallet-file refusal clears the OTHER field's line —
+    /// a file-row sentence clears the password field's line and vice versa,
+    /// so only the field the new refusal names stays red.
+    #[test]
+    fn apply_import_walletdat_row_and_password_errors_clear_each_other() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.begin_import(
+            "imp",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/wallet.dat",
+            "",
+            "",
+            "bad",
+        )
+        .expect("ready");
+
+        // A file-row refusal lands red at the file row; the password field
+        // is clean.
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: the file could not be read (it is not a wallet file)".to_string(),
+        )));
+        assert!(!vm.source_error().is_empty(), "the file row is red");
+        assert_eq!(vm.dat_password_error(), "", "the password field is clean");
+
+        // A password refusal lands red at the password field and CLEARS the
+        // file row's line.
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: wrong password for the master key".to_string(),
+        )));
+        assert!(
+            !vm.dat_password_error().is_empty(),
+            "the password field is red"
+        );
+        assert_eq!(vm.source_error(), "", "the file row's line is cleared");
+
+        // The other way round: a file-row refusal clears the password
+        // field's line.
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: the file could not be read (it is not a wallet file)".to_string(),
+        )));
+        assert!(!vm.source_error().is_empty(), "the file row is red again");
+        assert_eq!(vm.dat_password_error(), "", "the password field is cleared");
+    }
+
+    /// P7-W3: a wallet-file refusal that names neither field keeps the
+    /// form's red line (the plain import sentence), like every other
+    /// non-source failure today.
+    #[test]
+    fn apply_import_walletdat_other_refusal_keeps_the_form_line() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.begin_import(
+            "imp",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/wallet.dat",
+            "",
+            "",
+            "",
+        )
+        .expect("ready");
+        let outcome = vm.apply_import(Err(CoreError::Other(
+            "restore: the wallet already exists".to_string(),
+        )));
+        assert_eq!(outcome, ImportOutcome::None);
+        assert!(!vm.error().is_empty(), "the form's red line shows");
+        assert_eq!(vm.source_error(), "");
+        assert_eq!(vm.dat_password_error(), "");
+    }
+
+    /// P7-W3: switching the source clears the password field's error (the
+    /// field itself leaves the form with the row).
+    /// P6-X148: the Core password can be the new wallet's only when it meets
+    /// the rule; the switch starts on; too weak is said once the field is
+    /// left and goes as soon as it isn't.
+    #[test]
+    fn walletdat_the_core_password_is_kept_only_when_it_meets_the_rule() {
+        const CORE_PW: &str = "Gu7$hYp2!kMz";
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        assert!(!vm.dat_keep(), "an empty field has nothing to keep");
+        vm.dat_password_edited("short", "imp");
+        assert!(!vm.dat_keep());
+        assert!(!vm.dat_weak(), "not while it is being typed");
+        vm.dat_password_left("short");
+        assert!(vm.dat_weak());
+        vm.dat_password_edited("shorter", "imp");
+        assert!(vm.dat_weak(), "still too weak");
+        vm.dat_password_edited(CORE_PW, "imp");
+        assert!(!vm.dat_weak());
+        assert!(vm.dat_rule_ok() && vm.dat_keep(), "kept by default");
+        vm.dat_keep_changed(false);
+        assert!(!vm.dat_keep(), "the user wants a new one");
+        assert!(vm.dat_rule_ok(), "and can go back");
+        vm.dat_keep_changed(true);
+        assert!(vm.dat_keep());
+        // The name counts in the rule: a password that is the name is weak.
+        vm.dat_password_edited(CORE_PW, CORE_PW);
+        assert!(!vm.dat_keep());
+        vm.dat_password_edited(CORE_PW, "imp");
+        assert!(vm.dat_keep());
+        // Emptied: nothing to say, nothing to keep.
+        vm.dat_password_edited("", "imp");
+        vm.dat_password_left("");
+        assert!(!vm.dat_keep() && !vm.dat_weak());
+        // Another source never keeps it, and the choice starts afresh.
+        vm.dat_password_edited(CORE_PW, "imp");
+        vm.dat_keep_changed(false);
+        vm.source_selected(0);
+        assert!(!vm.dat_keep());
+        vm.source_selected(3);
+        assert!(!vm.dat_rule_ok());
+        vm.dat_password_edited(CORE_PW, "imp");
+        assert!(vm.dat_keep(), "on again for a fresh form");
+    }
+
+    #[test]
+    fn walletdat_source_switch_clears_the_password_error() {
+        let mut vm = OnboardingImportVm::new();
+        vm.source_selected(3);
+        vm.begin_import(
+            "imp",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/wallet.dat",
+            "",
+            "",
+            "bad",
+        )
+        .expect("ready");
+        vm.apply_import(Err(CoreError::Other(
+            "wallet.dat: wrong password for the master key".to_string(),
+        )));
+        assert!(!vm.dat_password_error().is_empty());
+        vm.source_selected(0);
+        assert_eq!(vm.dat_password_error(), "", "a source switch clears it");
+    }
+
     #[test]
     fn begin_import_request_becomes_the_frozen_wallet() {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let wallet = vm
-            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "", "")
             .expect("ready")
             .into_wallet();
         assert_eq!(wallet.name, "imp");
@@ -1110,7 +1622,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let req = vm
-            .begin_import("imp", PW, PW, "", "Kabc123", "")
+            .begin_import("imp", PW, PW, "", "Kabc123", "", "")
             .expect("ready");
         assert_eq!(req.birthday, None, "'I don't know' sends None");
 
@@ -1119,7 +1631,7 @@ mod tests {
         vm.source_selected(1);
         vm.birthday_selected(3);
         let req = vm
-            .begin_import("imp", PW, PW, "", "Kabc123", "")
+            .begin_import("imp", PW, PW, "", "Kabc123", "", "")
             .expect("ready");
         assert_eq!(
             req.birthday,
@@ -1143,7 +1655,7 @@ mod tests {
         vm.birthday_selected(3);
         vm.source_selected(2);
         let req = vm
-            .begin_import("imp", PW, PW, "", "", "tpubABC")
+            .begin_import("imp", PW, PW, "", "", "tpubABC", "")
             .expect("xpub ready");
         assert!(req.birthday.is_some(), "the xpub request keeps the pick");
         let mut vm = OnboardingImportVm::new();
@@ -1151,7 +1663,7 @@ mod tests {
         vm.birthday_selected(3);
         vm.source_selected(0);
         let req = vm
-            .begin_import("imp", PW, PW, "/tmp/dump.txt", "", "")
+            .begin_import("imp", PW, PW, "/tmp/dump.txt", "", "", "")
             .expect("dump ready");
         assert_eq!(
             req.birthday, None,
@@ -1175,7 +1687,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         assert!(
-            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
+            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "", "")
                 .is_none(),
             "empty name"
         );
@@ -1184,7 +1696,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         assert!(
-            vm.begin_import("imp", "", "", "", "Kabc", "").is_none(),
+            vm.begin_import("imp", "", "", "", "Kabc", "", "").is_none(),
             "empty password"
         );
         assert_eq!(vm.password_error(), "Choose a password");
@@ -1192,7 +1704,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         assert!(
-            vm.begin_import("imp", "Gu7$hYp2!kMz", "pw-b", "", "Kabc", "")
+            vm.begin_import("imp", "Gu7$hYp2!kMz", "pw-b", "", "Kabc", "", "")
                 .is_none(),
             "mismatched confirm"
         );
@@ -1211,7 +1723,7 @@ mod tests {
             let mut vm = OnboardingImportVm::new();
             vm.source_selected(sel);
             assert!(
-                vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", dp, w, x)
+                vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", dp, w, x, "")
                     .is_none(),
                 "source {sel} with an empty field"
             );
@@ -1224,7 +1736,7 @@ mod tests {
     fn selecting_a_row_clears_the_previous_error() {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
-        let _ = vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "");
+        let _ = vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "", "");
         assert_eq!(vm.source_error(), "Enter your WIF private key");
         vm.source_selected(2);
         assert_eq!(
@@ -1240,10 +1752,10 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "", "")
             .expect("first submit");
         assert!(
-            vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
+            vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "", "")
                 .is_none(),
             "no second submit while in flight"
         );
@@ -1263,7 +1775,15 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(2);
         let _ = vm
-            .begin_import("watch", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "tpubABC")
+            .begin_import(
+                "watch",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "",
+                "",
+                "tpubABC",
+                "",
+            )
             .expect("submit");
         assert_eq!(
             vm.apply_import(Ok(info("watch"))),
@@ -1281,7 +1801,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "garbage", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "garbage", "", "")
             .expect("submit");
         assert_eq!(
             vm.apply_import(Err(CoreError::Other("bad WIF (base58check)".into()))),
@@ -1300,7 +1820,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "", "")
             .expect("submit");
         vm.sync_progress(&scan_mid());
         assert_eq!(vm.progress(), "Scanning blocks");
@@ -1335,7 +1855,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "", "")
             .expect("submit");
         let mut p = scan_mid();
         assert!(!vm.sync_progress(&p), "mid-scan does not settle");
@@ -1416,7 +1936,7 @@ mod tests {
         assert!(vm.source_precheck(wif, ""), "a readable key passes");
         assert!(vm.source_error().is_empty());
         let req = vm
-            .begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", wif, "")
+            .begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", wif, "", "")
             .expect("ready");
         assert!(matches!(req.source, RestoreSource::Wif(_)));
     }
@@ -1429,7 +1949,7 @@ mod tests {
         // A key Core cannot read: the field gets the same fixed sentence.
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
-        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "", "")
             .expect("ready");
         assert!(vm.import_in_flight());
         let out = vm.apply_import(Err(CoreError::Other(
@@ -1448,8 +1968,16 @@ mod tests {
         );
         // A file Core cannot read as a dump: the same routing.
         let mut vm = OnboardingImportVm::new();
-        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "/tmp/dump.txt", "", "")
-            .expect("ready");
+        vm.begin_import(
+            "i",
+            "Gu7$hYp2!kMz",
+            "Gu7$hYp2!kMz",
+            "/tmp/dump.txt",
+            "",
+            "",
+            "",
+        )
+        .expect("ready");
         let out = vm.apply_import(Err(CoreError::Io(
             "failed to read dump file /tmp/dump.txt: No such file".to_string(),
         )));
@@ -1462,7 +1990,7 @@ mod tests {
         // Anything else (not about the source) stays in the bar.
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
-        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
+        vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "", "")
             .expect("ready");
         let out = vm.apply_import(Err(CoreError::AlreadyRunning));
         assert_eq!(out, ImportOutcome::None);
@@ -1519,13 +2047,13 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         assert!(
-            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "")
+            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "", "")
                 .is_none()
         );
         assert!(!vm.name_error().is_empty() && !vm.source_error().is_empty());
         assert_eq!(vm.source_focus_seq(), 0, "the name field is first");
         assert!(
-            vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "")
+            vm.begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "", "")
                 .is_none()
         );
         assert_eq!(vm.source_focus_seq(), 1);
@@ -1537,7 +2065,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "", "")
             .expect("submit");
         assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
         vm
@@ -1651,7 +2179,7 @@ mod tests {
         vm.mode_selected(0);
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "", "")
             .expect("submit");
         let none = ScanContext::default();
         // Before the vault exists nothing ends the screen.
@@ -1685,6 +2213,7 @@ mod tests {
                 "Hunter2-Secret!q",
                 "",
                 "Kabc",
+                "",
                 "",
             )
             .expect("submit");
@@ -1735,6 +2264,7 @@ mod tests {
                 "/tmp/dump.txt",
                 "",
                 "",
+                "",
             )
             .expect("submit");
         assert_eq!(
@@ -1769,6 +2299,7 @@ mod tests {
                 "/tmp/dump.txt",
                 "",
                 "",
+                "",
             )
             .expect("submit");
         assert_eq!(
@@ -1788,7 +2319,7 @@ mod tests {
         assert_eq!(vm.mode(), Mode::Fast, "Fast is preselected");
         vm.source_selected(1);
         let req = vm
-            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "", "")
             .expect("submit");
         assert!(req.fast, "a Fast import asks for the fast path");
         let mut vm = OnboardingImportVm::new();
@@ -1798,7 +2329,7 @@ mod tests {
         assert_eq!(vm.mode(), Mode::Private);
         vm.source_selected(1);
         let req = vm
-            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "", "")
             .expect("submit");
         assert!(!req.fast, "a Private import stays P2P only");
     }
@@ -1875,7 +2406,7 @@ mod tests {
         vm.mode_selected(0);
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "")
+            .begin_import("imp", "Kp4!zW9#mQ2x", "Kp4!zW9#mQ2x", "", "Kabc", "", "")
             .expect("submit");
         assert_eq!(vm.apply_import(Ok(info("imp"))), ImportOutcome::ScanRunning);
         let names: Vec<_> = x63b_rows(&vm).iter().map(|(n, _)| *n).collect();
@@ -1910,5 +2441,43 @@ mod tests {
         p.sync_progress_in(&x60_sync(SyncPhase::Scanning, 1, 120_000), &unreachable);
         assert_eq!(p.note_line(), "");
         assert_eq!(x63b_rows(&p).len(), 2);
+    }
+
+    /// P6-X151 (the owner's test, 12-01): the first filter shows what Core
+    /// writes — `wallet.dat`, its dated backups, a named wallet's — and not
+    /// everything (the dialogs match `*.` and each entry, with `*` and `?`).
+    #[test]
+    fn x151_the_wallet_file_filter_shows_cores_own_names() {
+        fn like(pattern: &[u8], name: &[u8]) -> bool {
+            match (pattern.first(), name.first()) {
+                (None, None) => true,
+                (Some(b'*'), _) => {
+                    like(&pattern[1..], name) || (!name.is_empty() && like(pattern, &name[1..]))
+                }
+                (Some(b'?'), Some(_)) => like(&pattern[1..], &name[1..]),
+                (Some(p), Some(n)) => p.eq_ignore_ascii_case(n) && like(&pattern[1..], &name[1..]),
+                _ => false,
+            }
+        }
+        let shown = |name: &str| {
+            OnboardingImportVm::IMPORT_WALLET_DAT_FILTERS[0]
+                .extensions
+                .iter()
+                .any(|e| like(format!("*.{e}").as_bytes(), name.as_bytes()))
+        };
+        for name in [
+            "wallet.dat",
+            "Wallet.DAT",
+            "wallet.dat.2026-12-01-21-22",
+            "nodes.dat.2026-03-05-01-11",
+            "rewards.2026-03-05-01-11",
+            "wallet.bak",
+            "wallet.dat.old",
+        ] {
+            assert!(shown(name), "{name}");
+        }
+        for name in ["notes.txt", "wallet", "photo.2026.jpg", "wallet.dat2"] {
+            assert!(!shown(name), "{name}");
+        }
     }
 }

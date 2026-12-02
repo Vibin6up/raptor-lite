@@ -50,7 +50,7 @@ use rl_core::{
         CoreError, CreateWallet, Draft, FutureDirection, FutureLock, FutureParams, HistoryQuery,
         IpfsPreviews, LongLockOverride, PlanId, RestoreSource, RestoreWallet, RunId, ScriptView,
         SecretString, SendAmount, SendRequest, ServicesSettings, Snapshot, SyncPhase, TxStatus,
-        TxSummary, WalletInfo,
+        TxSummary, WALLET_DAT_ONE_WALLET_WARNING, WalletInfo,
     },
     // P5-A0-2: the live side (broadcaster + SPV side + the sync/follow
     // threads) runs beside `Core` in rl-core, shared with the GUI.
@@ -300,6 +300,25 @@ pub struct RestoreArgs {
     /// An inline account xpub (watch-only).
     #[arg(long, group = "source", value_name = "XPUB")]
     pub xpub: Option<String>,
+    /// A Core `wallet.dat` file: its keys are imported into the restored
+    /// wallet (plain or encrypted; P7-W2).
+    #[arg(
+        long,
+        group = "source",
+        value_name = "PATH",
+        help = format!(
+            "A Core `wallet.dat` file: its keys are imported into the restored wallet (plain or encrypted). \
+             {WALLET_DAT_ONE_WALLET_WARNING}"
+        )
+    )]
+    pub wallet_dat: Option<PathBuf>,
+    /// The `wallet.dat` file's own passphrase (Core's lock on it — NOT the
+    /// vault password) from a file (or `-` for stdin); one trailing line
+    /// ending (LF or CR LF) is removed. Keeps the secret off the command
+    /// line; `$RL_WALLET_DAT_PASSWORD` remains the last fallback (the
+    /// vault password has one, so this does too).
+    #[arg(long, value_name = "PATH")]
+    pub wallet_dat_password_file: Option<PathBuf>,
     /// Restore birthday month (Fable 016, D3): `YYYY-MM` — the wallet's
     /// earliest known activity month, same meaning as the GUI's restore
     /// month picker: the restore scans from the newest checkpoint at or
@@ -1300,6 +1319,23 @@ fn vault_password_opt(
     Ok(env_nonempty("RL_VAULT_PASSWORD").map(Zeroizing::new))
 }
 
+/// P7-W2: the `wallet.dat` file's OWN passphrase (Core's lock on that
+/// file — NOT the new wallet's vault password). Comes the same way the
+/// vault password does: `--wallet-dat-password-file` (a path, or `-` for
+/// stdin), then `$RL_WALLET_DAT_PASSWORD` — the vault password already
+/// has an environment variable, so this one carries the same pattern.
+/// Never an argument (it would sit on the command line). Optional: a
+/// plain file needs nothing, and an encrypted file without one is
+/// refused with the typed "it needs a password" before any KDF round.
+/// A file read error is a hard error — a missing file is not "no
+/// password".
+fn wallet_dat_password(file: Option<&Path>) -> Result<Option<Zeroizing<String>>, String> {
+    if let Some(p) = file {
+        return Ok(Some(read_secret_file(p)?));
+    }
+    Ok(env_nonempty("RL_WALLET_DAT_PASSWORD").map(Zeroizing::new))
+}
+
 /// Which wallet files exist (B4-1 allows at most one per data dir).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WalletState {
@@ -1632,6 +1668,20 @@ fn check_fee_bound(miner_fee_sats: u64, allow_high_fee: bool) -> Result<(), Stri
     ))
 }
 
+/// The result's JSON value: ONE shape for every restore source (P7-W2:
+/// `--wallet-dat` renders exactly like `--file` — the dat restore adds no
+/// fields of its own, only its one-wallet warning rides in `warnings`).
+fn wallet_result_json(info: &WalletInfo) -> Value {
+    json!({
+        "ok": true,
+        "name": info.name,
+        "created_at": info.created_at,
+        "mnemonic": info.words.as_ref().map(|w| w.join(" ")),
+        "xpub": info.xpub,
+        "warnings": info.warnings,
+    })
+}
+
 /// The one create/restore/import result, both modes.
 ///
 /// `kind` is the human-mode verb (`created` / `restored` / `imported`).
@@ -1644,14 +1694,7 @@ fn check_fee_bound(miner_fee_sats: u64, allow_high_fee: bool) -> Result<(), Stri
 fn print_wallet_result(kind: &str, info: &WalletInfo, json: bool) {
     let words = info.words.as_ref().map(|w| w.join(" "));
     if json {
-        print_json_line(&json!({
-            "ok": true,
-            "name": info.name,
-            "created_at": info.created_at,
-            "mnemonic": words,
-            "xpub": info.xpub,
-            "warnings": info.warnings,
-        }));
+        print_json_line(&wallet_result_json(info));
         return;
     }
     println!("wallet {kind}: {}", info.name);
@@ -2201,8 +2244,15 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
+    // P7-W2: the `wallet.dat` file's OWN passphrase (Core's, not the
+    // vault's) — the same way the vault password comes in, resolved
+    // before any core starts.
+    let dat_password = match wallet_dat_password(a.wallet_dat_password_file.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
     // Exactly one source flag is guaranteed by the clap source group; all
-    // five reach B4-1's `restore_wallet`.
+    // six reach B4-1's `restore_wallet`.
     let source = if let Some(p) = &a.file {
         RestoreSource::DumpFile(p.clone())
     } else if let Some(w) = wif.take() {
@@ -2216,11 +2266,21 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         }
     } else if let Some(x) = &a.xpub {
         RestoreSource::Xpub(x.clone())
+    } else if let Some(p) = &a.wallet_dat {
+        // P7-W2: a Core `wallet.dat` — the file itself, plain or
+        // encrypted. `RestoreSource` holds plain strings (frozen api
+        // shape): copy out; the zeroizing buffer wipes on drop.
+        let password = dat_password.map(|p| SecretString::new(p.as_str().to_string()));
+        RestoreSource::WalletDat {
+            path: p.clone(),
+            password,
+        }
     } else {
         // Unreachable (the clap group requires exactly one) — defensive
         // typed error rather than a panic.
         return report_error(
-            "exactly one of --file, --wif-file, --wif, --words-file, --words, --xpub is required",
+            "exactly one of --file, --wif-file, --wif, --words-file, --words, --xpub, \
+             --wallet-dat is required",
             a.json,
             EXIT_USAGE,
         );
@@ -5903,6 +5963,95 @@ mod tests {
             .err()
             .expect("a server without a port is refused");
         assert!(matches!(e.kind(), ErrorKind::ValueValidation), "{e:?}");
+    }
+
+    /// P7-W2: `--wallet-dat` is one of restore's source flags — the clap
+    /// source group excludes every other source (`--file`, `--wif`, ...),
+    /// and a bare `--wallet-dat` parses to the file's path.
+    #[test]
+    fn restore_wallet_dat_excludes_the_other_sources() {
+        for other in [
+            &["--file", "d.txt"],
+            &["--wif-file", "w.txt"],
+            &["--wif", "cVx..."],
+            &["--words-file", "m.txt"],
+            &["--words", "abandon about"],
+            &["--xpub", "xpub..."],
+        ] {
+            let args = std::iter::once("rl-cli")
+                .chain(std::iter::once("restore"))
+                .chain(other.iter().copied())
+                .chain(["--wallet-dat", "wallet.dat"]);
+            let e = Cli::try_parse_from(args)
+                .err()
+                .unwrap_or_else(|| panic!("{} + --wallet-dat must be refused", other[0]));
+            assert!(
+                matches!(e.kind(), ErrorKind::ArgumentConflict),
+                "{} + --wallet-dat should be an argument conflict, got {e:?}",
+                other[0]
+            );
+        }
+        // A bare `--wallet-dat` parses; the path rides through as an OsStr
+        // (a PathBuf, never parsed as text).
+        let cli = Cli::try_parse_from(["rl-cli", "restore", "--wallet-dat", "wallet.dat"]).unwrap();
+        match cli.cmd {
+            Cmd::Restore(a) => assert_eq!(a.wallet_dat.as_deref(), Some(Path::new("wallet.dat"))),
+            _ => panic!("not restore"),
+        }
+    }
+
+    /// P7-W2: the `restore` help line for `--wallet-dat` names the source
+    /// and carries the one-wallet warning (the same sentence the result's
+    /// `warnings` always carries for this source).
+    #[test]
+    fn restore_help_lists_the_wallet_dat_source_and_its_warning() {
+        let e = Cli::try_parse_from(["rl-cli", "restore", "--help"])
+            .err()
+            .expect("--help is a display error");
+        assert!(matches!(e.kind(), ErrorKind::DisplayHelp), "{e:?}");
+        let help = e.to_string();
+        assert!(
+            help.contains("--wallet-dat <PATH>"),
+            "the flag is listed:\n{help}"
+        );
+        assert!(
+            help.contains(WALLET_DAT_ONE_WALLET_WARNING),
+            "the one-wallet warning is in the help:\n{help}"
+        );
+        // The password file's flag is listed too (the same pattern as the
+        // vault's --password-file).
+        assert!(help.contains("--wallet-dat-password-file"), "{help}");
+    }
+
+    /// P7-W2: the JSON result keeps the `--file` shape for the dat source
+    /// — one renderer for every source; the dat restore adds no fields of
+    /// its own, only its one-wallet warning in `warnings`.
+    #[test]
+    fn restore_result_json_keeps_the_file_shape_for_the_dat_source() {
+        let info = WalletInfo {
+            name: "w1c".to_string(),
+            created_at: 0,
+            words: None,
+            xpub: Some("xpubregtest".to_string()),
+            warnings: vec![WALLET_DAT_ONE_WALLET_WARNING.to_string()],
+        };
+        let v = wallet_result_json(&info);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["name"], "w1c");
+        assert_eq!(v["created_at"], 0);
+        assert!(v["mnemonic"].is_null(), "restore never re-shows words");
+        assert_eq!(v["xpub"], "xpubregtest");
+        assert_eq!(v["warnings"][0], WALLET_DAT_ONE_WALLET_WARNING);
+        // Exactly these keys — nothing per-source.
+        let keys: std::collections::BTreeSet<_> =
+            v.as_object().expect("object").keys().cloned().collect();
+        assert_eq!(
+            keys,
+            ["created_at", "mnemonic", "name", "ok", "warnings", "xpub"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
     }
 
     /// `fmt_duration_h` humanizes the unlock-rule duration (P4F-1): the

@@ -19,6 +19,7 @@ import { KitAmountInput } from "../components/amount-input.slint";
 import { KitButton } from "../components/button.slint";
 import { KitChipRow } from "../components/chip.slint";
 import { KitField } from "../components/field.slint";
+import { KitOffButton, KitHoverTip } from "../components/kit.slint"; // P6-X153
 import { KitPageHeader } from "../components/page-header.slint";
 import { KitScrollbar } from "../components/scrollbar.slint";
 import { KitToggle } from "../components/toggle.slint";
@@ -78,6 +79,8 @@ export global SendForm {
     // Label + balance ("" until the snapshot lands) + the Next gate.
     in property<string> spendable-text: "";
     in property<bool> next-enabled: false;
+    // P6-X153: why Next is greyed while the first scan runs ("" = it does not).
+    in property<string> off-reason: "";
     // P6-M4a (FINDINGS M4): the over-balance error's offer is on — the
     // "Send all instead" text button under the amount box.
     in property<bool> offer-send-all: false;
@@ -910,9 +913,10 @@ export component SendScreen inherits Rectangle {
             }
 
             // Next (decision 4): enabled only with a valid address AND amount.
-            next-b := KitButton {
+            next-b := KitOffButton {
                 text: @tr("Next");
                 disabled: !SendForm.next-enabled;
+                reason: SendForm.off-reason;
                 clicked => {
                     SendForm.next-pressed();
                 }
@@ -938,5 +942,17 @@ export component SendScreen inherits Rectangle {
         viewport-height: flick.height;
         content-height: flick.content-height;
         viewport-y <=> flick.content-y;
+    }
+
+    // P6-X153: why Next is greyed, on its hover (drawn last).
+    next-tip := KitHoverTip {
+        text: SendForm.off-reason;
+        shown: next-b.explaining;
+        anchor-x: next-b.absolute-position.x - root.absolute-position.x;
+        anchor-y: next-b.absolute-position.y - root.absolute-position.y;
+        anchor-width: next-b.width;
+        anchor-height: next-b.height;
+        area-width: root.width;
+        area-height: root.height;
     }
 }

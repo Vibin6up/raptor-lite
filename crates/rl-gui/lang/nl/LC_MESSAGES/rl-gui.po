@@ -197,6 +197,9 @@ msgstr "Er is al een wallet met deze naam. Kies een andere naam."
 msgid "About"
 msgstr "Over"
 
+msgid "About this import"
+msgstr "Over deze import"
+
 msgid "About {} left"
 msgstr "Ongeveer {} resterend"
 
@@ -548,9 +551,6 @@ msgstr "Een paar blokken nogmaals controleren"
 msgid "Checking for spent coins"
 msgstr "Controleren op uitgegeven munten"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Controleren op uitgegeven munten, {} van {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Betaling {} van {} controleren"
 
@@ -601,6 +601,9 @@ msgstr "Met Exporteren krijgt u een CSV-bestand in platte tekst met alle transac
 
 msgid "Close"
 msgstr "Sluiten"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Sluit Raptoreum Core voordat u importeert. Gebruik daarna maar één van de twee wallets: munten die Core op nieuwe sleutels ontvangt, zijn hier niet te zien."
 
 msgid "Close anyway"
 msgstr "Toch sluiten"
@@ -739,6 +742,9 @@ msgstr "Transactie-ID kopiëren"
 
 msgid "Copy {}"
 msgstr "{} kopiëren"
+
+msgid "Core wallet file"
+msgstr "Core-walletbestand"
 
 msgid "Could not open the explorer: {}"
 msgstr "Explorer kon niet worden geopend: {}"
@@ -926,9 +932,6 @@ msgstr "Blokheaders downloaden"
 msgid "Downloading headers"
 msgstr "Headers downloaden"
 
-msgid "Downloading headers, {}"
-msgstr "Headers downloaden, {}"
-
 msgid "Downloading older headers"
 msgstr "Oudere headers downloaden"
 
@@ -1039,6 +1042,9 @@ msgstr "Voer het wachtwoord in waarmee de back-up is gemaakt."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Voer het pad in naar het dumpbestand dat dumpwallet heeft aangemaakt"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Voer het pad naar uw wallet.dat-bestand in"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Voer uw wachtwoord in, samen met de resetcode die u hebt bewaard toen u tweefactorauthenticatie (2FA) inschakelde. Hiermee schakelt u 2FA uit. De wallet blijft vergrendeld."
@@ -1378,6 +1384,9 @@ msgstr "Nieuwste release: {}  ·  update beschikbaar"
 
 msgid "Leave"
 msgstr "Verlaten"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Laat leeg als de wallet er geen heeft"
 
 msgid "Leave onboarding?"
 msgstr "Configuratie verlaten?"
@@ -2048,6 +2057,15 @@ msgstr "Raptor Lite — componentenkit 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Raptoreum Core dumpwallet-uitvoer"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core had dit bestand open toen het werd gekopieerd, dus de nieuwste sleutels kunnen ontbreken. Sluit Raptoreum Core en importeer het bestand voor de zekerheid opnieuw."
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum Core-wachtwoord"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "De wallet.dat van Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Alleen Raptoreum-peers. Bij een sleutel of wallet met een lange transactiegeschiedenis kan de scan een uur of langer duren."
 
@@ -2132,6 +2150,9 @@ msgstr "Wallet herstellen"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Herstel geannuleerd — de ingevoerde herstelwoorden zijn gewist"
 
+msgid "Restore from a Core wallet file"
+msgstr "Herstellen uit een Core-walletbestand"
+
 msgid "Restore from a backup file"
 msgstr "Herstellen uit een back-upbestand"
 
@@ -2215,9 +2236,6 @@ msgstr "Blokken scannen voor deze wallet"
 
 msgid "Scan paused"
 msgstr "Scan gepauzeerd"
-
-msgid "Scanned {} blocks"
-msgstr "{} blokken gescand"
 
 msgid "Scanning blocks"
 msgstr "Blokken scannen"
@@ -2795,6 +2813,9 @@ msgstr "De wallet is vergrendeld — ontgrendel de wallet eerst"
 msgid "The wallet is still locked"
 msgstr "De wallet is nog steeds vergrendeld"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. Al uw activiteit verschijnt zodra deze is gesynchroniseerd."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "De wallet is nog bezig met synchroniseren. Zodra de synchronisatie klaar is, kan de consolidatie beginnen"
 
@@ -2803,6 +2824,9 @@ msgstr "De wallet is nog bezig met synchroniseren. Zodra de synchronisatie klaar
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "De wallet is nog bezig met synchroniseren. Wacht tot de synchronisatie klaar is en mint daarna."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "De wallet is nog bezig met synchroniseren. U kunt een asset maken zodra deze is gesynchroniseerd."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "De wallet is nog bezig met synchroniseren. U kunt minten zodra deze is gesynchroniseerd."
@@ -2900,6 +2924,9 @@ msgstr "Hiermee opent u de blokexplorer in uw browser. De site krijgt deze trans
 msgid "This password is too common. Choose another."
 msgstr "Dit wachtwoord komt te vaak voor. Kies een ander."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Dit wachtwoord is te zwak voor Raptor Lite. Kies hieronder een nieuw wachtwoord."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Deze betaallink vraagt om een bedrag van nul"
 
@@ -2962,6 +2989,12 @@ msgstr "Deze wallet bevat geen unieke {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Deze wallet is geen eigenaar van deze asset en kan deze daarom niet minten."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Dit walletbestand heeft geen wachtwoord. Laat dit veld leeg en kies hieronder een nieuw wachtwoord."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Dit walletbestand is vergrendeld. Voer het wachtwoord ervan in."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Deze wallet heeft geen munten die nu kunnen worden verzonden."
@@ -3254,8 +3287,14 @@ msgstr "Gebruik maximaal 1 decimaal"
 msgid "Use at most {} decimal places"
 msgstr "Gebruik maximaal {} decimalen"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Gebruik vanaf nu maar één van de twee wallets: munten die Raptoreum Core op nieuwe sleutels ontvangt, zijn hier niet te zien."
+
 msgid "Use this address"
 msgstr "Dit adres gebruiken"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Dit wachtwoord ook voor Raptor Lite gebruiken"
 
 msgid "Used"
 msgstr "Gebruikt"
@@ -3415,6 +3454,9 @@ msgstr "Schrijf de woorden op"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Schrijf ze nu op. U kunt ze later met uw wachtwoord terugzien via Instellingen → Beveiliging."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Verkeerd Raptoreum Core-wachtwoord"
 
 msgid "Wrong password"
 msgstr "Verkeerd wachtwoord"
@@ -3928,6 +3970,9 @@ msgstr "wacht op bevestiging"
 
 msgid "waiting for confirmation time"
 msgstr "Wacht tot het bevestigingstijdstip bekend is"
+
+msgid "wallet.dat file path"
+msgstr "Pad naar het wallet.dat-bestand"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "alleen-lezen — kan saldi volgen, kan niet verzenden"

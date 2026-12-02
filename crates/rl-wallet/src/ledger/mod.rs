@@ -75,7 +75,7 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
 use rl_primitives::script::Script;
-use rl_primitives::tx::{AssetTransfer, FutureTx, RawTx, TxOut, Txid};
+use rl_primitives::tx::{AssetTransfer, FutureTx, OutPoint, RawTx, TxOut, Txid};
 use rl_store::WalletDb;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -379,6 +379,15 @@ pub struct Ledger {
     db: WalletDb,
     params: Params,
     chain: ChainContext,
+    /// P6-X150: the caller's batch transaction is open on our connection
+    /// ([`Self::hold_header_times`]).
+    times_held: bool,
+    /// The stored header times, once read inside that transaction. `None`
+    /// means: read the stored row.
+    times: Option<BTreeMap<u64, i64>>,
+    /// The heights noted inside that transaction: every save of it keeps
+    /// them, booked yet or not.
+    times_kept: std::collections::BTreeSet<u64>,
 }
 
 fn now_secs() -> i64 {
@@ -666,6 +675,9 @@ impl Ledger {
             db,
             params,
             chain: ChainContext::empty(),
+            times_held: false,
+            times: None,
+            times_kept: Default::default(),
         })
     }
 
@@ -675,7 +687,14 @@ impl Ledger {
     pub fn open(path: impl AsRef<std::path::Path>, params: Params) -> Result<Self, LedgerError> {
         let db = WalletDb::open(path)?;
         let chain = load_chain(&db)?;
-        let ledger = Self { db, params, chain };
+        let ledger = Self {
+            db,
+            params,
+            chain,
+            times_held: false,
+            times: None,
+            times_kept: Default::default(),
+        };
         backfill_asset_rows(ledger.db.conn())?;
         Ok(ledger)
     }
@@ -690,7 +709,14 @@ impl Ledger {
     ) -> Result<Self, LedgerError> {
         let db = WalletDb::open_read_only(path)?;
         let chain = load_chain(&db)?;
-        Ok(Self { db, params, chain })
+        Ok(Self {
+            db,
+            params,
+            chain,
+            times_held: false,
+            times: None,
+            times_kept: Default::default(),
+        })
     }
 
     /// The underlying store (for other wallet modules that own their tables).
@@ -720,6 +746,11 @@ impl Ledger {
     /// failed event rolls back only its own changes. The statements are
     /// cached on the connection.
     pub fn apply(&mut self, ev: &LedgerEvent) -> Result<(), LedgerError> {
+        if matches!(ev, LedgerEvent::Reorg { .. }) {
+            // It rewrites the stored times (P6-X150).
+            self.times = None;
+            self.times_kept.clear();
+        }
         let conn = self.db.conn();
         conn.prepare_cached("SAVEPOINT ledger_apply")?.execute([])?;
         // Every arm must return its Result into `outcome` — never `?` out of
@@ -848,9 +879,15 @@ impl Ledger {
             .query_map([], balance_row)?
             .collect::<Result<Vec<_>, _>>()?;
         let change_addrs = load_change_addrs(conn)?;
-        // Header times loaded ONCE per call; `effective_now` caps the wall
-        // clock at the newest entry.
-        let headers = load_header_times(conn)?;
+        // The header times are read ONCE per call, and in full only for a
+        // future-locked coin (the one rule that looks a height up): the
+        // `effective_now` cap needs the newest entry alone (P6-X152 — a
+        // large wallet records one entry per wallet block).
+        let headers = if rows.iter().any(|r| r.7 & FLAG_FUTURE_LOCKED != 0) {
+            load_header_times(conn)?
+        } else {
+            load_newest_header_time(conn)?
+        };
         let now = effective_now(&headers);
         let bodies: BTreeSet<&[u8]> = rows
             .iter()
@@ -1380,6 +1417,38 @@ impl Ledger {
         Self::utxo_rows(conn)
     }
 
+    /// P6-X152: the outpoints the watch set keeps, in `(txid, vout)` order:
+    /// the unspent coins, and the spent ones whose spending tx is not `Final`
+    /// yet (P6-M5). Two index-only reads on a caller's already-open wallet
+    /// connection; the rows of the coins are not touched, so the read stays
+    /// small for a wallet of many coins.
+    pub fn watched_outpoints_on(conn: &Connection) -> Result<Vec<OutPoint>, LedgerError> {
+        let mut out: Vec<OutPoint> = Vec::new();
+        for sql in [WATCHED_UNSPENT_SQL, WATCHED_SPENT_SQL] {
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (txid, vout) = row?;
+                out.push(OutPoint {
+                    txid: hash_from_bytes(txid, "utxos.txid")?,
+                    vout: vout as u32,
+                });
+            }
+        }
+        out.sort_unstable_by(|a, b| (a.txid.as_bytes(), a.vout).cmp(&(b.txid.as_bytes(), b.vout)));
+        Ok(out)
+    }
+
+    /// P6-X152: the unspent future-locked coins, in `(txid, vout)` order (the
+    /// rows [`Self::utxos`] returns for them; most wallets have none).
+    pub fn future_locked_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
+        Self::utxo_rows_where(
+            self.db.conn(),
+            "WHERE (flags & 2) != 0 AND spent_by_txid IS NULL",
+        )
+    }
+
     /// The coins coin selection may spend (Fable F17). The ledger-side half
     /// of the [`crate::coinselect::Coin::is_spendable`] state gate:
     /// - unspent rows only — a coin a spending tx already holds is an orphan
@@ -1493,12 +1562,21 @@ impl Ledger {
             return Ok(());
         }
         let conn = self.db.conn();
-        let mut map = load_header_times(conn)?;
+        let held = self.times_held && !conn.is_autocommit();
+        // The held map is put back only after its row is stored: an error
+        // leaves `None`, and the next read takes the stored row.
+        let mut map = match self.times.take() {
+            Some(map) if held => map,
+            _ => load_header_times(conn)?,
+        };
         if !rows
             .iter()
             .any(|(height, time)| map.get(height) != Some(time))
         {
             // Nothing new to store: no rewrite, no counter bump.
+            if held {
+                self.times = Some(map);
+            }
             return Ok(());
         }
         for (height, time) in rows {
@@ -1511,17 +1589,54 @@ impl Ledger {
         // before any scan-delivered lower height — pruning the row in
         // this save would starve the following `Mined` of its block time
         // (and a restore's old blocks would fall back to the wall clock).
-        save_header_times(conn, &map, rows.iter().map(|(h, _)| *h))?;
-        bump_change_counter(conn)
+        // In a batch that holds for all rows noted so far: one save per
+        // batch is enough for them.
+        if held {
+            self.times_kept.extend(rows.iter().map(|(h, _)| *h));
+        }
+        let noted = rows.iter().map(|(h, _)| *h);
+        save_header_times(conn, &mut map, noted.chain(self.times_kept.iter().copied()))?;
+        bump_change_counter(conn)?;
+        if held {
+            self.times = Some(map);
+        }
+        Ok(())
+    }
+
+    /// P6-X150: from here to [`Self::release_header_times`] the header times
+    /// stay in memory once read. Called by the owner of a transaction it just
+    /// opened on this ledger's connection (the sync driver's scan batch):
+    /// nothing else can write the row until that transaction ends. Every
+    /// payment of a batch used to read, parse and rewrite the whole row, so
+    /// the cost of a first scan grew with the square of the wallet's
+    /// payments.
+    pub fn hold_header_times(&mut self) {
+        self.times_held = true;
+        self.times = None;
+        self.times_kept.clear();
+    }
+
+    /// The end of [`Self::hold_header_times`]: the transaction was committed
+    /// or rolled back, so the next read takes the stored row again.
+    pub fn release_header_times(&mut self) {
+        self.times_held = false;
+        self.times = None;
+        self.times_kept.clear();
     }
 
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
     /// [`Ledger::utxos`] and [`Ledger::selectable_utxos`].
     fn utxo_rows(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
-        let mut stmt = conn.prepare_cached(
+        Self::utxo_rows_where(conn, "")
+    }
+
+    /// [`Self::utxo_rows`] narrowed by `clause` (a `WHERE` of this module's
+    /// own text, or "").
+    fn utxo_rows_where(conn: &Connection, clause: &str) -> Result<Vec<UtxoView>, LedgerError> {
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id, asset_amount, asset_unique_id
-             FROM utxos ORDER BY txid, vout",
-        )?;
+             FROM utxos {clause} ORDER BY txid, vout",
+        ))?;
         let raw: Vec<UtxoListRow> = stmt
             .query_map([], |r| {
                 Ok((
@@ -1837,8 +1952,10 @@ impl Ledger {
         // The confirming block's header time, when the SPV layer has
         // recorded it — `transactions.time`'s documented value (spec 05
         // §3.5 time trigger), else the ingest wall clock.
-        let header_times = load_header_times(conn)?;
-        let block_time = header_times.get(&height).copied();
+        let block_time = match &self.times {
+            Some(map) if self.times_held && !conn.is_autocommit() => map.get(&height).copied(),
+            _ => load_header_times(conn)?.get(&height).copied(),
+        };
         let bh = block_hash.as_bytes().to_vec();
         match &existing {
             None => {
@@ -2025,6 +2142,9 @@ impl Ledger {
         let rows: Vec<(Vec<u8>, Option<i64>)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
+        // P7-S8-7 (item 2): a spending tx that turns Final drops its coin
+        // out of the watch set's second arm — the counter must move.
+        let mut finalized = false;
         for (txid_bytes, h) in rows {
             let Some(h) = h else { continue };
             let h = h as u64;
@@ -2033,7 +2153,7 @@ impl Ledger {
                 && pow_verified_through >= h.saturating_add(FINALITY_DEPTH - 1);
             let cl_ok = chainlocked_height.is_some_and(|cl| cl >= h);
             if pow_ok || cl_ok {
-                conn.execute_cached(
+                let n = conn.execute_cached(
                     "UPDATE transactions SET status = 'Final' WHERE txid = ?1",
                     params![txid_bytes],
                 )?;
@@ -2041,7 +2161,11 @@ impl Ledger {
                     "UPDATE utxos SET status = 'Final' WHERE txid = ?1 AND status = 'Confirmed'",
                     params![txid_bytes],
                 )?;
+                finalized = finalized || n > 0;
             }
+        }
+        if finalized {
+            bump_utxo_change_counter(conn)?;
         }
         Ok(chain)
     }
@@ -2107,13 +2231,20 @@ impl Ledger {
                 params![txid_bytes],
             )?;
         }
+        // P7-S8-7 (item 2): a rolled tx that was Final is not Final any
+        // more — its coin (still marked by it, step 2) returns to the
+        // watch set's second arm. Rolling non-Final txs alone changes
+        // nothing; the counter moves whenever any row rolls.
+        if !rolled.is_empty() {
+            bump_utxo_change_counter(conn)?;
+        }
 
         // 4b. Prune recorded header times above the fork point: they belong
         //     to the abandoned branch, and their clock must not keep
         //     `now` (and a time trigger) ahead of the new chain.
         let mut header_times = load_header_times(conn)?;
         header_times.retain(|&h, _| h <= fork_height);
-        save_header_times(conn, &header_times, std::iter::empty())?;
+        save_header_times(conn, &mut header_times, std::iter::empty())?;
 
         // 5. Chain context: the new chain extends from the fork point, so
         //    until the next Tip the tip is at best the fork point itself
@@ -2227,6 +2358,8 @@ impl Ledger {
         )?;
         conn.execute_cached("DELETE FROM utxos WHERE txid = ?1", params![id])?;
         conn.execute_cached("DELETE FROM transactions WHERE txid = ?1", params![id])?;
+        // P7-S8-7 (item 2): the dropped coin rows leave the watch set.
+        bump_utxo_change_counter(conn)?;
         Ok(())
     }
 
@@ -2393,34 +2526,79 @@ const HEADER_TIMES_KEY: &str = "ledger.header_times";
 /// parts (one prepared read per batch instead of a fresh build).
 pub const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
 
+/// P7-S8-7 (item 2): the settings key of the UTXO change counter. A
+/// monotonic counter bumped ONLY when the watch set's membership — the
+/// outpoints [`Ledger::watched_outpoints_on`] returns — can change:
+/// - a coin row is added (a received coin, `upsert_incoming_utxos` /
+///   `upsert_mined_utxos`) or removed (`on_own_undone`);
+/// - a spending tx becomes `Final` (`on_tip`: its coin leaves the
+///   "spending tx not Final" arm);
+/// - a reorg rolls mined txs back (`on_reorg`: a rolled `Final` spender
+///   is not Final any more, so its coin is watched again).
+///
+/// Nothing else moves it: holding or releasing a spend (`spent_by` set
+/// or cleared by `on_mined` / `on_conflict` / `on_drop` / `on_own_undone`)
+/// only moves a coin between the two arms — it stays watched either way
+/// (a not-yet-Final spender keeps its coin in the second arm; a cleared
+/// mark returns it to the unspent arm); status flips that are not a
+/// Final transition (`on_instant_lock`, `sync_utxo_status`), flags
+/// (frozen, immature), header times and the chain context likewise leave
+/// the outpoint set byte-identical. That is what lets a scan batch that
+/// books a payment but adds no coin, no address and no spender keep the
+/// driver's cached watch set (`watch_cache` in rl-core) instead of
+/// rebuilding it: the general [`CHANGE_COUNTER_KEY`] counter bumps on
+/// every applied event (and on every batch's recorded header times), so
+/// keyed on it the cache would miss on exactly those batches.
+pub const UTXO_CHANGE_COUNTER_KEY: &str = "ledger.utxo_change_counter";
+
 /// The recorded header times (height → nTime), persisted in `settings` so a
 /// fresh process (every CLI call is one) sees what the sync process
 /// recorded.
 fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerError> {
-    let value: Option<String> = conn
+    let Some(value) = header_times_value(conn)? else {
+        return Ok(BTreeMap::new());
+    };
+    let mut map = BTreeMap::new();
+    for pair in value.split(',').filter(|s| !s.is_empty()) {
+        let (h, t) = header_time_pair(pair)?;
+        map.insert(h, t);
+    }
+    Ok(map)
+}
+
+/// [`load_header_times`]'s newest entry alone (the stored pairs are in
+/// height order, so it is the last one); empty when none is recorded.
+fn load_newest_header_time(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerError> {
+    let value = header_times_value(conn)?.unwrap_or_default();
+    match value.rsplit(',').find(|s| !s.is_empty()) {
+        Some(pair) => Ok(BTreeMap::from([header_time_pair(pair)?])),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+/// The stored header-times text.
+fn header_times_value(conn: &Connection) -> Result<Option<String>, LedgerError> {
+    Ok(conn
         .query_row_cached(
             "SELECT value FROM settings WHERE key = ?1",
             params![HEADER_TIMES_KEY],
             |r| r.get(0),
         )
-        .optional()?;
-    let Some(value) = value else {
-        return Ok(BTreeMap::new());
-    };
-    let mut map = BTreeMap::new();
-    for pair in value.split(',').filter(|s| !s.is_empty()) {
-        let (h, t) = pair
-            .split_once(':')
-            .ok_or_else(|| LedgerError::Corrupt(format!("header_times entry {pair:?}")))?;
-        let h: u64 = h
-            .parse()
-            .map_err(|_| LedgerError::Corrupt(format!("header_times height {pair:?}")))?;
-        let t: i64 = t
-            .parse()
-            .map_err(|_| LedgerError::Corrupt(format!("header_times time {pair:?}")))?;
-        map.insert(h, t);
-    }
-    Ok(map)
+        .optional()?)
+}
+
+/// One stored `height:time` pair.
+fn header_time_pair(pair: &str) -> Result<(u64, i64), LedgerError> {
+    let (h, t) = pair
+        .split_once(':')
+        .ok_or_else(|| LedgerError::Corrupt(format!("header_times entry {pair:?}")))?;
+    let h = h
+        .parse()
+        .map_err(|_| LedgerError::Corrupt(format!("header_times height {pair:?}")))?;
+    let t = t
+        .parse()
+        .map_err(|_| LedgerError::Corrupt(format!("header_times time {pair:?}")))?;
+    Ok((h, t))
 }
 
 /// Persist the recorded header times, pruned to the bounded set (P4-B1-F2
@@ -2431,9 +2609,10 @@ fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerErro
 /// (see [`Ledger::note_header_times`]). On a long scan or a live tip the
 /// stored row stays O(wallet txs), not O(chain length); a reorg's
 /// `retain(h <= fork)` runs first, so abandoned heights are never kept.
+/// `times` is left as stored (pruned).
 fn save_header_times(
     conn: &Connection,
-    times: &BTreeMap<u64, i64>,
+    times: &mut BTreeMap<u64, i64>,
     keep: impl Iterator<Item = u64>,
 ) -> Result<(), LedgerError> {
     let mined: std::collections::HashSet<u64> = {
@@ -2446,13 +2625,10 @@ fn save_header_times(
             .collect()
     };
     let keep: std::collections::HashSet<u64> = keep.collect();
-    let newest = times.keys().max();
+    let newest = times.keys().max().copied();
+    times.retain(|h, _| mined.contains(h) || Some(*h) == newest || keep.contains(h));
     let value = times
         .iter()
-        .filter(|(h, _)| {
-            let h = *h;
-            mined.contains(h) || Some(h) == newest || keep.contains(h)
-        })
         .map(|(h, t)| format!("{h}:{t}"))
         .collect::<Vec<_>>()
         .join(",");
@@ -2605,6 +2781,40 @@ fn bump_change_counter(conn: &Connection) -> Result<(), LedgerError> {
              value = CAST(value AS INTEGER) + 1",
     )?
     .execute(params![CHANGE_COUNTER_KEY])?;
+    Ok(())
+}
+
+/// P7-S8-7 (item 2): the persisted UTXO change counter — read as a
+/// `settings` string like [`change_counter`] (`0` on a fresh ledger).
+/// Public: rl-core's watch-set cache reads it in one cached statement
+/// with its other key parts.
+pub fn utxo_change_counter(conn: &Connection) -> Result<u64, LedgerError> {
+    let value: Option<String> = conn
+        .query_row_cached(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![UTXO_CHANGE_COUNTER_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    value
+        .parse::<u64>()
+        .map_err(|_| LedgerError::Corrupt(format!("utxo change counter {value:?}")))
+}
+
+/// P7-S8-7 (item 2): bump the UTXO change counter by one — the same
+/// atomic upsert-increment as [`bump_change_counter`], on
+/// [`UTXO_CHANGE_COUNTER_KEY`]. Called inside the mutation's own
+/// transaction (see the key's rule for when that is).
+fn bump_utxo_change_counter(conn: &Connection) -> Result<(), LedgerError> {
+    conn.prepare_cached(
+        "INSERT INTO settings (key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET
+             value = CAST(value AS INTEGER) + 1",
+    )?
+    .execute(params![UTXO_CHANGE_COUNTER_KEY])?;
     Ok(())
 }
 
@@ -2789,6 +2999,8 @@ fn upsert_incoming_utxos(
     status: TxStatus,
 ) -> Result<(), LedgerError> {
     let is_coinbase = if tx.tx_type == TX_TYPE_COINBASE { 1 } else { 0 };
+    // P7-S8-7 (item 2): a newly inserted coin row grows the watch set.
+    let mut added = false;
     for (vout, out) in tx.outputs.iter().enumerate() {
         let Some(addr) = output_address(&out.script, params) else {
             continue;
@@ -2801,7 +3013,9 @@ fn upsert_incoming_utxos(
             |r| r.get(0),
         )?;
         if known {
-            conn.execute_cached(
+            // `OR IGNORE`: an ignored (existing) row changes nothing, so
+            // a zero means no new coin for this output.
+            let n = conn.execute_cached(
                 "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -2817,7 +3031,11 @@ fn upsert_incoming_utxos(
                     transfer.as_ref().and_then(|t| t.unique_id.map(|u| u as i64)),
                 ],
             )?;
+            added = added || n > 0;
         }
+    }
+    if added {
+        bump_utxo_change_counter(conn)?;
     }
     Ok(())
 }
@@ -2832,6 +3050,11 @@ fn upsert_mined_utxos(
     height: u64,
 ) -> Result<(), LedgerError> {
     let is_coinbase = if tx.tx_type == TX_TYPE_COINBASE { 1 } else { 0 };
+    // P7-S8-7 (item 2): a new coin row grows the watch set; an update of
+    // an existing row (its Unverified/Pending/Instant row promoted to
+    // Confirmed) is conservative — the coin was already watched and a
+    // redundant rebuild costs one cheap index read.
+    let mut touched = false;
     for (vout, out) in tx.outputs.iter().enumerate() {
         let Some(addr) = output_address(&out.script, params) else {
             continue;
@@ -2844,7 +3067,7 @@ fn upsert_mined_utxos(
             |r| r.get(0),
         )?;
         if known {
-            conn.execute_cached(
+            let n = conn.execute_cached(
                 "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(txid, vout) DO UPDATE SET status = 'Confirmed', height = excluded.height
@@ -2862,7 +3085,11 @@ fn upsert_mined_utxos(
                     transfer.as_ref().and_then(|t| t.unique_id.map(|u| u as i64)),
                 ],
             )?;
+            touched = touched || n > 0;
         }
+    }
+    if touched {
+        bump_utxo_change_counter(conn)?;
     }
     Ok(())
 }
@@ -2968,11 +3195,26 @@ fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), Led
 
 /// [`refresh_coinbase_flags`]' young rows: the coinbase coins above the
 /// maturity floor (or with a negative height), `idx_utxos_coinbase_height`.
+/// Two searches of the index, not one `OR` (P6-X150: SQLite walks the whole
+/// index for the `OR`, every coinbase coin of the wallet once per payment
+/// booked). The second search leaves out what the first one returned.
 const COINBASE_YOUNG_SQL: &str = "SELECT txid, vout, height, flags FROM utxos \
-     WHERE is_coinbase = 1 AND (height > ?1 OR height < 0)";
+     WHERE is_coinbase = 1 AND height > ?1 \
+     UNION ALL SELECT txid, vout, height, flags FROM utxos \
+     WHERE is_coinbase = 1 AND height < 0 AND height <= ?1";
 /// The watch set's not-yet-`Final` txids ([`Ledger::unfinal_txids_on`]),
 /// served by the v10 partial index `idx_transactions_unfinal`.
 const UNFINAL_SQL: &str = "SELECT txid FROM transactions WHERE status != 'Final'";
+/// [`Ledger::watched_outpoints_on`]'s unspent coins, served by v11's
+/// `idx_utxos_unspent` alone.
+const WATCHED_UNSPENT_SQL: &str = "SELECT txid, vout FROM utxos WHERE spent_by_txid IS NULL";
+/// [`Ledger::watched_outpoints_on`]'s spent coins: the not-yet-`Final` txs
+/// (v10's `idx_transactions_unfinal`), then each one's coins by v11's
+/// `idx_utxos_spent_by` (`CROSS JOIN` keeps that order). Both indexes are
+/// read alone.
+const WATCHED_SPENT_SQL: &str = "SELECT u.txid, u.vout FROM transactions t \
+     CROSS JOIN utxos u ON u.spent_by_txid = t.txid AND u.spent_by_txid IS NOT NULL \
+     WHERE t.status != 'Final'";
 /// The Final rule's per-tip read of the `Confirmed` rows (`on_tip`),
 /// served by the v5 partial index `idx_transactions_confirmed`.
 const TIP_CONFIRMED_SQL: &str = "SELECT txid, height FROM transactions WHERE status = 'Confirmed'";
@@ -3679,6 +3921,146 @@ mod tests {
         drop(ledger);
         if let Some(dir) = path.parent() {
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// P6-X150: header times held for a batch's transaction end up exactly
+    /// as the event-by-event writes leave them, and the memory never outlives
+    /// the transaction it was read in.
+    #[test]
+    fn x150_held_header_times_equal_the_single_writes() {
+        let h = [0x5Du8; 20];
+        let setup = |tag: &str| {
+            let (path, ledger) = temp_ledger(tag);
+            let addr = addr_string(h, &ledger.params());
+            ledger
+                .db()
+                .conn()
+                .execute(
+                    "INSERT INTO addresses (account, chain, derivation_index, address) \
+                     VALUES (0, 0, 0, ?1)",
+                    params![addr],
+                )
+                .expect("address row");
+            (path, ledger)
+        };
+        let pay = |seed: u8, height: u64| {
+            let out = TxOut {
+                value: 1_000 + u64::from(seed),
+                script: p2pkh_script(h),
+            };
+            LedgerEvent::Mined {
+                tx: plain_tx(vec![zero_input(u32::from(seed))], vec![out]),
+                height,
+                block_hash: Hash256::of(&[seed]),
+            }
+        };
+        let stored = |l: &Ledger| -> Option<String> {
+            l.db()
+                .conn()
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    params![HEADER_TIMES_KEY],
+                    |r| r.get(0),
+                )
+                .optional()
+                .expect("settings read")
+        };
+        let tx_times = |l: &Ledger| -> Vec<i64> {
+            let mut q = l
+                .db()
+                .conn()
+                .prepare("SELECT time FROM transactions ORDER BY height, txid")
+                .expect("prepare");
+            q.query_map([], |r| r.get(0))
+                .expect("query")
+                .collect::<Result<_, _>>()
+                .expect("rows")
+        };
+        let sql = |l: &Ledger, s: &str| l.db().conn().execute_batch(s).expect("sql");
+        // Both start with the tip's time (the newest entry, no tx in it) and
+        // one booked payment.
+        let events: Vec<(u64, u8)> = vec![(100, 1), (101, 2), (101, 3), (140, 4), (90, 5)];
+        let time = |height: u64| 1_500_000 + height as i64;
+        let (path_a, mut a) = setup("x150-single");
+        let (path_b, mut b) = setup("x150-held");
+        for l in [&mut a, &mut b] {
+            l.note_header_times(&[(500, time(500))]).expect("tip");
+            l.note_header_times(&[(80, time(80))]).expect("first");
+            l.apply(&pay(9, 80)).expect("first books");
+        }
+        for (height, seed) in &events {
+            a.note_header_times(&[(*height, time(*height))])
+                .expect("note");
+            a.apply(&pay(*seed, *height)).expect("books");
+        }
+        let before = change_counter(b.db().conn()).expect("counter");
+        sql(&b, "BEGIN IMMEDIATE");
+        b.hold_header_times();
+        let rows: Vec<(u64, i64)> = events.iter().map(|(h, _)| (*h, time(*h))).collect();
+        b.note_header_times(&rows).expect("one write");
+        for (height, seed) in &events {
+            b.note_header_times(&[(*height, time(*height))])
+                .expect("nothing new");
+            b.apply(&pay(*seed, *height)).expect("books");
+        }
+        assert_eq!(b.times.as_ref().map(BTreeMap::len), Some(6), "held");
+        sql(&b, "COMMIT");
+        b.release_header_times();
+        assert!(b.times.is_none(), "released");
+        assert_eq!(
+            change_counter(b.db().conn()).expect("counter") - before,
+            1 + events.len() as u64,
+            "one write of the times for the whole batch"
+        );
+        assert_eq!(stored(&a), stored(&b));
+        assert_eq!(
+            stored(&b).expect("stored").split(',').count(),
+            6,
+            "80, 90, 100, 101, 140 and the tip's"
+        );
+        assert_eq!(tx_times(&a), tx_times(&b));
+        assert_eq!(
+            tx_times(&b)[1],
+            time(90),
+            "each tx has its own block's time"
+        );
+        assert_eq!(a.balances().expect("a"), b.balances().expect("b"));
+
+        // Rolled back: the held map goes with the transaction.
+        let keep = stored(&b);
+        sql(&b, "BEGIN IMMEDIATE");
+        b.hold_header_times();
+        b.note_header_times(&[(150, 7), (500, 8)])
+            .expect("in the transaction");
+        sql(&b, "ROLLBACK");
+        // Even before the owner says so, a read outside the transaction
+        // takes the stored row (a statement can roll a batch back by itself).
+        b.apply(&pay(6, 150)).expect("books");
+        assert_ne!(tx_times(&b)[5], 7, "150's time was rolled back");
+        b.release_header_times();
+        assert_eq!(stored(&b), keep, "the stored times are untouched");
+        b.note_header_times(&[(150, 9)]).expect("again");
+        assert!(stored(&b).expect("stored").contains("150:9"));
+
+        // A reorg inside the transaction rewrites the row; the memory follows.
+        sql(&b, "BEGIN IMMEDIATE");
+        b.hold_header_times();
+        b.note_header_times(&[(160, 11)]).expect("held");
+        b.apply(&LedgerEvent::Reorg { fork_height: 120 })
+            .expect("reorg");
+        assert!(b.times.is_none(), "dropped with the reorg");
+        b.note_header_times(&[(121, 12)]).expect("after the reorg");
+        sql(&b, "COMMIT");
+        b.release_header_times();
+        let left = stored(&b).expect("stored");
+        assert!(left.contains("121:12"), "{left}");
+        for gone in ["140:", "150:", "160:", "500:"] {
+            assert!(!left.contains(gone), "{gone} in {left}");
+        }
+        drop((a, b));
+        for path in [path_a, path_b] {
+            let _ = std::fs::remove_dir_all(path.parent().expect("parent dir"));
         }
     }
 

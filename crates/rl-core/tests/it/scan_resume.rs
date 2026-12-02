@@ -205,6 +205,7 @@ impl WalletWatch for SpyWallet {
         Ok(WatchSet {
             hash160s: vec![self.payee],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
@@ -935,6 +936,7 @@ impl WalletWatch for GrowWallet {
         Ok(WatchSet {
             hash160s,
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
 

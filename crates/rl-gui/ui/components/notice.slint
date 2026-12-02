@@ -13,6 +13,8 @@ export component KitNotice inherits Rectangle {
     in property <bool> shown;
     /// "" = no title line.
     in property <string> title;
+    /// P6-X151: a paragraph above the text ("" = none).
+    in property <string> lead;
     in property <string> text;
     callback closed();
     // What app.slint and the tests read: the OK button holds the focus.
@@ -80,6 +82,14 @@ export component KitNotice inherits Rectangle {
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
                     accessible-label: root.shown ? root.title : "";
+                }
+                if root.lead != "" : Text {
+                    text: root.lead;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.shown ? root.lead : "";
                 }
                 Text {
                     text: root.text;

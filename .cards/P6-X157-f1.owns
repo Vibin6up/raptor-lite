@@ -1,0 +1,4 @@
+# P6-X157-f1 (C's review: a capped close holds a spend back, no held tx twice after a peer switch, a fork inside a session's reach ends it, tests)
+.cards/P6-X157-f1.owns
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/scanner.rs

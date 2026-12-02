@@ -638,6 +638,54 @@ fn setup_asset_send_with_form(id: &str) -> (AssetSendSetup, Arc<Mutex<rl_gui::vm
     ((app, vm, fake, review), send_vm)
 }
 
+/// P6-X153: while the wallet's first scan runs the asset page's Send is
+/// greyed too and says why; nothing is drafted.
+#[test]
+fn asset_send_says_why_it_is_off_while_the_first_scan_runs() {
+    let say = "The wallet is still syncing. You can send once it is synced.";
+    let gam = aid("gam");
+    let (app, vm, fake, _review) = setup_asset_send(&gam);
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Amount (GAMMA)").set_accessible_value("2");
+    flush();
+    let on = || find(&app, "Send").accessible_enabled().unwrap_or(false);
+    let box_shown = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), say)
+            .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+    };
+    let scan = |first: bool| {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_first_scan_seam(Some(first));
+        v.on_auto_lock_tick();
+        drop(v);
+        flush();
+    };
+    assert!(on());
+
+    scan(true);
+    assert!(!on(), "greyed");
+    let send = find(&app, "Send");
+    let (at, size) = (send.absolute_position(), send.size());
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(
+                at.x + size.width / 2.0,
+                at.y + size.height / 2.0,
+            ),
+        });
+    for _ in 0..4 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+    }
+    assert!(box_shown(), "the hover says why");
+    crate::support::input::click_disabled(app.as_ref(), &find(&app, "Send"));
+    flush();
+    assert!(fake.reqs.lock().unwrap().is_empty(), "no draft");
+
+    scan(false);
+    assert!(on(), "on again");
+    assert!(!box_shown());
+}
+
 /// An app built through the PRODUCTION wiring reaches the review sheet for
 /// a fungible asset send (decision 2): address + amount in the asset's
 /// decimals → the door fires with the right `AssetSendRequest` → the SAME

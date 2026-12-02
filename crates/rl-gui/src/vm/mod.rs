@@ -70,7 +70,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rl_core::api::{
     AssetBalance, AssetMintDraft, CoreConfig, CoreError, CoreWarning, Draft, FutureLock,
     HistoryQuery, SecretString, Settings, TxDetail, TxKind, TxKinds, TxSummary, UpdateInfo,
-    WalletInfo, WordError,
+    WALLET_DAT_ONE_WALLET_WARNING, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
 use slint::ComponentHandle;
@@ -1135,6 +1135,10 @@ pub struct AppVm {
     /// P6-AS9b (tests, shots): the scan state [`Self::mint_synced`] reads
     /// (`None` = Core's).
     scan_state_seam: Option<Option<rl_core::spv::ScanState>>,
+    /// P6-X153: the wallet's first scan runs (Core refuses sends and
+    /// creates), as the screens were last told; and a test's own answer.
+    first_scan: bool,
+    first_scan_seam: Option<bool>,
     /// P6-X31-d1 (C2): the asset form's own draft was still out when a
     /// sheet was left while sending. That draft's result frees the asset
     /// form, not the left send's ([`Self::confirm_landed`]): freed early, a
@@ -1407,6 +1411,24 @@ pub fn is_exchange_failed(w: &CoreWarning) -> bool {
             .is_some_and(|d| !d.starts_with(ELECTRUM_CROSS_CHECK_DISAGREED)))
 }
 
+/// P6-X151: the plain line of a Fast restore or import that goes on with the
+/// P2P scan (`None` = another warning, or servers that disagreed: that one
+/// stays an error).
+#[must_use]
+pub fn fallback_line(w: &CoreWarning) -> Option<&'static str> {
+    if is_unreachable_fallback(w) {
+        Some(scan_steps::FALLBACK_LINE)
+    } else if is_slow_fallback(w) {
+        Some(scan_steps::SLOW_LINE)
+    } else if is_history_too_large(w) {
+        Some(HISTORY_TOO_LARGE_LINE)
+    } else if is_exchange_failed(w) {
+        Some(EXCHANGE_FAILED_LINE)
+    } else {
+        None
+    }
+}
+
 /// P6-X121: the toast's line for [`is_exchange_failed`]. A restore from words
 /// raises it as well as an import, so it names neither.
 pub const EXCHANGE_FAILED_LINE: &str = "The Electrum servers couldn't finish the request. \
@@ -1589,6 +1611,8 @@ impl AppVm {
             sent_while_locked: None,
             left_while_sending: false,
             scan_state_seam: None,
+            first_scan: false,
+            first_scan_seam: None,
             asset_draft_out: false,
             refusal_while_locked: None,
             stale_words_results: 0,
@@ -2181,10 +2205,22 @@ impl AppVm {
             // screen (no error toast, no question); a failure mid-exchange
             // keeps today's warning.
             // P6-X118: a screen that ended first has told it in a toast.
-            if is_unreachable_fallback(w)
-                && (self.first_scan_on_screen() || std::mem::take(&mut self.fallback_told))
-            {
-                continue;
+            // P6-X151: so does one the servers refused, were too slow for or
+            // broke off: its line stays on the screen and goes on to Home's
+            // scan notice (a toast of four seconds was gone before it was read).
+            if let Some(line) = fallback_line(w) {
+                if self.first_scan_on_screen() {
+                    self.onboarding_restore.note_fallback(line);
+                    self.onboarding_import.note_fallback(line);
+                    self.sections.onboarding_restore.dirty = true;
+                    self.sections.onboarding_import.dirty = true;
+                    continue;
+                }
+                if std::mem::take(&mut self.fallback_told) {
+                    continue;
+                }
+                self.home.scan_notice_reason(line);
+                self.sections.home.dirty = true;
             }
             self.push_toast(warning_toast(w));
         }
@@ -2212,12 +2248,12 @@ impl AppVm {
             let mut ended = false;
             if self.onboarding_restore.sync_progress_in(sync, &ctx) {
                 self.finish_restore();
-                self.tell_fallback(self.onboarding_restore.fell_back_unreachable());
+                self.tell_fallback(self.onboarding_restore.fallback_line());
                 ended = true;
             }
             if self.onboarding_import.sync_progress_in(sync, &ctx) {
                 self.finish_import();
-                self.tell_fallback(self.onboarding_import.fell_back_unreachable());
+                self.tell_fallback(self.onboarding_import.fallback_line());
                 ended = true;
             }
             if ended {
@@ -2512,6 +2548,9 @@ impl AppVm {
         let oi = self.app.global::<OnboardingImportGlobal>();
         oi.set_wif(SharedString::new());
         oi.set_wif_revealed(false);
+        // P7-W3 — the import wallet file's own password (masked again).
+        oi.set_dat_password(SharedString::new());
+        self.onboarding_import.reset_dat_password();
         // 4 — the review-sheet password and (P6-V19b) code boxes.
         let sr = self.app.global::<SendReview>();
         sr.set_password(SharedString::new());
@@ -2651,15 +2690,19 @@ impl AppVm {
                 // with the screen too, masked again.
                 g.set_wif(clear());
                 g.set_wif_revealed(false);
+                // P7-W3: the wallet file's own password goes with the
+                // screen too, masked again.
+                g.set_dat_password(clear());
                 self.sections.onboarding_import.dirty = true;
             }
             _ => {}
         }
     }
 
-    /// One of the Welcome screen's two import buttons (P6-X139). The other
-    /// one than last time starts its own form (P6-R14 F1): the first one's
-    /// path, xpub and mode go; the name stays.
+    /// One of the Welcome screen's import buttons (P6-X139, and P7-W3's
+    /// third, the Core wallet file): the other one than last time starts
+    /// its own form (P6-R14 F1): the first one's path, xpub and mode go;
+    /// the name stays.
     fn import_selected(&mut self, source: i32) {
         let before = self.onboarding_import.source_sel();
         self.onboarding_import_mut().source_selected(source);
@@ -2668,6 +2711,10 @@ impl AppVm {
             let g = self.app.global::<OnboardingImportGlobal>();
             g.set_dump_path(SharedString::new());
             g.set_xpub(SharedString::new());
+            // P7-W3: the wallet file's password wipes on a source change
+            // (masked again — the field is off with its row).
+            g.set_dat_password(SharedString::new());
+            self.onboarding_import.reset_dat_password();
         }
         self.navigate(Screen::OnboardingImport);
     }
@@ -3042,6 +3089,9 @@ impl AppVm {
         let dump_path = o.get_dump_path().to_string();
         let mut wif: SecretString = Zeroizing::new(o.get_wif().to_string());
         let xpub = o.get_xpub().to_string();
+        // P7-W3: the Core wallet file's OWN password (the file's lock):
+        // empty means the file has none (the VM reads it as `None`).
+        let mut dat_password: SecretString = Zeroizing::new(o.get_dat_password().to_string());
         // P6-X135: a key the parser cannot read is caught BEFORE anything
         // is cleared and before the password is even read out: the field
         // says it there (the same sentence a failed import shows), the
@@ -3052,24 +3102,45 @@ impl AppVm {
             self.sync_all();
             return;
         }
-        let password: SecretString = Zeroizing::new(o.get_password().to_string());
-        let mut confirm: SecretString = Zeroizing::new(o.get_confirm_password().to_string());
-        let Some(req) = self
-            .onboarding_import
-            .begin_import(&name, &password, &confirm, &dump_path, &wif, &xpub)
-        else {
+        // P6-X148: the Core password for the new wallet too (opening the
+        // file checks it), else the one chosen here, typed twice.
+        let keep = self.onboarding_import.dat_keep();
+        let password: SecretString = if keep {
+            dat_password.clone()
+        } else {
+            Zeroizing::new(o.get_password().to_string())
+        };
+        let mut confirm: SecretString = if keep {
+            dat_password.clone()
+        } else {
+            Zeroizing::new(o.get_confirm_password().to_string())
+        };
+        let Some(req) = self.onboarding_import.begin_import(
+            &name,
+            &password,
+            &confirm,
+            &dump_path,
+            &wif,
+            &xpub,
+            &dat_password,
+        ) else {
             // Invalid input: the field errors show; the typed values stay
             // so the user can fix them.
             confirm.zeroize();
             wif.zeroize();
+            dat_password.zeroize();
             self.sync_all();
             return;
         };
         // In flight: the password fields clear (the VM's SecretStrings hold
         // them for the flight — P5-A2-1 decision 2). The source fields clear
-        // on the result or the cancel.
+        // on the result or the cancel. P7-W3: the wallet file's password
+        // wipes when the request is made — the frozen RestoreSource holds
+        // it from here on — masked again.
         o.set_password(SharedString::new());
         o.set_confirm_password(SharedString::new());
+        o.set_dat_password(SharedString::new());
+        self.onboarding_import.reset_dat_password();
         let fast_cfg = match (req.fast, &self.base_config) {
             (true, Some(base)) => Some(Self::fast_restore_config(base)),
             (true, None) => {
@@ -3082,6 +3153,7 @@ impl AppVm {
         self.sync_all();
         confirm.zeroize();
         wif.zeroize(); // the frozen RestoreSource holds the key now
+        dat_password.zeroize(); // and the file's password (P7-W3)
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -3115,7 +3187,10 @@ impl AppVm {
     /// an ask that could not open, and the lock while it is up (the button
     /// and the field disable; the window is the dialog's parent). The file
     /// is never read here — its path goes to Core as today; nothing is
-    /// logged.
+    /// logged. P7-W3: the same row serves the wallet file too — its filters
+    /// are `wallet.dat` and Core's dated backups of it (then every file) and
+    /// its button says "Choose wallet
+    /// file…"; the filter follows the picked source.
     pub fn import_choose_requested(&mut self) {
         self.note_activity();
         if self.onboarding_import.choose_busy() || self.onboarding_import.import_in_flight() {
@@ -3124,9 +3199,16 @@ impl AppVm {
         self.onboarding_import.choose_dump_requested();
         self.sync_onboarding_import();
         let tx = self.results_tx.clone();
+        // P7-W3: the shared row's filters follow the picked source.
+        let filters = if self.onboarding_import.source_sel() == onboarding_import::Source::WalletDat
+        {
+            onboarding_import::OnboardingImportVm::IMPORT_WALLET_DAT_FILTERS
+        } else {
+            onboarding_import::OnboardingImportVm::IMPORT_DUMP_FILTERS
+        };
         self.file_dialog.open_file(
             self.app.window(),
-            &onboarding_import::OnboardingImportVm::IMPORT_DUMP_FILTERS,
+            &filters,
             Box::new(move |chosen| {
                 let _ = tx.send(VmResult::ImportChoose(chosen));
             }),
@@ -3186,9 +3268,14 @@ impl AppVm {
                 }
                 // P5-FX-014: the WIF is secret key material — it wipes on
                 // cancel (the VM holds no copy; the LineEdit is the field).
+                // P7-W3: the wallet file's own password wipes with it
+                // (already gone when the request was made — belt and
+                // braces, masked again).
                 let o = self.app.global::<OnboardingImportGlobal>();
                 o.set_wif(SharedString::new());
                 o.set_wif_revealed(false);
+                o.set_dat_password(SharedString::new());
+                self.onboarding_import.reset_dat_password();
             }
         }
         if outcome == onboarding_import::CancelImportOutcome::PostVault {
@@ -3215,7 +3302,8 @@ impl AppVm {
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         // P6-X118: and says so when a long scan goes on there.
-        self.home.arm_scan_notice();
+        self.home
+            .arm_scan_notice(self.onboarding_import.fallback_line());
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -3322,7 +3410,8 @@ impl AppVm {
         // P6-V21: Home offers two-step unlock next (the nudge card).
         self.arm_two_step_nudge();
         // P6-X118: and says so when a long scan goes on there.
-        self.home.arm_scan_notice();
+        self.home
+            .arm_scan_notice(self.onboarding_restore.fallback_line());
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -3593,12 +3682,17 @@ impl AppVm {
                         onboarding_import::ImportOutcome::ScanRunning => {
                             // The vault exists; P5-FX-004b item 2 keeps the
                             // screen up through the first scan (real
-                            // progress + Cancel). The SOURCE fields clear —
+                            // progress line + Cancel). The SOURCE fields clear —
                             // the WIF is secret key material (closed lane)
                             // and the dump path / xpub have done their job.
                             o.set_dump_path(SharedString::new());
                             o.set_wif(SharedString::new());
                             o.set_xpub(SharedString::new());
+                            // P7-W3: the wallet file's password too (already
+                            // wiped when the request was made — belt and
+                            // braces, masked again).
+                            o.set_dat_password(SharedString::new());
+                            self.onboarding_import.reset_dat_password();
                         }
                         onboarding_import::ImportOutcome::PausedConverge => {
                             // A cancel returned the form but the wallet
@@ -3607,6 +3701,8 @@ impl AppVm {
                             o.set_dump_path(SharedString::new());
                             o.set_wif(SharedString::new());
                             o.set_xpub(SharedString::new());
+                            o.set_dat_password(SharedString::new());
+                            self.onboarding_import.reset_dat_password();
                             self.converge_on_paused_wallet();
                         }
                         onboarding_import::ImportOutcome::None => {
@@ -4476,6 +4572,7 @@ impl AppVm {
         self.last_tick = now;
         self.last_tick_wall = now_wall;
         let _ = self.pump_results();
+        self.sync_first_scan();
         // Home's relative times re-format when the minute changes (P5-FX-012
         // item 4): the 200 ms tick would otherwise rewrite the subtitles
         // five times a second — `tick_times` fires once per minute. Before
@@ -4695,12 +4792,12 @@ impl AppVm {
     /// scan: its one plain line goes on as a note (the screen often ends
     /// right after the line appears), and Core's own warning, which may
     /// still be on its way, is not shown on top of it.
-    fn tell_fallback(&mut self, unreachable: bool) {
-        self.fallback_told = unreachable;
-        if unreachable {
+    fn tell_fallback(&mut self, line: &'static str) {
+        self.fallback_told = !line.is_empty();
+        if !line.is_empty() {
             self.push_toast(Toast {
                 kind: ToastKind::Warning,
-                message: crate::i18n::tr(scan_steps::FALLBACK_LINE).into_owned(),
+                message: crate::i18n::tr_dyn(line),
                 sticky: false,
             });
         }
@@ -7779,6 +7876,9 @@ impl AppVm {
     /// creating the form so the enter hook ([`Self::enter_send`]) can apply
     /// a picked contact to it (the draft otherwise stays — P5-B2-F3).
     pub fn set_send_vm(&mut self, vm: Arc<Mutex<send::SendVm>>) {
+        vm.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_first_scan(self.first_scan);
         self.send_vm = Some(vm);
     }
 
@@ -8482,6 +8582,16 @@ impl AppVm {
         o.set_choose_busy(oi.choose_busy());
         o.set_dump_choice_seq(oi.dump_choice_seq());
         o.set_dump_placeholder(onboarding_import::OnboardingImportVm::dump_placeholder().into());
+        // P7-W3: the wallet file's placeholder (the dump's twin, set from
+        // Rust) and its password field's error and focus sequence (the
+        // wrong-password / needs-password refusals land there).
+        o.set_dat_placeholder(onboarding_import::OnboardingImportVm::dat_placeholder().into());
+        o.set_dat_password_error(oi.dat_password_error().into());
+        o.set_dat_pw_focus_seq(oi.dat_pw_focus_seq());
+        // P6-X148: keep the Core password, or a new one.
+        o.set_dat_keep(oi.dat_keep());
+        o.set_dat_keep_ok(oi.dat_rule_ok());
+        o.set_dat_weak(oi.dat_weak());
         o.set_import_in_flight(oi.import_in_flight());
         o.set_error(oi.error().into());
         o.set_progress(oi.progress().into());
@@ -8664,6 +8774,7 @@ impl AppVm {
             o.set_fiat_price(os.fiat_price());
             o.set_update_check(os.update_check());
             o.set_ipfs_sel(os.ipfs_sel().discriminant());
+            o.set_ipfs_on(os.ipfs_sel() != onboarding_services::IpfsSel::Off);
             o.set_error(os.error().into());
             o.set_save_in_flight(os.save_in_flight());
             o.set_saved(os.saved());
@@ -8674,11 +8785,17 @@ impl AppVm {
                 self.onboarding_import
                     .warnings()
                     .iter()
-                    .map(|w| SharedString::from(w.as_str()))
+                    .map(|w| SharedString::from(crate::vm::messages::import_note(w).as_ref()))
                     .collect::<Vec<_>>()
                     .as_slice(),
             ));
             o.set_has_import_warnings(!self.onboarding_import.warnings().is_empty());
+            o.set_import_of_core_file(
+                self.onboarding_import
+                    .warnings()
+                    .iter()
+                    .any(|w| w == WALLET_DAT_ONE_WALLET_WARNING),
+            );
         }
         if self.sections.toast.dirty {
             self.sections.toast.dirty = false;
@@ -8840,6 +8957,56 @@ impl AppVm {
         steady && scan == Some(rl_core::spv::ScanState::Settled)
     }
 
+    /// P6-X153: while the wallet's first scan runs, Core refuses every send
+    /// and asset create (`CoreError::FirstScanPending`): Next, Review and the
+    /// asset page's Send are greyed and say why, and Activity says that its
+    /// list is not whole yet. Read on the 200 ms tick, from the flag Core's
+    /// own refusal reads; the screens are written when it changes.
+    fn sync_first_scan(&mut self) {
+        let on = self
+            .first_scan_seam
+            .unwrap_or_else(rl_core::spv::spv_first_scan_pending);
+        if on == self.first_scan {
+            return;
+        }
+        self.first_scan = on;
+        self.assets.set_first_scan(on);
+        self.asset_create.set_first_scan(on);
+        // P6-X158: the scan ended after Activity held rows back: on that
+        // screen, its first page is asked at once (elsewhere, on entry).
+        if self.activity.set_first_scan(on) && self.route() == Screen::Activity {
+            for ctx in self.activity.first_page_plan() {
+                self.issue_history(ctx, None);
+            }
+        }
+        // P6-X159 (the owner, 12-01): Home's Send is greyed while the first
+        // scan runs and says why on hover (Core's own sentence, already in
+        // all 25 languages — messages).
+        self.app
+            .global::<HomeGlobal>()
+            .set_send_off_reason(messages::while_first_scan(on, messages::FIRST_SCAN_PENDING));
+        if let Some(send_vm) = &self.send_vm {
+            send_vm
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_first_scan(on);
+        }
+        self.sync_send_form();
+        self.sections.activity.dirty = true;
+        match self.route() {
+            Screen::Activity => self.sync_activity(),
+            Screen::AssetCreate => self.sync_asset_create(),
+            Screen::AssetDetail => self.sync_asset_detail(),
+            _ => {}
+        }
+    }
+
+    /// Tests and shots without a node: whether the first scan runs, instead
+    /// of the process-wide answer (read on the next tick).
+    pub fn set_first_scan_seam(&mut self, on: Option<bool>) {
+        self.first_scan_seam = on;
+    }
+
     /// Tests and shots without a node: the scan state Mint reads instead of
     /// the process-wide one.
     pub fn set_scan_state_seam(&mut self, state: Option<rl_core::spv::ScanState>) {
@@ -8868,6 +9035,15 @@ impl AppVm {
         // the VM keeps a test-seam value the app never overrides.
         self.home.set_scan_state(rl_core::spv::spv_scan_state());
         home::sync_to_global(&self.app, &self.home, home::unix_now());
+        // P6-X159: a wallet that opens mid-scan shows the grey Send at once —
+        // every Home sync re-derives the reason from the flag `sync_first_scan`
+        // reads (otherwise a fresh window's "" would win until the next tick).
+        self.app
+            .global::<HomeGlobal>()
+            .set_send_off_reason(messages::while_first_scan(
+                self.first_scan,
+                messages::FIRST_SCAN_PENDING,
+            ));
     }
 
     /// The routes that show the Send form's state (the form and its review
@@ -9187,7 +9363,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<OnboardingImportGlobal>()
         .on_source_selected(move |n: i32| {
             with_vm(&v, |vm| {
+                let before = vm.onboarding_import.source_sel();
                 vm.onboarding_import_mut().source_selected(n);
+                // P7-W3: a source change wipes the wallet file's own
+                // password (the field comes off with its row), masked
+                // again.
+                if vm.onboarding_import.source_sel() != before {
+                    let g = vm.app.global::<OnboardingImportGlobal>();
+                    g.set_dat_password(SharedString::new());
+                }
                 vm.sync_all();
             });
         });
@@ -9208,6 +9392,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             });
         },
     );
+    // P6-X148: the Core password was edited or left, and the switch below it.
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_dat_password_edited(move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .dat_password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_dat_password_left(move |t: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().dat_password_left(t.as_str());
+                vm.sync_all();
+            });
+        });
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>()
+        .on_dat_keep_changed(move |keep: bool| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut().dat_keep_changed(keep);
+                vm.sync_all();
+            });
+        });
     // P6-X121: the repeat field's blur and edit.
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>().on_confirm_blurred(

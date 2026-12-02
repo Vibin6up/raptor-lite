@@ -20,6 +20,7 @@ import { KitToggle } from "../components/kit.slint"; // P6-X142: the kind switch
 import { KitRowTip } from "../components/kit.slint"; // P6-X111-f1: the row badges' sentence
 import { RowMenu } from "../components/kit.slint"; // P6-X132: the row menu
 import { KitFocusRing } from "../components/kit.slint"; // P6-X143: the dates drop-down
+import { KitIcon } from "../components/icons.slint"; // P6-X151: its arrow
 import { KitDatePicker } from "../components/kit.slint"; // P6-X143: the custom day wheels
 import { ExportSideRow } from "../components/day-row.slint"; // P6-X143: the From / To rows
 
@@ -75,6 +76,9 @@ export global Activity {
     // P6-X48 review C2 (the owner, 11-26): a page failed and the view has no
     // rows, so the empty state says the load failed (the toast is not sticky).
     in property<bool> load-failed: false;
+    // P6-X153 (the owner, 12-01): the first scan runs, so the list is not whole yet
+    // ("" = it is): it stands where "Loading activity" and the empty line do.
+    in property<string> syncing-note: "";
     // The status legend, as user-facing lines (P6-BADGE-2 item 2): what
     // "Unconfirmed n/6", "Confirmed" and the InstantSend lock mean — the VM's
     // `LEGEND_LINES`. It is NOT shown by default; the header's info button
@@ -252,13 +256,13 @@ component DatesSelect inherits FocusScope {
         color: Theme.text;
         font-size: Theme.t-body;
     }
-    Text {
-        accessible-role: none;
+    // P6-X151: a vector shape, never a font character (cookbook pattern 31).
+    KitIcon {
         x: root.width - Theme.s3 - self.width;
         y: (root.height - self.height) / 2;
-        text: Activity.dates-open ? "▴" : "▾";
+        key: Activity.dates-open ? "▴" : "▾";
         color: Theme.muted;
-        font-size: Theme.t-body;
+        size: Theme.s4;
     }
     TouchArea {
         mouse-cursor: pointer;
@@ -646,11 +650,15 @@ export component ActivityScreen inherits Rectangle {
         // Paging indicator (a page in flight — decision 3). P6-V35: a chip or
         // search change drops the old rows, so the first page reads
         // "Loading activity…" (there is nothing "older" yet).
-        if Activity.loading-more: loading-t := Text {
-            text: Activity.rows.length == 0 ? @tr("Loading activity…") : @tr("Loading older activity…");
+        // P6-X153: while the wallet's first scan runs the same line says that
+        // the list is not whole yet, so nobody tries other filters meanwhile.
+        if Activity.loading-more || (Activity.syncing-note != "" && !(Activity.load-failed && Activity.rows.length == 0)): loading-t := Text {
+            text: Activity.syncing-note != "" ? Activity.syncing-note
+                : Activity.rows.length == 0 ? @tr("Loading activity…") : @tr("Loading older activity…");
             color: Theme.muted;
             font-size: Theme.t-caption;
             font-weight: 400;
+            wrap: TextWrap.word-wrap;
             accessible-role: AccessibleRole.content-info;
             accessible-label: self.text;
         }
@@ -660,7 +668,8 @@ export component ActivityScreen inherits Rectangle {
         // not empty, the search matched nothing. P6-X48 review C2 (the owner
         // 11-26, his words): a failed page says so and how to retry; it
         // comes first, since neither other line would be true.
-        if Activity.rows.length == 0 && !Activity.loading-more: empty-t := Text {
+        if Activity.rows.length == 0 && !Activity.loading-more
+            && (Activity.syncing-note == "" || Activity.load-failed): empty-t := Text {
             text: Activity.load-failed ? @tr("Couldn't load activity. Open Activity page again to retry.")
                 : Activity.label-active ? @tr("No transactions match this search")
                 : Activity.narrowed ? @tr("No transactions match these filters") : @tr("No activity yet");

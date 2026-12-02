@@ -209,6 +209,9 @@ msgstr "已存在同名钱包。请另选名称。"
 msgid "About"
 msgstr "关于"
 
+msgid "About this import"
+msgstr "关于此次导入"
+
 msgid "About {} left"
 msgstr "剩余约 {}"
 
@@ -483,7 +486,7 @@ msgid "Block {}"
 msgstr "区块 {}"
 
 msgid "Block {} of {}"
-msgstr "第 {} 个区块，共 {} 个"
+msgstr "区块 {} / {}"
 
 msgid "Blocks"
 msgstr "区块"
@@ -563,9 +566,6 @@ msgstr "再次检查几个区块"
 msgid "Checking for spent coins"
 msgstr "正在检查哪些币已被花费"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "正在检查哪些币已被花费，{}/{}"
-
 msgid "Checking payment {} of {}"
 msgstr "正在检查第 {} 笔付款，共 {} 笔"
 
@@ -619,6 +619,9 @@ msgstr "点击“导出”后，您将得到一个纯文本 CSV 文件，其中�
 
 msgid "Close"
 msgstr "关闭"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "导入前请关闭 Raptoreum Core。之后只使用两个钱包中的一个：Core 用新密钥收到的币在这里看不到。"
 
 msgid "Close anyway"
 msgstr "仍要关闭"
@@ -763,6 +766,9 @@ msgstr "复制交易 ID"
 
 msgid "Copy {}"
 msgstr "复制 {}"
+
+msgid "Core wallet file"
+msgstr "Core 钱包文件"
 
 msgid "Could not open the explorer: {}"
 msgstr "无法打开区块浏览器：{}"
@@ -956,9 +962,6 @@ msgstr "下载区块头"
 msgid "Downloading headers"
 msgstr "正在下载区块头"
 
-msgid "Downloading headers, {}"
-msgstr "正在下载区块头，{}"
-
 msgid "Downloading older headers"
 msgstr "正在下载旧区块头"
 
@@ -1072,6 +1075,9 @@ msgstr "输入创建备份时使用的密码。"
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "请输入 dumpwallet 所生成文件的路径"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "请输入 wallet.dat 文件的路径"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "请输入开启双因素认证（2FA）时保存的重置码，以及您的密码。这样会关闭 2FA，钱包仍保持锁定。"
@@ -1435,6 +1441,9 @@ msgstr "最新版本：{} · 有可用更新"
 
 msgid "Leave"
 msgstr "退出"
+
+msgid "Leave empty if the wallet has none"
+msgstr "如果钱包没有密码，请留空"
 
 msgid "Leave onboarding?"
 msgstr "退出引导？"
@@ -2129,6 +2138,15 @@ msgstr "Raptoreum 经典"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Raptoreum Core dumpwallet 输出"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "复制此文件时 Raptoreum Core 正在使用它，因此可能缺少最新的密钥。为确保完整，请关闭 Raptoreum Core 后再次导入该文件。"
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum Core 密码"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Raptoreum Core 的 wallet.dat"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "仅连接 Raptoreum 节点。如果密钥或钱包的交易历史较长，扫描可能需要一小时或更久。"
 
@@ -2213,6 +2231,9 @@ msgstr "恢复钱包"
 msgid "Restore cancelled — your words were cleared"
 msgstr "恢复已取消，输入的助记词已清除"
 
+msgid "Restore from a Core wallet file"
+msgstr "从 Core 钱包文件恢复"
+
 msgid "Restore from a backup file"
 msgstr "从备份文件恢复"
 
@@ -2296,9 +2317,6 @@ msgstr "扫描区块，查找此钱包的交易"
 
 msgid "Scan paused"
 msgstr "扫描已暂停"
-
-msgid "Scanned {} blocks"
-msgstr "已扫描 {} 个区块"
 
 msgid "Scanning blocks"
 msgstr "正在扫描区块"
@@ -2882,6 +2900,9 @@ msgstr "钱包已锁定——请先解锁"
 msgid "The wallet is still locked"
 msgstr "钱包仍处于锁定状态"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "钱包仍在同步。同步完成后将显示所有活动。"
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "钱包仍在同步。同步完成后即可开始合并"
 
@@ -2890,6 +2911,9 @@ msgstr "钱包仍在同步。同步完成后即可开始合并。"
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "钱包仍在同步。请等待同步完成后再铸造。"
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "钱包仍在同步。同步完成后即可创建资产。"
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "钱包仍在同步。同步完成后即可铸造。"
@@ -2987,6 +3011,9 @@ msgstr "将在您的网页浏览器中打开区块浏览器。该网站会获知
 msgid "This password is too common. Choose another."
 msgstr "此密码过于常见。请更换。"
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "此密码对 Raptor Lite 来说太弱。请在下方设置新密码。"
+
 msgid "This payment link asks for an amount of zero"
 msgstr "此支付链接要求支付的金额为零"
 
@@ -3049,6 +3076,12 @@ msgstr "此钱包未持有唯一 {} {} 对应的资产。"
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "此钱包不是该资产的所有者，因此无法铸造该资产。"
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "此钱包文件没有密码。请将此字段留空，并在下方设置新密码。"
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "此钱包文件已锁定。请输入其密码。"
 
 msgid "This wallet has no coins it can send right now."
 msgstr "此钱包目前没有可立即发送的币。"
@@ -3341,8 +3374,14 @@ msgstr "最多使用 1 位小数"
 msgid "Use at most {} decimal places"
 msgstr "最多使用 {} 位小数"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "从现在起只使用两个钱包中的一个：Raptoreum Core 用新密钥收到的币在这里看不到。"
+
 msgid "Use this address"
 msgstr "使用此地址"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Raptor Lite 也使用此密码"
 
 msgid "Used"
 msgstr "已使用"
@@ -3502,6 +3541,9 @@ msgstr "抄下助记词"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "请现在抄下助记词。日后可在“设置 → 安全”中输入密码再次查看。"
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Raptoreum Core 密码错误"
 
 msgid "Wrong password"
 msgstr "密码错误"
@@ -4024,6 +4066,9 @@ msgstr "等待确认"
 
 msgid "waiting for confirmation time"
 msgstr "等待获取确认时间"
+
+msgid "wallet.dat file path"
+msgstr "wallet.dat 文件路径"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "仅观察 — 可查看余额，无法发送"

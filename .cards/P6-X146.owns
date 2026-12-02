@@ -1,0 +1,6 @@
+CHANGELOG.md
+crates/rl-spv/src/pow/verify.rs
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/it/pow_policy.rs
+xtask/src/dist.rs
+.cards/P6-X146.owns

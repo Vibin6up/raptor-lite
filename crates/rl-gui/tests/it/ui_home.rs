@@ -2010,7 +2010,7 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
         "no progress words on Home while the first scan runs"
     );
 
-    // Unsettled re-check: the note + "Checking for spent coins, X of Y"
+    // Unsettled re-check: the note + "Checking for spent coins" / "Block X of Y"
     // (the re-check's cursor of the marker, from its per-batch progress).
     {
         let mut v = vm.lock().expect("vm lock");
@@ -2032,7 +2032,7 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
     assert_eq!(home().get_scan_note_text().as_str(), UNSETTLED_NOTE);
     assert_eq!(
         home().get_scan_progress_text().as_str(),
-        "Checking for spent coins, 12,345 of 31,000,000"
+        "Checking for spent coins\nBlock 12,345 of 31,000,000"
     );
     // The REAL Home renders both lines (the screen binds the global).
     assert!(
@@ -2044,7 +2044,7 @@ fn home_scan_note_shows_unsettled_and_hides_settled() {
     assert!(
         ElementHandle::find_by_accessible_label(
             app.as_ref(),
-            "Checking for spent coins, 12,345 of 31,000,000"
+            "Checking for spent coins\nBlock 12,345 of 31,000,000"
         )
         .next()
         .is_some(),
@@ -2237,7 +2237,7 @@ fn home_scan_note_and_words_fit_at_1024_and_480() {
             .unwrap_or_else(|| panic!("{w}x{h}: the note renders"));
         let words = ElementHandle::find_by_accessible_label(
             app.as_ref(),
-            "Checking for spent coins, 99,999,999 of 999,999,999",
+            "Checking for spent coins\nBlock 99,999,999 of 999,999,999",
         )
         .next()
         .unwrap_or_else(|| panic!("{w}x{h}: the words render"));
@@ -2546,16 +2546,17 @@ mod p6_x110_sync_bar {
             payments: Some((1_200, 3_815)),
             ..electrum.clone()
         };
-        for (ctx, left) in [
-            (headers, "Downloading headers, 12,000 of 400,000"),
-            (electrum, "Asking the Electrum servers"),
-            (checking, "Checking payment 1,200 of 3,815"),
+        for (ctx, left, count) in [
+            (headers, "Downloading headers", "12,000 of 400,000"),
+            (electrum, "Asking the Electrum servers", ""),
+            (checking, "Checking payment 1,200 of 3,815", ""),
         ] {
             let mut vm = HomeVm::new();
             at(&mut vm, 0, &sp(Scanning, 0, TIP), &ctx);
             tick(&mut vm, SHOW, &ctx);
             assert!(vm.bar().space(), "{left}");
-            assert_eq!(vm.bar_left(), left);
+            assert_eq!(vm.bar_title(), left);
+            assert_eq!(vm.bar_count(), count, "{left}");
             assert_eq!(vm.bar_right().0, "");
         }
     }
@@ -2609,7 +2610,7 @@ mod p6_x110_sync_bar {
         assert_eq!(vm.sync_pill(None).0, "Syncing 95 %");
         let check = with_step("checking 3 withheld transactions");
         at(&mut vm, 15_000, &sp(Scanning, TIP, TIP), &check);
-        assert_eq!(vm.bar_left(), "Checking a few blocks once more");
+        assert_eq!(vm.bar_title(), "Checking a few blocks once more");
         assert!(!vm.bar().done());
         // Core's word comes through the slot, with no new line.
         vm.set_scan_state(Some(ScanState::Settled));
@@ -2637,15 +2638,16 @@ mod p6_x110_sync_bar {
             let mut vm = shown(&sp(Scanning, TIP - 700, TIP));
             let mut t = SHOW;
             for behind in [700, 650, 600, 40] {
-                let left = format!(
-                    "Scanned {} of 1,483,390 blocks",
+                let count = format!(
+                    "Block {} of 1,483,390",
                     rl_gui::vm::futures::group_digits(TIP - behind)
                 );
                 let s = sp(Scanning, TIP - behind, TIP);
                 for ctx in [none(), with_step(step), none()] {
                     t += 500;
                     at(&mut vm, t, &s, &ctx);
-                    assert_eq!(vm.bar_left(), left, "{step}");
+                    assert_eq!(vm.bar_title(), "Scanning blocks", "{step}");
+                    assert_eq!(vm.bar_count(), count, "{step}");
                     let pill = vm.sync_pill(ctx.step.as_deref()).0;
                     assert!(
                         pill.starts_with("Syncing ") && pill.ends_with(" %"),
@@ -2656,7 +2658,7 @@ mod p6_x110_sync_bar {
             // The last blocks are in: now the check is what goes on.
             t += 500;
             at(&mut vm, t, &sp(Scanning, TIP, TIP), &with_step(step));
-            assert_eq!(vm.bar_left(), after);
+            assert_eq!(vm.bar_title(), after);
             assert_eq!(vm.sync_pill(Some(step)).0, after);
             assert!(
                 !vm.bar().done(),
@@ -2700,7 +2702,7 @@ mod p6_x110_sync_bar {
     fn fully_synchronized_holds_four_seconds_fades_and_closes() {
         let mut vm = done();
         let t = SHOW + 500;
-        assert_eq!(vm.bar_left(), "", "the line is gone");
+        assert_eq!(vm.bar_title(), "", "the line is gone");
         assert_eq!(vm.bar_right(), (String::new(), String::new()));
         tick(&mut vm, t + SYNC_BAR_DONE_MS - 1, &none());
         assert!(vm.bar().done() && !vm.bar().fading());
@@ -2709,7 +2711,7 @@ mod p6_x110_sync_bar {
             vm.bar().fading() && vm.bar().done() && vm.bar().space(),
             "the fade is of the done bar, not of a 12 px one with its line back"
         );
-        assert_eq!(vm.bar_left(), "");
+        assert_eq!(vm.bar_title(), "");
         tick(&mut vm, t + SYNC_BAR_DONE_MS + SYNC_BAR_FADE_MS, &none());
         assert!(!vm.bar().space() && !vm.bar().active());
     }
@@ -2731,7 +2733,8 @@ mod p6_x110_sync_bar {
         at(&mut vm, t, &sp(Scanning, TIP, TIP + 300), &none());
         assert!(vm.bar().space() && !vm.bar().done());
         assert_eq!(vm.bar().percent(), Some(25));
-        assert_eq!(vm.bar_left(), "Scanned 1,483,390 of 1,483,690 blocks");
+        assert_eq!(vm.bar_title(), "Scanning blocks");
+        assert_eq!(vm.bar_count(), "Block 1,483,390 of 1,483,690");
         // Less than the bar is for, or an error: it closes at once.
         for s in [
             sp(Scanning, TIP, TIP + 10),
@@ -2825,13 +2828,15 @@ mod p6_x110_sync_bar {
             at(&mut vm, 60_000, &s, &none());
             assert!(vm.bar().space());
             assert_eq!(vm.bar().percent(), Some(60));
-            assert_eq!(vm.bar_left(), "Waiting for peers");
+            assert_eq!(vm.bar_title(), "Waiting for peers");
+            assert_eq!(vm.bar_count(), "", "nothing is counted offline");
             assert_eq!(vm.bar_right(), (String::new(), String::new()));
         }
         // Peers again: it goes on from there.
         at(&mut vm, 90_000, &sp(Scanning, TIP - 400, TIP), &none());
         assert_eq!(vm.bar().percent(), Some(67));
-        assert_eq!(vm.bar_left(), "Scanned 1,482,990 of 1,483,390 blocks");
+        assert_eq!(vm.bar_title(), "Scanning blocks");
+        assert_eq!(vm.bar_count(), "Block 1,482,990 of 1,483,390");
         // A peer report alone says it, before any sync line does.
         vm.apply_flush(&UiFlush {
             peers: Some(PeerSummary {
@@ -2842,40 +2847,60 @@ mod p6_x110_sync_bar {
             ..Default::default()
         });
         tick(&mut vm, 91_000, &none());
-        assert_eq!(vm.bar_left(), "Waiting for peers");
+        assert_eq!(vm.bar_title(), "Waiting for peers");
     }
 
     // ── The line's words ─────────────────────────────────────────────────────
 
+    /// P6-X155 (the owner, 12-01): what is happening above the bar, the
+    /// count under it — "Block X of Y" only where blocks are counted.
     #[test]
     fn every_left_text() {
-        for (s, want) in [
-            (sp(Idle, 0, 0), "Connecting"),
-            (sp(Headers, 500, 1_000), "Downloading headers"),
+        for (s, want, count) in [
+            (sp(Idle, 0, 0), "Connecting", ""),
+            (sp(Headers, 500, 1_000), "Downloading headers", ""),
             (
                 sp(Scanning, 26_975, TIP),
-                "Scanned 26,975 of 1,483,390 blocks",
+                "Scanning blocks",
+                "Block 26,975 of 1,483,390",
             ),
-            (sp(Scanning, 5, 0), "Scanning blocks"),
-            (sp(SteadyState, TIP, TIP), "Finishing up"),
+            (sp(Scanning, 5, 0), "Scanning blocks", ""),
+            (sp(SteadyState, TIP, TIP), "Finishing up", ""),
+            (
+                sp(SteadyState, TIP - 2_000, TIP),
+                "Scanning blocks",
+                "Block 1,481,390 of 1,483,390",
+            ),
         ] {
             let mut vm = HomeVm::new();
             at(&mut vm, 0, &s, &none());
-            assert_eq!(vm.bar_left(), want);
+            assert_eq!(vm.bar_title(), want);
+            assert_eq!(vm.bar_count(), count, "{want}");
         }
-        assert_eq!(HomeVm::new().bar_left(), "");
+        assert_eq!(HomeVm::new().bar_title(), "");
+        assert_eq!(HomeVm::new().bar_count(), "");
         // Core's step (first letter capital), and no step.
         let mut vm = HomeVm::new();
         let s = sp(Scanning, 5, 10);
         at(&mut vm, 0, &s, &with_step("looking for fast peers"));
-        assert_eq!(vm.bar_left(), "Looking for fast peers");
+        assert_eq!(vm.bar_title(), "Looking for fast peers");
+        assert_eq!(
+            vm.bar_count(),
+            "Block 5 of 10",
+            "the count stays under a step"
+        );
         at(&mut vm, 0, &s, &with_step(""));
-        assert_eq!(vm.bar_left(), "Scanned 5 of 10 blocks");
+        assert_eq!(vm.bar_title(), "Scanning blocks");
         // The re-check says so, whatever its step is called.
         vm.set_scan_state(Some(ScanState::Recheck));
         let ctx = with_step("checking earlier blocks for newly covered addresses");
         at(&mut vm, 0, &sp(Scanning, 12_000, 40_000), &ctx);
-        assert_eq!(vm.bar_left(), "Checking for spent coins, 12,000 of 40,000");
+        assert_eq!(vm.bar_title(), "Checking for spent coins");
+        assert_eq!(vm.bar_count(), "Block 12,000 of 40,000");
+        // Without a scan line yet: the words, and no number that isn't there.
+        at(&mut vm, 0, &sp(Headers, 0, 0), &ctx);
+        assert_eq!(vm.bar_title(), "Checking for spent coins");
+        assert_eq!(vm.bar_count(), "");
     }
 
     #[test]
@@ -3099,8 +3124,8 @@ mod p6_x110_sync_bar {
             bar.size().height
         );
         assert!(
-            dy <= 48.0,
-            "the bar, its line and the two gaps, no more: {dy}"
+            dy <= 72.0,
+            "the title, the bar, its line and the gaps, no more: {dy}"
         );
 
         flush_at(&vm, 2_000, &sp(SteadyState, TIP, TIP));
@@ -3111,7 +3136,11 @@ mod p6_x110_sync_bar {
             bar.size().height
         );
         assert_eq!(track(&app).accessible_value().as_deref(), Some("100%"));
-        assert!(by_label(&app, "Scanned 1,483,390 of 1,483,390 blocks").is_none());
+        assert!(by_label(&app, "Block 1,483,390 of 1,483,390").is_none());
+        assert!(
+            by_label(&app, "Scanning blocks").is_none(),
+            "no title on the full bar"
+        );
         let words = by_label(&app, "Fully synchronized").expect("the words");
         let (t, w) = (track(&app), words);
         let mid = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.0;
@@ -3186,14 +3215,41 @@ mod p6_x110_sync_bar {
             .expect("vm lock")
             .home_mut()
             .set_scan_state(Some(ScanState::Recheck));
-        let words = "Checking for spent coins, 12,000 of 40,000";
+        let (title, count) = ("Checking for spent coins", "Block 12,000 of 40,000");
         let s = sp(Scanning, 12_000, 40_000);
         flush_at(&vm, 0, &s);
-        assert_eq!(app.global::<Home>().get_scan_progress_text(), words);
+        assert_eq!(
+            app.global::<Home>().get_scan_progress_text(),
+            format!("{title}\n{count}")
+        );
         tick_at(&vm, SHOW);
         assert_eq!(app.global::<Home>().get_scan_progress_text(), "");
-        assert_eq!(app.global::<Home>().get_bar_left(), words);
+        assert_eq!(app.global::<Home>().get_bar_title(), title);
+        assert_eq!(app.global::<Home>().get_bar_count(), count);
         assert_eq!(app.global::<Home>().get_scan_note_text(), UNSETTLED_NOTE);
+        // P6-X155 (the owner, 12-01): the words above the bar, the count
+        // under it at the bar's left edge, the bar between them.
+        settle();
+        let t = track(&app);
+        let above = by_label(&app, title).expect("the words render");
+        let under = by_label(&app, count).expect("the count renders");
+        let (ty, th) = (t.absolute_position().y, t.size().height);
+        assert!(
+            above.absolute_position().y + above.size().height <= ty + 0.5,
+            "the words stand above the bar"
+        );
+        assert!(
+            under.absolute_position().y >= ty + th - 0.5,
+            "the count under it"
+        );
+        assert!(
+            (under.absolute_position().x - t.absolute_position().x).abs() <= 1.0,
+            "the count starts at the bar's left edge"
+        );
+        assert!(
+            (above.absolute_position().x - t.absolute_position().x).abs() <= 1.0,
+            "and so do the words"
+        );
     }
 
     /// P6-X118: the longer note in the smallest window, with the bar up.
@@ -3213,6 +3269,11 @@ mod p6_x110_sync_bar {
         assert!(
             p.x >= 0.0 && p.x + z.width <= 480.0 && p.y + z.height <= 360.0,
             "{p:?} {z:?}"
+        );
+        // P6-X155: here the words and the count share the line under the bar.
+        assert!(
+            by_label(&app, "Scanning blocks · Block 26,975 of 1,483,390").is_some(),
+            "one line under the bar in the narrow window"
         );
     }
 
@@ -3522,6 +3583,197 @@ mod p6_x118_scan_notice {
                 assert!(p.x >= 0.0 && p.x + z.width <= w, "{w}x{h}: {p:?} {z:?}");
                 assert!(p.y >= below && p.y + z.height <= h, "{w}x{h}: {p:?} {z:?}");
                 below = p.y + z.height;
+            }
+        }
+    }
+}
+
+/// P6-X159 (the owner, 12-01): while the wallet's first scan runs, Home's
+/// Send is greyed — a `KitOffButton` that cannot be pressed — and its hover
+/// (or keyboard focus) says why in a tip; with the scan through the same
+/// button opens Send again, and Send and Receive keep their sizes in both
+/// states. Node-less: the seam stands in for Core's process-wide flag and
+/// the 200 ms tick (`on_auto_lock_tick`) reads it, like ui_assets' X153 test.
+mod p6_x159_first_scan_send {
+    use super::*;
+    use crate::support::input::click_disabled;
+
+    // Core's own sentence (messages::FIRST_SCAN_PENDING, P6-X77-f1) — the
+    // send.rs test pins the constant to Core's words, so no new text here.
+    const SAY: &str = "The wallet is still syncing. You can send once it is synced.";
+
+    /// The seam + the tick that reads it (the ui_assets pattern), then the
+    /// window settles.
+    fn scan(vm: &Rc<Mutex<AppVm>>, first: bool) {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_first_scan_seam(Some(first));
+        v.on_auto_lock_tick();
+        drop(v);
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+    }
+
+    /// The hover zone (content-info): the Tab stop the greyed button is not;
+    /// its accessible label is the sentence.
+    fn zone(app: &Rc<rl_gui::App>) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(app.as_ref(), SAY)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::ContentInfo))
+    }
+
+    /// The tip box (text): shown while the pointer or the keyboard is on the
+    /// greyed button.
+    fn tip(app: &Rc<rl_gui::App>) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(app.as_ref(), SAY)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+    }
+
+    fn send_button(app: &Rc<rl_gui::App>) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Send")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("the Send button"))
+    }
+
+    #[test]
+    fn home_send_is_greyed_and_says_why_while_the_first_scan_runs() {
+        let (app, vm) = app_on_home();
+        assert!(
+            send_button(&app).accessible_enabled().unwrap_or(false),
+            "on before"
+        );
+        assert!(zone(&app).is_none(), "no hover zone without a reason");
+
+        scan(&vm, true);
+
+        // Greyed: the button takes no click and reports disabled.
+        assert!(
+            !send_button(&app).accessible_enabled().unwrap_or(true),
+            "Send is greyed"
+        );
+        // Its hover zone carries the sentence as its accessible label.
+        assert!(zone(&app).is_some(), "the hover zone carries the sentence");
+
+        // Hovering it shows the tip (the 300 ms delay through the mock clock).
+        let (at, size) = (
+            send_button(&app).absolute_position(),
+            send_button(&app).size(),
+        );
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(
+                at.x + size.width / 2.0,
+                at.y + size.height / 2.0,
+            ),
+        });
+        for _ in 0..4 {
+            mock_elapsed_time(Duration::from_millis(200));
+        }
+        assert!(tip(&app).is_some(), "the hover shows the tip");
+
+        // Keyboard focus says the same (the zone is the Tab stop — the
+        // home_balance_tips_follow_the_keyboard pattern; only this tip carries
+        // the sentence, so the Tab loop stops at the right stop).
+        app.window().dispatch_event(WindowEvent::PointerExited);
+        mock_elapsed_time(Duration::from_millis(310));
+        assert!(tip(&app).is_none(), "the pointer left: the tip goes");
+        for _ in 0..40 {
+            press_key(app.as_ref(), Key::Tab);
+            mock_elapsed_time(Duration::from_millis(310));
+            if tip(&app).is_some() {
+                break;
+            }
+        }
+        assert!(tip(&app).is_some(), "the keyboard focus shows the tip too");
+
+        // Pressing the greyed button does nothing: Home stays.
+        click_disabled(app.as_ref(), &send_button(&app));
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Home.discriminant(),
+            "still Home"
+        );
+        assert_eq!(vm.lock().expect("vm lock").route(), Screen::Home);
+    }
+
+    #[test]
+    fn home_send_opens_send_again_once_the_first_scan_is_through() {
+        let (app, vm) = app_on_home();
+        scan(&vm, true);
+        assert!(
+            !send_button(&app).accessible_enabled().unwrap_or(true),
+            "greyed while the scan runs"
+        );
+
+        scan(&vm, false);
+
+        assert!(
+            send_button(&app).accessible_enabled().unwrap_or(false),
+            "Send is back"
+        );
+        assert!(zone(&app).is_none(), "no hover zone without a reason");
+        assert!(tip(&app).is_none(), "no tip");
+
+        // And pressing it opens Send (the X153 page keeps its own greyed
+        // Next until the same flag clears it).
+        send_button(&app).mock_single_click(PointerEventButton::Left);
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Send.discriminant(),
+            "Send opens"
+        );
+        assert_eq!(vm.lock().expect("vm lock").route(), Screen::Send);
+    }
+
+    #[test]
+    fn home_send_and_receive_keep_their_sizes_in_both_states() {
+        for first in [true, false] {
+            let (app, vm) = app_on_home();
+            scan(&vm, first);
+            for (w, h) in [(480.0_f32, 360.0_f32), (1024.0_f32, 700.0_f32)] {
+                app.window()
+                    .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                        width: w,
+                        height: h,
+                    }));
+                for _ in 0..8 {
+                    slint::platform::update_timers_and_animations();
+                }
+                let at = |id: &str| {
+                    let e = ElementHandle::find_by_element_id(app.as_ref(), id)
+                        .next()
+                        .unwrap_or_else(|| panic!("{w}x{h} first={first}: {id} renders"));
+                    (e.absolute_position(), e.size())
+                };
+                let (sp, ss) = at("HomeScreen::send-btn");
+                let (rp, rs) = at("HomeScreen::receive-btn");
+                assert!(
+                    (ss.width - rs.width).abs() < 0.5,
+                    "{w}x{h} first={first}: the same width ({:.1} vs {:.1})",
+                    ss.width,
+                    rs.width
+                );
+                assert!(
+                    (ss.height - rs.height).abs() < 0.5,
+                    "{w}x{h} first={first}: the same height"
+                );
+                assert!(
+                    (sp.y - rp.y).abs() < 0.5,
+                    "{w}x{h} first={first}: the same row"
+                );
+                // Both stay inside the page column, at its padding (Theme.s4).
+                let (cp, cs) = at("HomeScreen::page-col");
+                let pad = 16.0;
+                for (name, p, s) in [("send", sp, ss), ("receive", rp, rs)] {
+                    assert!(
+                        p.x >= cp.x + pad - 0.5 && p.x + s.width <= cp.x + cs.width - pad + 0.5,
+                        "{w}x{h} first={first}: {name} inside the column: {p:?} {s:?} col {cp:?} {cs:?}"
+                    );
+                }
             }
         }
     }

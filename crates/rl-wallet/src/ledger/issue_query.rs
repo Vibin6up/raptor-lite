@@ -77,7 +77,7 @@ const IN_BLOCK: &str = "height IS NOT NULL AND status IN ('Confirmed', 'Final')"
 pub fn asset_creates(conn: &Connection) -> Result<Vec<StoredCreate>, LedgerError> {
     let sql = format!(
         "SELECT txid, raw, ({IN_BLOCK}), is_own = 1 FROM transactions \
-         WHERE substr(raw, 1, 4) = X'03000800' AND {LIVE} \
+         WHERE substr(raw, 3, 2) = X'0800' AND substr(raw, 1, 4) = X'03000800' AND {LIVE} \
          AND (is_own = 1 OR ({IN_BLOCK})) ORDER BY rowid"
     );
     let mut out = Vec::new();
@@ -103,7 +103,8 @@ pub fn asset_creates(conn: &Connection) -> Result<Vec<StoredCreate>, LedgerError
 pub fn asset_mints(conn: &Connection) -> Result<Vec<StoredMint>, LedgerError> {
     let sql = format!(
         "SELECT txid, raw, ({IN_BLOCK}), is_own = 1 FROM transactions \
-         WHERE substr(raw, 1, 4) = X'03000a00' AND {LIVE} ORDER BY rowid"
+         WHERE substr(raw, 3, 2) = X'0a00' AND substr(raw, 1, 4) = X'03000a00' AND {LIVE} \
+         ORDER BY rowid"
     );
     let mut out = Vec::new();
     for (txid, raw, confirmed, is_own) in rows(conn, &sql)? {

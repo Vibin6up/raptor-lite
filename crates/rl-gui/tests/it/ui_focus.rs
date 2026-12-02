@@ -910,7 +910,7 @@ fn restore_boxes_are_one_tab_press_apart() {
 #[test]
 fn import_boxes_are_one_tab_press_apart() {
     let (app, _vm) = app_at(Screen::OnboardingImport, 1024.0, 1200.0);
-    // Each source's box after the three source rows; "Show WIF" stays a stop.
+    // Each source's box after the four source rows; "Show WIF" stays a stop.
     for (row, rest) in [
         ("Dump file", &["dumpwallet file path"][..]),
         ("WIF", &["WIF private key", ""][..]),
@@ -919,7 +919,7 @@ fn import_boxes_are_one_tab_press_apart() {
         click(app.as_ref(), &control(app.as_ref(), row));
         pump();
         let head = ["Wallet name", "Vault password", "Repeat the password"];
-        tab_walk(&app, &[&head[..], &["", "", ""][..], rest].concat());
+        tab_walk(&app, &[&head[..], &[""; 4][..], rest].concat());
     }
 }
 

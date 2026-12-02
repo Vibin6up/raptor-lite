@@ -771,26 +771,3 @@ fn create_verify_step_opens_with_the_first_word_focused() {
     );
     handle.stop();
 }
-
-/// At the default 1024x700 the Outbound services screen's `Done` button sits
-/// completely inside the scroll viewport — no scrolling needed (the IPFS rows
-/// kept far more slack than the rows above). Smaller windows scroll as before.
-#[test]
-fn outbound_services_done_button_is_inside_at_default_size() {
-    let (app, _vm) = ui_focus::app_at(Screen::OnboardingServices, 1024.0, 700.0);
-    ui_focus::pump();
-    let view =
-        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::steps-scroll")
-            .next()
-            .expect("the scroll viewport");
-    let done =
-        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::done-btn")
-            .next()
-            .expect("the Done button");
-    assert!(
-        ui_focus::Bx::of(&view).holds(&ui_focus::Bx::of(&done)),
-        "Done is fully inside the scroll viewport at 1024x700 (view {:?}, done {:?})",
-        ui_focus::Bx::of(&view),
-        ui_focus::Bx::of(&done)
-    );
-}

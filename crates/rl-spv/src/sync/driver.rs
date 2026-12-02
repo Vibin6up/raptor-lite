@@ -31,7 +31,7 @@
 //!    anything is appended, in segment order — linkage against the previous
 //!    segment's tail, then the A4 gate (pre-checkpoint: linkage+DGW;
 //!    post-checkpoint per policy; the batch's TipWindow headers get full
-//!    GhostRider PoW synchronously — parallel on at most four threads,
+//!    GhostRider PoW synchronously — parallel on at most eight threads,
 //!    ADR-0002 — others are queued to the background pool) — so a corrupt
 //!    segment never lands in the store. A segment that completes must end
 //!    exactly at the next checkpoint hash; otherwise the serving peer is
@@ -130,7 +130,7 @@ impl PowHasher for GhostRiderHasher {
 }
 
 /// A ban request produced when a serving peer fails the sync gate
-/// (nBits in order, the tip-window PoW on up to four threads —
+/// (nBits in order, the tip-window PoW on up to eight threads —
 /// `verify_batch_sync`). The policy's own ban hook already fires
 /// for background-pool failures; these are collected here so the probe (or a
 /// wallet) can apply them to the `PeerManager` after the run.
@@ -651,7 +651,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
     ///
     /// The cheap per-header checks stay sequential (linkage, then the
     /// gate's nBits); the gate's tip-window GhostRider PoW runs in
-    /// parallel on at most four threads (`verify_batch_sync`, ADR-0002 —
+    /// parallel on at most eight threads (`verify_batch_sync`, ADR-0002 —
     /// the outcome is identical to the sequential per-header gate).
     /// Audit-class headers are enqueued (collected in `audit_queue`), the
     /// serving peer's string is stamped on each item.

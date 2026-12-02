@@ -1,0 +1,11 @@
+# P6-X156 — S8-7 onto train 7: scan batches stay cheap as the wallet grows.
+#
+# Brings S8-7's item 2 (the watch cache keyed on `ledger.utxo_change_counter`)
+# and item 4 (the 250 ms balance throttle with its owed settlement on every
+# scan-ending path) on top of train 7. Train 7's own item 1 (watched_outpoints_on
+# + its SQL + its watch_set use) and item 3 (balances' lazy newest header time)
+# are kept as-is; S8-7's versions of those, and their two query_tests, are
+# dropped (train 7 already has equivalents).
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-core/src/spv.rs
+.cards/P6-X156.owns

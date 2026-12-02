@@ -209,6 +209,9 @@ msgstr "この名前のウォレットは既に存在します。別の名前を
 msgid "About"
 msgstr "このアプリについて"
 
+msgid "About this import"
+msgstr "このインポートについて"
+
 msgid "About {} left"
 msgstr "残り約 {}"
 
@@ -560,9 +563,6 @@ msgstr "数ブロックをもう一度確認しています"
 msgid "Checking for spent coins"
 msgstr "使用済みコインを確認中"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "使用済みコインを確認中、{}/{}"
-
 msgid "Checking payment {} of {}"
 msgstr "支払い {} / {} を確認中"
 
@@ -616,6 +616,9 @@ msgstr "エクスポートすると、このウォレットの取引のうち、
 
 msgid "Close"
 msgstr "閉じる"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "インポートの前に Raptoreum Core を終了してください。その後は 2 つのウォレットのうち 1 つだけを使ってください。Core が新しい鍵で受け取ったコインはここには表示されません。"
 
 msgid "Close anyway"
 msgstr "それでも閉じる"
@@ -760,6 +763,9 @@ msgstr "取引IDをコピー"
 
 msgid "Copy {}"
 msgstr "{}をコピー"
+
+msgid "Core wallet file"
+msgstr "Core のウォレットファイル"
 
 msgid "Could not open the explorer: {}"
 msgstr "エクスプローラーを開けませんでした: {}"
@@ -953,9 +959,6 @@ msgstr "ブロックヘッダーをダウンロード"
 msgid "Downloading headers"
 msgstr "ヘッダーをダウンロード中"
 
-msgid "Downloading headers, {}"
-msgstr "ヘッダーをダウンロード中、{}"
-
 msgid "Downloading older headers"
 msgstr "古いヘッダーをダウンロード中"
 
@@ -1069,6 +1072,9 @@ msgstr "バックアップ作成時に使用したパスワードを入力して
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "dumpwalletで作成したファイルのパスを入力してください"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "wallet.dat ファイルのパスを入力してください"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "二段階認証（2FA）を有効にした際に保存したリセットコードとパスワードを入力してください。これにより2FAは無効になりますが、ウォレットはロックされたままです。"
@@ -1429,6 +1435,9 @@ msgstr "最新リリース: {} · アップデートあり"
 
 msgid "Leave"
 msgstr "終了"
+
+msgid "Leave empty if the wallet has none"
+msgstr "パスワードがない場合は空のままにしてください"
 
 msgid "Leave onboarding?"
 msgstr "初期設定を終了しますか？"
@@ -2117,6 +2126,15 @@ msgstr "Raptor Lite — コンポーネントキット 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Raptoreum Core dumpwallet 出力"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "コピー時にこのファイルは Raptoreum Core で開かれていたため、最新の鍵が欠けている可能性があります。念のため Raptoreum Core を終了して、ファイルをもう一度インポートしてください。"
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum Core のパスワード"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Raptoreum Core の wallet.dat"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "接続先はRaptoreumのピアに限られます。鍵やウォレットの取引履歴が長い場合、処理に1時間以上かかることがあります。"
 
@@ -2201,6 +2219,9 @@ msgstr "ウォレットを復元"
 msgid "Restore cancelled — your words were cleared"
 msgstr "復元はキャンセルされました。入力されたリカバリーワードを消去しました"
 
+msgid "Restore from a Core wallet file"
+msgstr "Core のウォレットファイルから復元"
+
 msgid "Restore from a backup file"
 msgstr "バックアップファイルから復元"
 
@@ -2284,9 +2305,6 @@ msgstr "ブロックをスキャンして、このウォレットの取引を探
 
 msgid "Scan paused"
 msgstr "スキャン一時停止"
-
-msgid "Scanned {} blocks"
-msgstr "{} ブロックをスキャンしました"
 
 msgid "Scanning blocks"
 msgstr "ブロックをスキャン中"
@@ -2870,6 +2888,9 @@ msgstr "ウォレットがロックされています — まず解除してく�
 msgid "The wallet is still locked"
 msgstr "ウォレットはまだロックされています"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "ウォレットは同期中です。同期が完了するとすべてのアクティビティが表示されます。"
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "ウォレットは同期中です。同期が完了すると統合を開始できます"
 
@@ -2878,6 +2899,9 @@ msgstr "ウォレットはまだ同期中です。同期が完了すると統合
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "ウォレットは同期中です。同期完了後、発行してください。"
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "ウォレットは同期中です。同期が完了するとアセットを作成できます。"
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "ウォレットはまだ同期中です。同期が完了すると発行できます。"
@@ -2975,6 +2999,9 @@ msgstr "ブラウザでブロックエクスプローラーを開きます。サ
 msgid "This password is too common. Choose another."
 msgstr "このパスワードはよく使われています。別のパスワードを設定してください。"
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "このパスワードは Raptor Lite には弱すぎます。下で新しいパスワードを設定してください。"
+
 msgid "This payment link asks for an amount of zero"
 msgstr "この支払いリンクでは金額にゼロが指定されています"
 
@@ -3037,6 +3064,12 @@ msgstr "このウォレットはユニーク {} {} を保有していません�
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "このウォレットはこのアセットの所有者ではないため、発行できません。"
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "このウォレットファイルにはパスワードがありません。この欄は空のままにして、下で新しいパスワードを設定してください。"
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "このウォレットファイルはロックされています。パスワードを入力してください。"
 
 msgid "This wallet has no coins it can send right now."
 msgstr "このウォレットには、現在送金できるコインがありません。"
@@ -3329,8 +3362,14 @@ msgstr "小数点以下は1桁までにしてください"
 msgid "Use at most {} decimal places"
 msgstr "小数点以下は {} 桁までにしてください"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "今後は 2 つのウォレットのうち 1 つだけを使ってください。Raptoreum Core が新しい鍵で受け取ったコインはここには表示されません。"
+
 msgid "Use this address"
 msgstr "このアドレスを使用"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "このパスワードを Raptor Lite でも使う"
 
 msgid "Used"
 msgstr "使用済み"
@@ -3487,6 +3526,9 @@ msgstr "リカバリーワードを書き留める"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "今すぐ書き留めてください。後で設定 → セキュリティでパスワードを入力して再表示できます。"
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Raptoreum Core のパスワードが違います"
 
 msgid "Wrong password"
 msgstr "パスワードが違います"
@@ -3997,6 +4039,9 @@ msgstr "確定を待っています"
 
 msgid "waiting for confirmation time"
 msgstr "確定時刻の取得待ち"
+
+msgid "wallet.dat file path"
+msgstr "wallet.dat ファイルのパス"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "監視専用：残高は確認できますが、送金はできません"

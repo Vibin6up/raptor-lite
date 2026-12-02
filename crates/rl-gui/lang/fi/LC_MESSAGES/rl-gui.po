@@ -212,6 +212,9 @@ msgstr "Tällä nimellä on jo lompakko. Valitse toinen nimi."
 msgid "About"
 msgstr "Tietoja"
 
+msgid "About this import"
+msgstr "Tietoja tästä tuonnista"
+
 msgid "About {} left"
 msgstr "Noin {} jäljellä"
 
@@ -563,9 +566,6 @@ msgstr "Tarkistetaan muutama lohko uudelleen"
 msgid "Checking for spent coins"
 msgstr "Tarkistetaan, mitkä kolikot on käytetty"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Tarkistetaan, mitkä kolikot on käytetty ({} / {})"
-
 msgid "Checking payment {} of {}"
 msgstr "Tarkistetaan maksu {} / {}"
 
@@ -619,6 +619,9 @@ msgstr "Vienti luo salaamattoman CSV-tekstitiedoston, jossa ovat kaikki tämän 
 
 msgid "Close"
 msgstr "Sulje"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Sulje Raptoreum Core ennen tuontia. Käytä sen jälkeen vain toista lompakoista: kolikot, jotka Core vastaanottaa uusiin avaimiin, eivät näy täällä."
 
 msgid "Close anyway"
 msgstr "Sulje silti"
@@ -763,6 +766,9 @@ msgstr "Kopioi tapahtuman tunnus"
 
 msgid "Copy {}"
 msgstr "Kopioi {}"
+
+msgid "Core wallet file"
+msgstr "Core-lompakkotiedosto"
 
 msgid "Could not open the explorer: {}"
 msgstr "Lohkoketjuselainta ei voitu avata: {}"
@@ -953,9 +959,6 @@ msgstr "Lataa lohko-otsakkeet"
 msgid "Downloading headers"
 msgstr "Ladataan lohko-otsakkeita"
 
-msgid "Downloading headers, {}"
-msgstr "Ladataan lohko-otsakkeita, {}"
-
 msgid "Downloading older headers"
 msgstr "Ladataan vanhempia lohko-otsakkeita"
 
@@ -1069,6 +1072,9 @@ msgstr "Syötä salasana, jolla varmuuskopio tehtiin."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Syötä dumpwallet-komennolla luodun avainvientitiedoston polku"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Syötä wallet.dat-tiedoston polku"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Syötä nollauskoodi, jonka tallensit, kun otit kaksivaiheisen todennuksen (2FA) käyttöön, sekä salasanasi. Tämä poistaa 2FA:n käytöstä; lompakko pysyy lukittuna."
@@ -1432,6 +1438,9 @@ msgstr "Uusin julkaisu: {}  ·  päivitys saatavilla"
 
 msgid "Leave"
 msgstr "Poistu"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Jätä tyhjäksi, jos lompakolla ei ole salasanaa"
 
 msgid "Leave onboarding?"
 msgstr "Keskeytetäänkö käyttöönotto?"
@@ -2120,6 +2129,15 @@ msgstr "Raptor Lite — komponenttisarja 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Raptoreum Core -ohjelman dumpwallet-komennon tuloste"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Tiedosto oli auki Raptoreum Coressa, kun se kopioitiin, joten uusimmat avaimet voivat puuttua. Sulje Raptoreum Core ja tuo tiedosto varmuuden vuoksi uudelleen."
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum Coren salasana"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Raptoreum Coren wallet.dat"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Käyttää vain Raptoreum-vertaisia. Jos avaimella tai lompakolla on pitkä historia, sen haku voi kestää tunnin tai kauemmin."
 
@@ -2204,6 +2222,9 @@ msgstr "Palauta lompakko"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Palautus peruutettiin. Syötetyt palautussanat poistettiin lomakkeelta."
 
+msgid "Restore from a Core wallet file"
+msgstr "Palauta Core-lompakkotiedostosta"
+
 msgid "Restore from a backup file"
 msgstr "Palauta varmuuskopiotiedostosta"
 
@@ -2287,9 +2308,6 @@ msgstr "Etsi lohkoista tämän lompakon tiedot"
 
 msgid "Scan paused"
 msgstr "Läpikäynti keskeytetty"
-
-msgid "Scanned {} blocks"
-msgstr "Tarkistettu {} lohkoa"
 
 msgid "Scanning blocks"
 msgstr "Tarkistetaan lohkoja"
@@ -2873,6 +2891,9 @@ msgstr "Lompakko on lukittu — avaa ensin sen lukitus"
 msgid "The wallet is still locked"
 msgstr "Lompakko on edelleen lukittu"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Kaikki toimintasi näkyy, kun synkronointi on valmis."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Lompakon synkronointi on vielä kesken. Syötteiden yhdistämisen voi aloittaa, kun synkronointi on valmis"
 
@@ -2881,6 +2902,9 @@ msgstr "Lompakon synkronointi on vielä kesken. Syötteiden yhdistämisen voi al
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Lompakon synkronointi on vielä kesken. Odota, että synkronointi valmistuu, ja laske sitten liikkeeseen."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Lompakon synkronointi on vielä kesken. Voit luoda omaisuuserän, kun synkronointi on valmis."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Lompakon synkronointi on vielä kesken. Voit laskea liikkeeseen, kun synkronointi on valmis."
@@ -2978,6 +3002,9 @@ msgstr "Tämä avaa lohkoketjuselaimen verkkoselaimessasi. Sivusto näkee tämä
 msgid "This password is too common. Choose another."
 msgstr "Tämä salasana on liian yleinen. Valitse toinen."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Tämä salasana on liian heikko Raptor Litelle. Valitse uusi alla."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Maksulinkin summa on nolla"
 
@@ -3040,6 +3067,12 @@ msgstr "Tässä lompakossa ei ole yksilöllisiä {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Tämä lompakko ei omista tätä omaisuuserää, joten se ei voi laskea sitä liikkeeseen."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Tällä lompakkotiedostolla ei ole salasanaa. Jätä tämä kenttä tyhjäksi ja valitse uusi salasana alla."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Tämä lompakkotiedosto on lukittu. Syötä sen salasana."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Tässä lompakossa ei ole kolikoita, joita voi lähettää nyt."
@@ -3332,8 +3365,14 @@ msgstr "Käytä enintään 1 desimaalia"
 msgid "Use at most {} decimal places"
 msgstr "Käytä enintään {} desimaalia"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Käytä tästä lähtien vain toista lompakoista: kolikot, jotka Raptoreum Core vastaanottaa uusiin avaimiin, eivät näy täällä."
+
 msgid "Use this address"
 msgstr "Käytä tätä osoitetta"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Käytä tätä salasanaa myös Raptor Litessa"
 
 msgid "Used"
 msgstr "Käytetty"
@@ -3493,6 +3532,9 @@ msgstr "Kirjoita sanat ylös"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Kirjoita sanat nyt muistiin. Voit katsoa ne myöhemmin uudelleen kohdassa Asetukset → Turvallisuus antamalla salasanasi."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Väärä Raptoreum Coren salasana"
 
 msgid "Wrong password"
 msgstr "Väärä salasana"
@@ -4015,6 +4057,9 @@ msgstr "odottaa vahvistusta"
 
 msgid "waiting for confirmation time"
 msgstr "odottaa vahvistusaikaa"
+
+msgid "wallet.dat file path"
+msgstr "wallet.dat-tiedoston polku"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "vain seuranta — saldot näkyvät, lähettäminen ei onnistu"

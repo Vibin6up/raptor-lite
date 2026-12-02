@@ -209,6 +209,9 @@ msgstr "Đã có ví với tên này. Hãy chọn tên khác."
 msgid "About"
 msgstr "Giới thiệu"
 
+msgid "About this import"
+msgstr "Về lần nhập này"
+
 msgid "About {} left"
 msgstr "Còn khoảng {}"
 
@@ -483,7 +486,7 @@ msgid "Block {}"
 msgstr "Khối {}"
 
 msgid "Block {} of {}"
-msgstr "Khối {} trong số {}"
+msgstr "Khối {} / {}"
 
 msgid "Blocks"
 msgstr "Khối"
@@ -560,9 +563,6 @@ msgstr "Đang kiểm tra lại một vài khối"
 msgid "Checking for spent coins"
 msgstr "Đang kiểm tra các coin đã chi"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Đang kiểm tra các coin đã chi, {} trong số {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Đang kiểm tra khoản thanh toán {} trong số {}"
 
@@ -613,6 +613,9 @@ msgstr "Khi xuất, bạn sẽ nhận được một tệp CSV dạng văn bản
 
 msgid "Close"
 msgstr "Đóng"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Hãy đóng Raptoreum Core trước khi nhập. Sau đó chỉ dùng một trong hai ví: coin mà Core nhận bằng khóa mới sẽ không hiện ở đây."
 
 msgid "Close anyway"
 msgstr "Vẫn đóng"
@@ -757,6 +760,9 @@ msgstr "Sao chép ID giao dịch"
 
 msgid "Copy {}"
 msgstr "Sao chép {}"
+
+msgid "Core wallet file"
+msgstr "Tệp ví Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Không mở được trình khám phá: {}"
@@ -950,9 +956,6 @@ msgstr "Tải tiêu đề khối"
 msgid "Downloading headers"
 msgstr "Đang tải tiêu đề khối"
 
-msgid "Downloading headers, {}"
-msgstr "Đang tải tiêu đề khối, {}"
-
 msgid "Downloading older headers"
 msgstr "Đang tải các tiêu đề khối cũ hơn"
 
@@ -1066,6 +1069,9 @@ msgstr "Nhập mật khẩu đã dùng để tạo bản sao lưu."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Nhập đường dẫn đến tệp xuất ví do lệnh dumpwallet tạo"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Nhập đường dẫn đến tệp wallet.dat của bạn"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Nhập mã đặt lại bạn đã lưu khi bật Xác thực hai yếu tố (2FA) và mật khẩu của bạn. Thao tác này tắt 2FA; ví vẫn ở trạng thái khóa."
@@ -1429,6 +1435,9 @@ msgstr "Phiên bản mới nhất: {} · có bản cập nhật"
 
 msgid "Leave"
 msgstr "Thoát"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Để trống nếu ví không có mật khẩu"
 
 msgid "Leave onboarding?"
 msgstr "Thoát quá trình thiết lập?"
@@ -2114,6 +2123,15 @@ msgstr "Raptor Lite — bộ kit thành phần 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Tệp do lệnh dumpwallet của Raptoreum Core tạo"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core đang mở tệp này khi nó được sao chép, nên các khóa mới nhất có thể bị thiếu. Để chắc chắn, hãy đóng Raptoreum Core và nhập lại tệp."
+
+msgid "Raptoreum Core password"
+msgstr "Mật khẩu Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Tệp wallet.dat của Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Chỉ kết nối với các nút ngang hàng Raptoreum. Việc quét khóa hoặc ví có lịch sử giao dịch dài có thể mất một giờ hoặc lâu hơn."
 
@@ -2198,6 +2216,9 @@ msgstr "Khôi phục ví"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Đã hủy khôi phục — các từ khôi phục bạn nhập đã được xóa"
 
+msgid "Restore from a Core wallet file"
+msgstr "Khôi phục từ tệp ví Core"
+
 msgid "Restore from a backup file"
 msgstr "Khôi phục từ tệp sao lưu"
 
@@ -2281,9 +2302,6 @@ msgstr "Quét khối cho ví này"
 
 msgid "Scan paused"
 msgstr "Đã tạm dừng quét"
-
-msgid "Scanned {} blocks"
-msgstr "Đã quét {} khối"
 
 msgid "Scanning blocks"
 msgstr "Đang quét khối"
@@ -2867,6 +2885,9 @@ msgstr "Ví đang bị khóa — hãy mở khóa trước"
 msgid "The wallet is still locked"
 msgstr "Ví vẫn đang bị khóa"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Ví vẫn đang đồng bộ. Toàn bộ hoạt động của bạn sẽ hiện ra sau khi đồng bộ xong."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Ví vẫn đang đồng bộ. Có thể gộp đầu vào sau khi đồng bộ xong"
 
@@ -2875,6 +2896,9 @@ msgstr "Ví vẫn đang đồng bộ. Có thể gộp đầu vào sau khi đồn
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Ví vẫn đang đồng bộ. Chờ đồng bộ xong, sau đó phát hành."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Ví vẫn đang đồng bộ. Bạn có thể tạo tài sản sau khi đồng bộ xong."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Ví vẫn đang đồng bộ. Bạn có thể phát hành sau khi đồng bộ xong."
@@ -2972,6 +2996,9 @@ msgstr "Thao tác này sẽ mở trình khám phá khối trong trình duyệt. 
 msgid "This password is too common. Choose another."
 msgstr "Mật khẩu này quá phổ biến. Hãy chọn một mật khẩu khác."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Mật khẩu này quá yếu đối với Raptor Lite. Hãy chọn mật khẩu mới bên dưới."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Liên kết thanh toán này yêu cầu số tiền bằng 0"
 
@@ -3034,6 +3061,12 @@ msgstr "Ví này không sở hữu {} duy nhất {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ví này không sở hữu tài sản đó nên không thể phát hành thêm."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Tệp ví này không có mật khẩu. Hãy để trống ô này và chọn mật khẩu mới bên dưới."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Tệp ví này đã bị khóa. Hãy nhập mật khẩu của tệp."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Ví này không có coin nào có thể gửi ngay bây giờ."
@@ -3326,8 +3359,14 @@ msgstr "Dùng tối đa 1 chữ số thập phân"
 msgid "Use at most {} decimal places"
 msgstr "Dùng tối đa {} chữ số thập phân"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Từ bây giờ chỉ dùng một trong hai ví: coin mà Raptoreum Core nhận bằng khóa mới sẽ không hiện ở đây."
+
 msgid "Use this address"
 msgstr "Dùng địa chỉ này"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Dùng mật khẩu này cho cả Raptor Lite"
 
 msgid "Used"
 msgstr "Đã dùng"
@@ -3487,6 +3526,9 @@ msgstr "Ghi lại cụm từ khôi phục"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Hãy ghi lại cụm từ khôi phục ngay. Sau này, bạn có thể xem lại trong Cài đặt → Bảo mật sau khi nhập mật khẩu."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Sai mật khẩu Raptoreum Core"
 
 msgid "Wrong password"
 msgstr "Sai mật khẩu"
@@ -3997,6 +4039,9 @@ msgstr "đang chờ xác nhận"
 
 msgid "waiting for confirmation time"
 msgstr "đang chờ thông tin về thời điểm xác nhận"
+
+msgid "wallet.dat file path"
+msgstr "Đường dẫn tệp wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "chỉ xem — có thể xem số dư, không thể gửi"

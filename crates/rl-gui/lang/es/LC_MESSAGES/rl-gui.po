@@ -209,6 +209,9 @@ msgstr "Ya hay una billetera con este nombre aquí. Elija otro nombre."
 msgid "About"
 msgstr "Acerca de"
 
+msgid "About this import"
+msgstr "Acerca de esta importación"
+
 msgid "About {} left"
 msgstr "Quedan aproximadamente {}"
 
@@ -563,9 +566,6 @@ msgstr "Volviendo a comprobar algunos bloques"
 msgid "Checking for spent coins"
 msgstr "Comprobando si hay monedas gastadas"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Comprobando si hay monedas gastadas, {} de {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Comprobando el pago {} de {}"
 
@@ -616,6 +616,9 @@ msgstr "Al exportar obtendrá un archivo CSV de texto plano con todas las transa
 
 msgid "Close"
 msgstr "Cerrar"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Cierre Raptoreum Core antes de importar. Después use solo una de las dos billeteras: las monedas que Core reciba en claves nuevas no se ven aquí."
 
 msgid "Close anyway"
 msgstr "Cerrar de todos modos"
@@ -760,6 +763,9 @@ msgstr "Copiar ID de la transacción"
 
 msgid "Copy {}"
 msgstr "Copiar {}"
+
+msgid "Core wallet file"
+msgstr "Archivo de billetera de Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "No se pudo abrir el explorador: {}"
@@ -953,9 +959,6 @@ msgstr "Descargar encabezados de bloques"
 msgid "Downloading headers"
 msgstr "Descargando encabezados"
 
-msgid "Downloading headers, {}"
-msgstr "Descargando encabezados, {}"
-
 msgid "Downloading older headers"
 msgstr "Descargando encabezados anteriores"
 
@@ -1069,6 +1072,9 @@ msgstr "Introduzca la contraseña con la que se creó la copia de seguridad."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Introduzca la ruta del archivo generado por dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Introduzca la ruta de su archivo wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Introduzca el código de restablecimiento que guardó al activar la autenticación de dos factores (2FA) y su contraseña. Esto desactiva la 2FA. La billetera permanece bloqueada."
@@ -1414,6 +1420,9 @@ msgstr "Última versión: {}  ·  actualización disponible"
 
 msgid "Leave"
 msgstr "Salir"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Déjela vacía si la billetera no tiene"
 
 msgid "Leave onboarding?"
 msgstr "¿Salir de la configuración inicial?"
@@ -2102,6 +2111,15 @@ msgstr "Raptor Lite — kit de componentes 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Salida de dumpwallet de Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core tenía este archivo abierto cuando se copió, por lo que pueden faltar sus claves más recientes. Cierre Raptoreum Core e importe el archivo de nuevo para mayor seguridad."
+
+msgid "Raptoreum Core password"
+msgstr "Contraseña de Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "El wallet.dat de Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Solo pares de Raptoreum. La sincronización puede tardar una hora o más si la clave o la billetera tiene un historial largo."
 
@@ -2186,6 +2204,9 @@ msgstr "Restaurar una billetera"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Restauración cancelada. Se borraron las palabras de recuperación introducidas"
 
+msgid "Restore from a Core wallet file"
+msgstr "Restaurar desde un archivo de billetera de Core"
+
 msgid "Restore from a backup file"
 msgstr "Restaurar desde un archivo de copia de seguridad"
 
@@ -2269,9 +2290,6 @@ msgstr "Escanear bloques para esta billetera"
 
 msgid "Scan paused"
 msgstr "Escaneo pausado"
-
-msgid "Scanned {} blocks"
-msgstr "Bloques escaneados: {}"
 
 msgid "Scanning blocks"
 msgstr "Escaneando bloques"
@@ -2855,6 +2873,9 @@ msgstr "La billetera está bloqueada — desbloquéela primero"
 msgid "The wallet is still locked"
 msgstr "La billetera sigue bloqueada"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "La billetera aún se está sincronizando. Toda su actividad aparecerá cuando termine la sincronización."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "La billetera aún se está sincronizando. La consolidación puede comenzar cuando esté sincronizada"
 
@@ -2863,6 +2884,9 @@ msgstr "La billetera aún se está sincronizando. La consolidación puede comenz
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "La billetera aún se está sincronizando. Espere a que termine la sincronización y luego acuñe."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "La billetera aún se está sincronizando. Podrá crear un activo cuando termine la sincronización."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "La billetera aún se está sincronizando. Podrá acuñar cuando termine la sincronización."
@@ -2960,6 +2984,9 @@ msgstr "Se abrirá el explorador de bloques en su navegador. El sitio verá esta
 msgid "This password is too common. Choose another."
 msgstr "Esta contraseña es demasiado común. Elija otra."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Esta contraseña es demasiado débil para Raptor Lite. Elija una nueva más abajo."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Este enlace de pago solicita una cantidad igual a cero"
 
@@ -3022,6 +3049,12 @@ msgstr "Esta billetera no tiene unidades con {} de valor único: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Esta billetera no posee este activo, por lo que no puede acuñarlo."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Este archivo de billetera no tiene contraseña. Deje este campo vacío y elija una contraseña nueva más abajo."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Este archivo de billetera está bloqueado. Introduzca su contraseña."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Esta billetera no tiene monedas que pueda enviar ahora mismo."
@@ -3308,8 +3341,14 @@ msgstr "Use como máximo 1 decimal"
 msgid "Use at most {} decimal places"
 msgstr "Use como máximo {} decimales"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "A partir de ahora use solo una de las dos billeteras: las monedas que Raptoreum Core reciba en claves nuevas no se ven aquí."
+
 msgid "Use this address"
 msgstr "Usar esta dirección"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Usar esta contraseña también en Raptor Lite"
 
 msgid "Used"
 msgstr "Usada"
@@ -3469,6 +3508,9 @@ msgstr "Anote las palabras"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Anótelas ahora. Podrá volver a verlas más adelante en Configuración → Seguridad con su contraseña."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Contraseña de Raptoreum Core incorrecta"
 
 msgid "Wrong password"
 msgstr "Contraseña incorrecta"
@@ -3988,6 +4030,9 @@ msgstr "esperando confirmación"
 
 msgid "waiting for confirmation time"
 msgstr "a la espera de conocer la hora de confirmación"
+
+msgid "wallet.dat file path"
+msgstr "ruta del archivo wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "solo lectura — puede ver saldos, no puede enviar"

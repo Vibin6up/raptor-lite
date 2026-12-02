@@ -206,6 +206,9 @@ msgstr "Esiste già un portafoglio con questo nome. Scegli un altro nome."
 msgid "About"
 msgstr "Informazioni"
 
+msgid "About this import"
+msgstr "Informazioni su questa importazione"
+
 msgid "About {} left"
 msgstr "Tempo rimanente: circa {}"
 
@@ -557,9 +560,6 @@ msgstr "Nuovo controllo di alcuni blocchi"
 msgid "Checking for spent coins"
 msgstr "Ricerca di monete già spese"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Ricerca di monete già spese, {} di {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Controllo del pagamento {} di {}"
 
@@ -610,6 +610,9 @@ msgstr "L'esportazione crea un file CSV in testo semplice con tutte le transazio
 
 msgid "Close"
 msgstr "Chiudi"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Chiudi Raptoreum Core prima di importare. Poi usa solo uno dei due portafogli: le monete che Core riceve su nuove chiavi qui non si vedono."
 
 msgid "Close anyway"
 msgstr "Chiudi comunque"
@@ -754,6 +757,9 @@ msgstr "Copia ID transazione"
 
 msgid "Copy {}"
 msgstr "Copia {}"
+
+msgid "Core wallet file"
+msgstr "File portafoglio di Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Impossibile aprire l'esploratore di blocchi: {}"
@@ -947,9 +953,6 @@ msgstr "Download delle intestazioni dei blocchi"
 msgid "Downloading headers"
 msgstr "Download delle intestazioni"
 
-msgid "Downloading headers, {}"
-msgstr "Download delle intestazioni, {}"
-
 msgid "Downloading older headers"
 msgstr "Download di intestazioni precedenti"
 
@@ -1060,6 +1063,9 @@ msgstr "Inserisci la password con cui è stato creato il backup."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Inserisci il percorso del file creato da dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Inserisci il percorso del tuo file wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Inserisci il codice di reimpostazione che hai salvato quando hai attivato l'autenticazione a due fattori (2FA) e la password del portafoglio. La 2FA verrà disattivata e il portafoglio resterà bloccato."
@@ -1411,6 +1417,9 @@ msgstr "Ultima versione: {}  ·  aggiornamento disponibile"
 
 msgid "Leave"
 msgstr "Esci"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Lascia vuoto se il portafoglio non ne ha una"
 
 msgid "Leave onboarding?"
 msgstr "Interrompere la configurazione iniziale?"
@@ -2081,6 +2090,15 @@ msgstr "Raptor Lite — kit componenti 1"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "File generato da dumpwallet in Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core aveva questo file aperto quando è stato copiato, quindi le chiavi più recenti potrebbero mancare. Per sicurezza chiudi Raptoreum Core e importa di nuovo il file."
+
+msgid "Raptoreum Core password"
+msgstr "Password di Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Il wallet.dat di Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Solo peer Raptoreum. Sincronizzare una chiave o un portafoglio con una lunga cronologia può richiedere un'ora o più."
 
@@ -2165,6 +2183,9 @@ msgstr "Ripristina un portafoglio"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Ripristino annullato — le parole di recupero sono state rimosse dal modulo"
 
+msgid "Restore from a Core wallet file"
+msgstr "Ripristina da un file portafoglio di Core"
+
 msgid "Restore from a backup file"
 msgstr "Ripristina da un file di backup"
 
@@ -2248,9 +2269,6 @@ msgstr "Scansione dei blocchi per questo portafoglio"
 
 msgid "Scan paused"
 msgstr "Scansione in pausa"
-
-msgid "Scanned {} blocks"
-msgstr "Scansionati {} blocchi"
 
 msgid "Scanning blocks"
 msgstr "Scansione dei blocchi"
@@ -2828,6 +2846,9 @@ msgstr "Il portafoglio è bloccato — sbloccalo prima"
 msgid "The wallet is still locked"
 msgstr "Il portafoglio è ancora bloccato"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Il portafoglio si sta ancora sincronizzando. Tutta la tua attività apparirà al termine della sincronizzazione."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Il portafoglio si sta ancora sincronizzando. Il consolidamento può iniziare al termine della sincronizzazione"
 
@@ -2836,6 +2857,9 @@ msgstr "Il portafoglio si sta ancora sincronizzando. Il consolidamento può iniz
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Il portafoglio si sta ancora sincronizzando. Attendi la fine della sincronizzazione, poi conia."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Il portafoglio si sta ancora sincronizzando. Potrai creare un asset al termine della sincronizzazione."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Il portafoglio si sta ancora sincronizzando. Potrai coniare al termine della sincronizzazione."
@@ -2933,6 +2957,9 @@ msgstr "L'esploratore di blocchi si aprirà nel browser. Il sito vedrà la trans
 msgid "This password is too common. Choose another."
 msgstr "Questa password è troppo comune. Scegline un'altra."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Questa password è troppo debole per Raptor Lite. Scegline una nuova qui sotto."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Questo link di pagamento richiede un importo pari a zero"
 
@@ -2995,6 +3022,12 @@ msgstr "Questo portafoglio non detiene le unità uniche richieste ({} {})."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Questo portafoglio non possiede questo asset, quindi non può coniarlo."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Questo file portafoglio non ha una password. Lascia vuoto questo campo e scegli una nuova password qui sotto."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Questo file portafoglio è bloccato. Inserisci la sua password."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Questo portafoglio non ha monete da inviare ora."
@@ -3287,8 +3320,14 @@ msgstr "Usa al massimo 1 decimale"
 msgid "Use at most {} decimal places"
 msgstr "Usa al massimo {} decimali"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "D’ora in poi usa solo uno dei due portafogli: le monete che Raptoreum Core riceve su nuove chiavi qui non si vedono."
+
 msgid "Use this address"
 msgstr "Usa questo indirizzo"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Usa questa password anche per Raptor Lite"
 
 msgid "Used"
 msgstr "Usato"
@@ -3448,6 +3487,9 @@ msgstr "Annota le parole"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Annotale ora. Potrai rivederle in Impostazioni → Sicurezza usando la tua password."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Password di Raptoreum Core errata"
 
 msgid "Wrong password"
 msgstr "Password errata"
@@ -3955,6 +3997,9 @@ msgstr "in attesa di conferma"
 
 msgid "waiting for confirmation time"
 msgstr "in attesa di conoscere l'ora della conferma"
+
+msgid "wallet.dat file path"
+msgstr "Percorso file wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "in sola lettura — mostra i saldi e non consente l'invio"

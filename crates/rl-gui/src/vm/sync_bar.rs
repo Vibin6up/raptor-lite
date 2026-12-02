@@ -96,6 +96,29 @@ pub fn bar_synced(sync: &SyncProgress, ctx: &ScanContext, state: Option<ScanStat
         }
 }
 
+/// P6-X155: the count under the bar while blocks are being read: "Block X of
+/// Y" (X the scan's height, Y its target), "" otherwise (no target yet, or
+/// nothing left to read).
+#[must_use]
+pub fn block_count(sync: &SyncProgress) -> String {
+    let (height, target) = (sync.height, sync.target_height);
+    let counting = match sync.phase {
+        SyncPhase::Scanning => target > 0,
+        SyncPhase::SteadyState => target > height,
+        SyncPhase::Idle | SyncPhase::Headers => false,
+    };
+    if !counting {
+        return String::new();
+    }
+    crate::i18n::tr_args(
+        "Block {} of {}",
+        &[
+            format::group_digits(u64::from(height)).as_str(),
+            format::group_digits(u64::from(target)).as_str(),
+        ],
+    )
+}
+
 /// The bar's right text from the seconds left: the text, and its
 /// ", ready ..." tail (a narrow window drops the tail). Nothing without an
 /// estimate.
@@ -414,13 +437,20 @@ impl SyncBar {
                 || matches!(sync.phase, SyncPhase::Scanning | SyncPhase::SteadyState))
     }
 
-    /// The line's left text: what is happening. `recheck` is the words the
-    /// re-check has had under the card (they live here while the bar is up).
+    /// P6-X155: the bar's two texts: what is happening (above the bar) and
+    /// the count (under it, left: "Block X of Y", or "" where nothing is
+    /// counted). `recheck` is the re-check's own pair ([`super::home::recheck_lines`]:
+    /// it lives here while the bar is up).
     #[must_use]
-    pub fn left(&self, sync: Option<&SyncProgress>, recheck: &str) -> String {
+    pub fn lines(
+        &self,
+        sync: Option<&SyncProgress>,
+        recheck: Option<(String, String)>,
+    ) -> (String, String) {
         let Some(sync) = sync.filter(|_| !self.done()) else {
-            return String::new();
+            return (String::new(), String::new());
         };
+        let words = |w: String| (w, String::new());
         let of = |done: u64, total: u64| {
             crate::i18n::tr_args(
                 "{} of {}",
@@ -432,33 +462,40 @@ impl SyncBar {
         };
         let (height, target) = (u64::from(sync.height), u64::from(sync.target_height));
         if self.offline(sync) {
-            return crate::i18n::tr("Waiting for peers").into_owned();
+            return words(crate::i18n::tr("Waiting for peers").into_owned());
         }
         if self.ctx.fast == Some(FastRestoreStatus::Asking) {
             // P6-X113: with the payments counted, once they are listed.
-            return self
-                .ctx
-                .checking_line()
-                .unwrap_or_else(|| crate::i18n::tr("Asking the Electrum servers").into_owned());
+            return words(
+                self.ctx
+                    .checking_line()
+                    .unwrap_or_else(|| crate::i18n::tr("Asking the Electrum servers").into_owned()),
+            );
         }
         if let Some((done, total)) = self.ctx.extension.filter(|&(_, t)| t > 0) {
-            return crate::i18n::tr_args("Downloading headers, {}", &[of(done, total).as_str()]);
+            return (
+                crate::i18n::tr("Downloading headers").into_owned(),
+                of(done, total),
+            );
         }
-        if !recheck.is_empty() {
-            return recheck.to_owned();
+        if let Some(pair) = recheck {
+            return pair;
         }
-        if let Some(words) = self.ctx.step_words(sync) {
-            return words;
+        let count = block_count(sync);
+        if let Some(step) = self.ctx.step_words(sync) {
+            return (step, count);
         }
         match sync.phase {
-            SyncPhase::Idle => crate::i18n::tr("Connecting").into_owned(),
-            SyncPhase::Headers => crate::i18n::tr("Downloading headers").into_owned(),
-            SyncPhase::Scanning if target == 0 => crate::i18n::tr("Scanning blocks").into_owned(),
+            SyncPhase::Idle => words(crate::i18n::tr("Connecting").into_owned()),
+            SyncPhase::Headers => words(crate::i18n::tr("Downloading headers").into_owned()),
+            SyncPhase::Scanning if target == 0 => {
+                words(crate::i18n::tr("Scanning blocks").into_owned())
+            }
             SyncPhase::SteadyState if target <= height => {
-                crate::i18n::tr("Finishing up").into_owned()
+                words(crate::i18n::tr("Finishing up").into_owned())
             }
             SyncPhase::Scanning | SyncPhase::SteadyState => {
-                crate::i18n::tr_args("Scanned {} blocks", &[of(height, target).as_str()])
+                (crate::i18n::tr("Scanning blocks").into_owned(), count)
             }
         }
     }

@@ -13,8 +13,8 @@
 //! Pure state: the VMs feed it each `Sync` (with rl-core's process slots,
 //! [`ScanContext`]) and read the rows back. Fast lists the Electrum step;
 //! when the servers cannot be reached (or the exchange fails) the P2P scan
-//! runs instead, the list becomes the Private one and — for the unreachable
-//! case — the screen shows [`FALLBACK_LINE`].
+//! runs instead, the list becomes the Private one and the screen says why
+//! ([`FALLBACK_LINE`], or the line of Core's warning — P6-X151).
 
 use super::format;
 use super::onboarding_restore::{RestoreLines, ScanContext, scan_settled};
@@ -106,6 +106,8 @@ pub struct ScanSteps {
     fell_back: bool,
     /// The fallback was "no server reachable" (the plain line shows).
     unreachable: bool,
+    /// P6-X151: why else the servers were no use (Core's warning said so).
+    reason: Option<&'static str>,
     /// The current step, as an index into the active plan; never goes
     /// back (a new block's header round mid-scan is still the scan).
     current: usize,
@@ -123,6 +125,7 @@ impl ScanSteps {
             fast,
             fell_back: false,
             unreachable: false,
+            reason: None,
             current: 0,
             scan_from: None,
             total: 0.0,
@@ -185,7 +188,11 @@ impl ScanSteps {
     /// The fallback line ("" when there is none).
     #[must_use]
     pub const fn note_line(&self) -> &'static str {
-        if self.unreachable { FALLBACK_LINE } else { "" }
+        match self.reason {
+            _ if self.unreachable => FALLBACK_LINE,
+            Some(line) if self.fast => line,
+            _ => "",
+        }
     }
 
     /// Fast, and the Electrum servers carry (or will carry) the history.
@@ -386,6 +393,12 @@ impl FirstSync {
     #[must_use]
     pub const fn unreachable(&self) -> bool {
         self.steps.unreachable()
+    }
+
+    /// P6-X151: Core's warning said why the servers were no use (a Private
+    /// first sync asks none and shows nothing).
+    pub fn note_reason(&mut self, line: &'static str) {
+        self.steps.reason = Some(line);
     }
 
     /// One `Sync` and what Core does beside its numbers.

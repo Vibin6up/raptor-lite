@@ -1362,6 +1362,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let watch = WatchSet {
         hash160s: watched.iter().map(|w| w.hash160).collect(),
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let forward_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
@@ -1542,6 +1543,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let watch_stats = WatchSet {
         hash160s: watched.iter().map(|w| w.hash160).collect(),
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let ids: Vec<usize> = (0..n_peers).collect();
     let load = policy::load(
@@ -1550,11 +1552,9 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         &PROBE_PARTITION_KEY,
         &mut StdRng::seed_from_u64(RNG_SEED),
     )?;
-    let elements: usize = load
-        .shares
-        .iter()
-        .map(|s| s.hash160s.len() + s.outpoints.len())
-        .sum();
+    // P6-X157: the real elements, pubkeys included (the probe watches by
+    // address, so it has none).
+    let elements: usize = load.shares.iter().map(|s| s.real_count()).sum();
     let decoys: usize = load.shares.iter().map(|s| s.decoys.len()).sum();
 
     // ---- Match against the oracles ---------------------------------------

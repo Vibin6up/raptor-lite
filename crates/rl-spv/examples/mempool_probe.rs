@@ -661,6 +661,7 @@ fn main() -> std::process::ExitCode {
     let watch = WatchSet {
         hash160s: hashes,
         outpoints: Vec::new(),
+        pubkeys: Vec::new(),
     };
     let t0 = now();
     let deadline = t0 + args.duration as f64;

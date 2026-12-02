@@ -51,6 +51,7 @@ impl WalletWatch for WatchedWallet {
         Ok(WatchSet {
             hash160s: vec![self.0],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
@@ -72,6 +73,7 @@ impl WalletWatch for FlakyWatch {
         Ok(WatchSet {
             hash160s: vec![self.payee],
             outpoints: Vec::new(),
+            pubkeys: Vec::new(),
         })
     }
     fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {

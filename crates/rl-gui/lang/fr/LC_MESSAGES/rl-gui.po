@@ -206,6 +206,9 @@ msgstr "Un portefeuille portant ce nom existe déjà ici. Choisissez un autre no
 msgid "About"
 msgstr "À propos"
 
+msgid "About this import"
+msgstr "À propos de cette importation"
+
 msgid "About {} left"
 msgstr "Temps restant : environ {}"
 
@@ -560,9 +563,6 @@ msgstr "Nouvelle vérification de quelques blocs"
 msgid "Checking for spent coins"
 msgstr "Recherche des pièces déjà dépensées"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Recherche des pièces déjà dépensées, {} sur {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Vérification du paiement {} sur {}"
 
@@ -616,6 +616,9 @@ msgstr "L'exportation crée un fichier CSV en texte brut avec toutes les transac
 
 msgid "Close"
 msgstr "Fermer"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Fermez Raptoreum Core avant d’importer. Ensuite, n’utilisez que l’un des deux portefeuilles : les pièces que Core reçoit sur de nouvelles clés ne sont pas visibles ici."
 
 msgid "Close anyway"
 msgstr "Fermer quand même"
@@ -754,6 +757,9 @@ msgstr "Copier l’identifiant de la transaction"
 
 msgid "Copy {}"
 msgstr "Copier {}"
+
+msgid "Core wallet file"
+msgstr "Fichier de portefeuille Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Impossible d'ouvrir l'explorateur : {}"
@@ -947,9 +953,6 @@ msgstr "Télécharger les en-têtes de blocs"
 msgid "Downloading headers"
 msgstr "Téléchargement des en-têtes"
 
-msgid "Downloading headers, {}"
-msgstr "Téléchargement des en-têtes, {}"
-
 msgid "Downloading older headers"
 msgstr "Téléchargement des en-têtes antérieurs"
 
@@ -1063,6 +1066,9 @@ msgstr "Saisissez le mot de passe utilisé pour créer la sauvegarde."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Saisissez le chemin d’accès au fichier d’exportation créé par dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Saisissez le chemin d’accès à votre fichier wallet.dat"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Saisissez le code de réinitialisation que vous avez enregistré lors de l'activation de l'authentification à deux facteurs (2FA), ainsi que votre mot de passe. Cela désactive la 2FA ; le portefeuille reste verrouillé."
@@ -1420,6 +1426,9 @@ msgstr "Dernière version : {}  ·  mise à jour disponible"
 
 msgid "Leave"
 msgstr "Quitter"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Laissez vide si le portefeuille n’en a pas"
 
 msgid "Leave onboarding?"
 msgstr "Quitter l'initialisation ?"
@@ -2090,6 +2099,15 @@ msgstr "Raptor Lite — kit de composants 2"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Fichier généré par la commande dumpwallet de Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core avait ce fichier ouvert lors de la copie ; ses clés les plus récentes peuvent donc manquer. Fermez Raptoreum Core et importez de nouveau le fichier par précaution."
+
+msgid "Raptoreum Core password"
+msgstr "Mot de passe de Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Le wallet.dat de Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Pairs Raptoreum uniquement. L’analyse d’une clé ou d’un portefeuille ayant un long historique peut prendre une heure ou plus."
 
@@ -2173,6 +2191,9 @@ msgstr "Restaurer un portefeuille"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Restauration annulée — les mots de récupération saisis ont été effacés du formulaire"
+
+msgid "Restore from a Core wallet file"
+msgstr "Restaurer depuis un fichier de portefeuille Core"
 
 msgid "Restore from a backup file"
 msgstr "Restaurer depuis un fichier de sauvegarde"
@@ -2263,9 +2284,6 @@ msgstr "Analyser les blocs pour ce portefeuille"
 
 msgid "Scan paused"
 msgstr "Analyse en pause"
-
-msgid "Scanned {} blocks"
-msgstr "{} blocs analysés"
 
 msgid "Scanning blocks"
 msgstr "Analyse des blocs"
@@ -2846,6 +2864,9 @@ msgstr "Le portefeuille est verrouillé — déverrouillez-le d'abord"
 msgid "The wallet is still locked"
 msgstr "Le portefeuille est toujours verrouillé"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Le portefeuille est toujours en cours de synchronisation. Toute votre activité apparaît une fois qu'il est synchronisé."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pourrez lancer le regroupement une fois la synchronisation terminée"
 
@@ -2854,6 +2875,9 @@ msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pourrez l
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Le portefeuille est toujours en cours de synchronisation. Attendez la fin de la synchronisation, puis lancez l'émission."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pouvez créer un actif une fois qu'il est synchronisé."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Le portefeuille est toujours en cours de synchronisation. Vous pourrez émettre des unités une fois la synchronisation terminée."
@@ -2951,6 +2975,9 @@ msgstr "L’explorateur de blocs s’ouvrira dans votre navigateur. Le site verr
 msgid "This password is too common. Choose another."
 msgstr "Ce mot de passe est trop courant. Choisissez-en un autre."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Ce mot de passe est trop faible pour Raptor Lite. Choisissez-en un nouveau ci-dessous."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Ce lien de paiement demande un montant nul"
 
@@ -3013,6 +3040,12 @@ msgstr "Identifiants uniques non détenus par ce portefeuille : {} {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Ce portefeuille ne possède pas cet actif et ne peut donc pas en émettre d'unités."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Ce fichier de portefeuille n’a pas de mot de passe. Laissez ce champ vide et choisissez un nouveau mot de passe ci-dessous."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Ce fichier de portefeuille est verrouillé. Saisissez son mot de passe."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Ce portefeuille ne contient actuellement pas de fonds pouvant être envoyés."
@@ -3296,8 +3329,14 @@ msgstr "Utilisez au plus 1 décimale"
 msgid "Use at most {} decimal places"
 msgstr "Utilisez au plus {} décimales"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "N’utilisez désormais que l’un des deux portefeuilles : les pièces que Raptoreum Core reçoit sur de nouvelles clés ne sont pas visibles ici."
+
 msgid "Use this address"
 msgstr "Utiliser cette adresse"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Utiliser aussi ce mot de passe pour Raptor Lite"
 
 msgid "Used"
 msgstr "Utilisée"
@@ -3454,6 +3493,9 @@ msgstr "Noter les mots"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Notez-les maintenant ; vous pourrez les revoir plus tard dans Paramètres → Sécurité avec votre mot de passe."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Mot de passe de Raptoreum Core incorrect"
 
 msgid "Wrong password"
 msgstr "Mot de passe incorrect"
@@ -3973,6 +4015,9 @@ msgstr "en attente de confirmation"
 
 msgid "waiting for confirmation time"
 msgstr "en attente de l'heure de confirmation"
+
+msgid "wallet.dat file path"
+msgstr "Chemin du fichier wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "En lecture seule — consultation des soldes, envoi impossible"

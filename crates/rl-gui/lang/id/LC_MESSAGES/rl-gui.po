@@ -203,6 +203,9 @@ msgstr "Dompet dengan nama ini sudah ada di sini. Pilih nama lain."
 msgid "About"
 msgstr "Tentang"
 
+msgid "About this import"
+msgstr "Tentang impor ini"
+
 msgid "About {} left"
 msgstr "Waktu tersisa sekitar {}"
 
@@ -551,9 +554,6 @@ msgstr "Memeriksa beberapa blok sekali lagi"
 msgid "Checking for spent coins"
 msgstr "Memeriksa koin yang sudah terpakai"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Memeriksa koin yang sudah terpakai, {} dari {}"
-
 msgid "Checking payment {} of {}"
 msgstr "Memeriksa pembayaran {} dari {}"
 
@@ -604,6 +604,9 @@ msgstr "Saat mengekspor, Anda akan mendapatkan file CSV dalam format teks biasa 
 
 msgid "Close"
 msgstr "Tutup"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "Tutup Raptoreum Core sebelum mengimpor. Setelah itu gunakan hanya salah satu dari kedua dompet: koin yang diterima Core pada kunci baru tidak terlihat di sini."
 
 msgid "Close anyway"
 msgstr "Tetap tutup"
@@ -748,6 +751,9 @@ msgstr "Salin ID transaksi"
 
 msgid "Copy {}"
 msgstr "Salin {}"
+
+msgid "Core wallet file"
+msgstr "File dompet Core"
 
 msgid "Could not open the explorer: {}"
 msgstr "Tidak dapat membuka penjelajah blok: {}"
@@ -938,9 +944,6 @@ msgstr "Unduh header blok"
 msgid "Downloading headers"
 msgstr "Mengunduh header"
 
-msgid "Downloading headers, {}"
-msgstr "Mengunduh header, {}"
-
 msgid "Downloading older headers"
 msgstr "Mengunduh header lama"
 
@@ -1051,6 +1054,9 @@ msgstr "Masukkan kata sandi yang digunakan saat membuat cadangan."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "Masukkan jalur file dump yang dibuat oleh dumpwallet"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "Masukkan jalur file wallet.dat Anda"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "Masukkan kode reset yang Anda simpan saat mengaktifkan Autentikasi Dua Faktor (2FA) beserta kata sandi Anda. Langkah ini menonaktifkan 2FA dan dompet tetap terkunci."
@@ -1384,6 +1390,9 @@ msgstr "Rilis terbaru: {}  ·  pembaruan tersedia"
 
 msgid "Leave"
 msgstr "Keluar"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Kosongkan jika dompet tidak memilikinya"
 
 msgid "Leave onboarding?"
 msgstr "Keluar dari penyiapan?"
@@ -2057,6 +2066,15 @@ msgstr "Raptoreum Klasik"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Hasil perintah dumpwallet Raptoreum Core"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Raptoreum Core sedang membuka file ini saat disalin, jadi kunci terbarunya mungkin tidak ada. Untuk memastikan, tutup Raptoreum Core dan impor file ini lagi."
+
+msgid "Raptoreum Core password"
+msgstr "Kata sandi Raptoreum Core"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "wallet.dat milik Raptoreum Core"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Hanya menggunakan peer Raptoreum. Pemindaian untuk kunci atau dompet dengan riwayat panjang bisa memakan waktu satu jam atau lebih."
 
@@ -2140,6 +2158,9 @@ msgstr "Pulihkan dompet"
 
 msgid "Restore cancelled — your words were cleared"
 msgstr "Pemulihan dibatalkan — kata-kata yang Anda masukkan dihapus dari formulir"
+
+msgid "Restore from a Core wallet file"
+msgstr "Pulihkan dari file dompet Core"
 
 msgid "Restore from a backup file"
 msgstr "Pulihkan dari file cadangan"
@@ -2227,9 +2248,6 @@ msgstr "Pindai blok untuk dompet ini"
 
 msgid "Scan paused"
 msgstr "Pemindaian dijeda"
-
-msgid "Scanned {} blocks"
-msgstr "Sudah memindai {} blok"
 
 msgid "Scanning blocks"
 msgstr "Memindai blok"
@@ -2804,6 +2822,9 @@ msgstr "Dompet terkunci — buka kunci terlebih dahulu"
 msgid "The wallet is still locked"
 msgstr "Dompet masih terkunci"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Dompet masih disinkronkan. Semua aktivitas Anda muncul setelah sinkronisasi selesai."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Dompet masih disinkronkan. Konsolidasi dapat dimulai setelah sinkronisasi selesai"
 
@@ -2812,6 +2833,9 @@ msgstr "Dompet masih disinkronkan. Konsolidasi dapat dimulai setelah sinkronisas
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Dompet masih disinkronkan. Tunggu hingga sinkronisasi selesai, lalu cetak."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Dompet masih disinkronkan. Anda dapat membuat aset setelah sinkronisasi selesai."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Dompet masih disinkronkan. Anda dapat mencetak setelah sinkronisasi selesai."
@@ -2909,6 +2933,9 @@ msgstr "Tindakan ini membuka penjelajah blok di browser Anda. Situs tersebut aka
 msgid "This password is too common. Choose another."
 msgstr "Kata sandi ini terlalu umum. Pilih yang lain."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Kata sandi ini terlalu lemah untuk Raptor Lite. Pilih yang baru di bawah."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Tautan pembayaran ini meminta jumlah nol"
 
@@ -2971,6 +2998,12 @@ msgstr "Dompet ini tidak memiliki {} unik {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Dompet ini tidak memiliki aset tersebut sehingga tidak dapat mencetaknya."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "File dompet ini tidak memiliki kata sandi. Kosongkan kolom ini dan pilih kata sandi baru di bawah."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "File dompet ini terkunci. Masukkan kata sandinya."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Dompet ini tidak memiliki koin yang bisa dikirim sekarang."
@@ -3257,8 +3290,14 @@ msgstr "Gunakan maksimal 1 digit desimal"
 msgid "Use at most {} decimal places"
 msgstr "Gunakan maksimal {} digit desimal"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Mulai sekarang gunakan hanya salah satu dari kedua dompet: koin yang diterima Raptoreum Core pada kunci baru tidak terlihat di sini."
+
 msgid "Use this address"
 msgstr "Gunakan alamat ini"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Gunakan kata sandi ini juga untuk Raptor Lite"
 
 msgid "Used"
 msgstr "Digunakan"
@@ -3418,6 +3457,9 @@ msgstr "Catat kata pemulihan"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Catat kata pemulihan sekarang. Anda dapat melihatnya lagi nanti di Pengaturan → Keamanan dengan memasukkan kata sandi Anda."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Kata sandi Raptoreum Core salah"
 
 msgid "Wrong password"
 msgstr "Kata sandi salah"
@@ -3934,6 +3976,9 @@ msgstr "menunggu konfirmasi"
 
 msgid "waiting for confirmation time"
 msgstr "menunggu waktu konfirmasi"
+
+msgid "wallet.dat file path"
+msgstr "Jalur file wallet.dat"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "hanya pantau — dapat melihat saldo, tidak dapat mengirim"

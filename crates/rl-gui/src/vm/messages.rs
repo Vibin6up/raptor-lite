@@ -27,7 +27,9 @@
 
 use std::borrow::Cow;
 
-use rl_core::api::{CoreError, RestoreSource};
+use rl_core::api::{
+    CoreError, RestoreSource, WALLET_DAT_COPIED_OPEN_WARNING, WALLET_DAT_ONE_WALLET_WARNING,
+};
 use rl_core::{Address, Chain, MetaSource, Params};
 
 // ---------------------------------------------------------------------------
@@ -242,6 +244,25 @@ pub const COLLATERAL_LOCKED: &str = "Not enough funds: this send needs the locke
 /// GUI can never drift from the words Core prints).
 pub const FIRST_SCAN_PENDING: &str = "The wallet is still syncing. You can send once it is synced.";
 
+/// P6-X153: the same on Create asset's greyed Review.
+pub const FIRST_SCAN_CREATE: &str =
+    "The wallet is still syncing. You can create an asset once it is synced.";
+
+/// P6-X153: Activity while the wallet's first scan runs (the list is not
+/// whole yet).
+pub const FIRST_SCAN_ACTIVITY: &str =
+    "The wallet is still syncing. All your activity appears once it is synced.";
+
+/// `text` in the user's language while `on`, else "".
+#[must_use]
+pub fn while_first_scan(on: bool, text: &'static str) -> slint::SharedString {
+    if on {
+        crate::i18n::tr(text).as_ref().into()
+    } else {
+        slint::SharedString::default()
+    }
+}
+
 /// Core's refusal of a lock change for a coin that is no longer a
 /// collateral (`Core::set_collateral_locked`), shown as it is.
 pub const COLLATERAL_GONE: &str = "That coin is no longer a smartnode collateral in this wallet.";
@@ -307,6 +328,11 @@ const IMPORT_EXTENDED_KEY_BAD: &str =
 /// A file the importer cannot read as a Raptoreum Core `dumpwallet` output.
 const IMPORT_DUMP_FILE_BAD: &str =
     "That file can't be read as a Raptoreum Core dump. Choose the file that dumpwallet wrote";
+/// P7-W3: the wallet file's own line (the dump file's twin — the wallet
+/// source never reaches the text pre-checks, its file is judged by Core,
+/// but the arm keeps its own sentence, not the dump's).
+const IMPORT_WALLET_DAT_BAD: &str =
+    "That file can't be read as a Raptoreum Core wallet file. Choose the wallet.dat Core wrote";
 
 /// Beginnings of Core's `ImportError` text that name an extended-key (xpub)
 /// fault: the dump-file `# extended …` line, plus a typed xpub that
@@ -349,6 +375,9 @@ pub fn unreadable_source_sentence(source: &RestoreSource) -> Cow<'static, str> {
         RestoreSource::Wif(_) => crate::i18n::tr(IMPORT_WIF_BAD),
         RestoreSource::Xpub(_) => crate::i18n::tr(IMPORT_EXTENDED_KEY_BAD),
         RestoreSource::DumpFile(_) => crate::i18n::tr(IMPORT_DUMP_FILE_BAD),
+        // P7-W3: the wallet file's own sentence — its form is this card,
+        // so it stops sharing the dump file's line.
+        RestoreSource::WalletDat { .. } => crate::i18n::tr(IMPORT_WALLET_DAT_BAD),
         // Words are judged by check_words on the restore screen, not here.
         RestoreSource::Mnemonic { .. } => crate::i18n::tr("Enter a valid 12 or 24 word phrase"),
     }
@@ -382,6 +411,97 @@ fn import_source_prefix(m: &str) -> Option<Cow<'static, str>> {
     } else {
         None
     }
+}
+
+/// P7-W3: where a Core refusal of a wallet.dat import lands — the core's
+/// OWN typed sentence, shown verbatim (unlike WIF / xpub / dump, whose
+/// text can echo pasted input, wallet.dat sentences name public metadata
+/// only — record types, ids, method numbers — never file bytes or user
+/// input, so the detail stays informative instead of a fixed line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalletDatRefusal {
+    /// The file row (not found, a folder, not a file, too large,
+    /// unreadable; the BDB layer's not-a-wallet-file / in-use / not
+    /// fully-written; a damaged record; not supported).
+    FileRow,
+    /// The file's password field (a wrong password; a locked file that
+    /// was offered none).
+    PasswordField,
+}
+
+/// P7-W3: the wallet file's password refusals — `wallet.dat: …`
+/// sentences about the LOCK itself — and what the field says (P6-X148: in the
+/// user's language, like every wrong password).
+const WALLET_DAT_PASSWORD_REFUSALS: [(&str, &str); 3] = [
+    (
+        "wallet.dat: wrong password",
+        "Wrong Raptoreum Core password",
+    ),
+    (
+        "wallet.dat: the file is locked and a password is needed",
+        "This wallet file is locked. Enter its password.",
+    ),
+    (
+        "wallet.dat: the file has no password",
+        "This wallet file has no password. Leave this field empty and choose a new password below.",
+    ),
+];
+/// P7-W3: everything else the wallet file's import says — every
+/// `Other(m)` beginning the `WalletDat` arm of `wallet_runtime.rs`
+/// (the file's own check, the importer's BDB layer, the key records):
+/// all of it belongs at the file row.
+const WALLET_DAT_FILE_PREFIXES: &[&str] = &[
+    "wallet.dat file: ",
+    "wallet.dat: the file could not be found",
+    "wallet.dat: the file could not be read",
+    "wallet.dat: the file is larger",
+    "wallet.dat: the path is a folder",
+    "wallet.dat: the path isn't a file",
+    "wallet.dat record of type",
+    "wallet.dat carries",
+    "wallet.dat master-key record",
+    "wallet.dat requires features",
+    "wallet.dat key record",
+    "wallet.dat hdchain record",
+    "wallet.dat holds no private keys",
+    "wallet.dat: not enough memory",
+];
+
+/// P6-X148: a line of the import's notes in the user's language, where it is
+/// a fixed sentence of Core's (the others carry counts and stay as they are).
+#[must_use]
+pub fn import_note(line: &str) -> Cow<'_, str> {
+    const FIXED: [&str; 2] = [
+        WALLET_DAT_ONE_WALLET_WARNING,
+        WALLET_DAT_COPIED_OPEN_WARNING,
+    ];
+    match FIXED.iter().position(|fixed| *fixed == line) {
+        Some(i) => crate::i18n::tr(FIXED[i]),
+        None => Cow::Borrowed(line),
+    }
+}
+
+/// P7-W3: a Core refusal of a wallet.dat import — the field it lands in
+/// (`WalletDatRefusal`) and the sentence to show there (a file refusal: the
+/// core's own);
+/// `None` is not about the wallet file (the form's red line keeps it).
+/// No file bytes or user input ever cross this (the sentences above are
+/// the importer's typed metadata only).
+#[must_use]
+pub fn wallet_dat_rejection(e: &CoreError) -> Option<(WalletDatRefusal, Cow<'_, str>)> {
+    let CoreError::Other(m) = e else {
+        return None;
+    };
+    if let Some((_, text)) = WALLET_DAT_PASSWORD_REFUSALS
+        .iter()
+        .find(|(p, _)| m.starts_with(p))
+    {
+        return Some((WalletDatRefusal::PasswordField, crate::i18n::tr(text)));
+    }
+    if WALLET_DAT_FILE_PREFIXES.iter().any(|p| m.starts_with(p)) {
+        return Some((WalletDatRefusal::FileRow, Cow::Borrowed(m)));
+    }
+    None
 }
 
 /// The error line for a failed create / restore / import. Logs the error

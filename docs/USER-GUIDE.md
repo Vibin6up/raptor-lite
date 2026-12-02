@@ -228,9 +228,16 @@ Restore a wallet you created before, or import keys from another tool. The welco
 them apart: **Restore from words** takes your recovery words, **Import a private key** a WIF key
 or an xpub, and **Import a dump file** a `dumpwallet` file; both import buttons open the same
 screen, where **Choose dump file…** opens the system's file dialog, so you pick the `dumpwallet`
-file with your operating system instead of typing its path. **Restore from a backup file** opens a
-backup file made
-under **Tools** (see [Back up and restore](#back-up-and-restore)).
+file with your operating system instead of typing its path. **Restore from a Core wallet file**
+opens that same screen on the **Core wallet file** row: **Choose wallet file…** picks Raptoreum
+Core's `wallet.dat`, and the form asks for the file's own **Raptoreum Core password** (leave it
+empty if the wallet has none). **Use this password for Raptor Lite too** keeps that password for
+the wallet here; switch it off to choose a new one, which a password too weak for Raptor Lite
+always needs. The file itself is never changed. Close Core before the import, and use only one of
+the two wallets afterwards, because coins Core receives on new keys are not seen here. A file of up
+to 4 GB can be read; a wallet with a very long history takes its time to scan. **Restore from a
+backup file** opens a backup file made under **Tools** (see
+[Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
 

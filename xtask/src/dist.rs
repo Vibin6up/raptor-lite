@@ -1858,8 +1858,14 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     let dlls = collect_runtime_dlls(&[gui_bin.clone(), cli_bin.clone()])?;
     for dll in &dlls {
         let src = find_mingw_dll(dll)?;
-        copy_file(&src, &stage.join(dll))?;
-        println!("dist: bundling {dll} (from {})", src.display());
+        let dst = stage.join(dll);
+        strip_dll(&src, &dst)?;
+        println!(
+            "dist: bundling {dll} ({}; {} from {})",
+            human(file_len(&dst)?),
+            human(file_len(&src)?),
+            src.display()
+        );
     }
 
     // 5. The zip (then verify the LICENSES/ folder landed inside it).
@@ -2499,6 +2505,93 @@ fn collect_runtime_dlls(exes: &[PathBuf]) -> Result<Vec<String>, String> {
     }
     dlls.sort();
     Ok(dlls)
+}
+
+/// The size of a file in bytes.
+fn file_len(path: &Path) -> Result<u64, String> {
+    std::fs::metadata(path)
+        .map(|m| m.len())
+        .map_err(|e| format!("stat {}: {e}", path.display()))
+}
+
+/// Copy a mingw runtime DLL without its debug data (P6-X146: the host's
+/// `libstdc++-6.dll` is 26.8 MB, of which 2.2 MB are loaded). Fail closed:
+/// every other section must be the host DLL's byte for byte, so what Windows
+/// loads and runs is unchanged. The PE time stamp stays the host DLL's
+/// (`SOURCE_DATE_EPOCH`), so two builds give the same bytes.
+fn strip_dll(src: &Path, dst: &Path) -> Result<(), String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()));
+    let before = read(src)?;
+    let (stamp, loaded) =
+        pe_loaded_sections(&before).map_err(|e| format!("{}: {e}", src.display()))?;
+    let out = Command::new(mingw_tool("x86_64-w64-mingw32-strip")?)
+        .env("SOURCE_DATE_EPOCH", stamp.to_string())
+        .arg("-o")
+        .arg(dst)
+        .arg(src)
+        .output()
+        .map_err(|e| format!("strip {}: {e}", src.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "strip {} failed:\n{}",
+            src.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let (_, after) =
+        pe_loaded_sections(&read(dst)?).map_err(|e| format!("{}: {e}", dst.display()))?;
+    if after != loaded {
+        return Err(format!(
+            "strip changed a loaded section of {}: not bundling it",
+            src.display()
+        ));
+    }
+    Ok(())
+}
+
+/// One section of a PE image: name, virtual address, virtual size, raw bytes.
+type PeSection = (String, u32, u32, Vec<u8>);
+
+/// The COFF time stamp of a PE image and its sections without the debug ones.
+/// Debug sections have names longer than 8 bytes, so the header holds `/n`
+/// (an offset into the string table) for them.
+fn pe_loaded_sections(image: &[u8]) -> Result<(u32, Vec<PeSection>), String> {
+    let u32_at = |at: usize| -> Result<u32, String> {
+        image
+            .get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+            .ok_or_else(|| "cut-off PE image".to_owned())
+    };
+    let u16_at = |at: usize| -> Result<usize, String> { Ok((u32_at(at)? & 0xffff) as usize) };
+    let pe = u32_at(0x3c)? as usize;
+    if image.get(pe..pe + 4) != Some(b"PE\0\0".as_slice()) {
+        return Err("not a PE image".to_owned());
+    }
+    let stamp = u32_at(pe + 8)?;
+    let table = pe + 24 + u16_at(pe + 20)?;
+    let mut sections = Vec::new();
+    for i in 0..u16_at(pe + 6)? {
+        let at = table + 40 * i;
+        let name = image.get(at..at + 8).ok_or("cut-off section table")?;
+        if name.starts_with(b"/") {
+            continue;
+        }
+        let name = String::from_utf8_lossy(name)
+            .trim_end_matches('\0')
+            .to_owned();
+        let (raw_len, raw_at) = (u32_at(at + 16)? as usize, u32_at(at + 20)? as usize);
+        // `.bss` has a size in memory and no bytes in the file.
+        let raw = if raw_at == 0 {
+            &[][..]
+        } else {
+            image
+                .get(raw_at..raw_at + raw_len)
+                .ok_or("cut-off section")?
+        };
+        sections.push((name, u32_at(at + 12)?, u32_at(at + 8)?, raw.to_vec()));
+    }
+    Ok((stamp, sections))
 }
 
 /// Locate a `mingw-w64` cross tool on PATH.
@@ -5008,6 +5101,69 @@ mod tests {
             text.contains("Your wallet data in %APPDATA%\\RaptorLite was not removed."),
             "no wallet-data notice on the uninstaller finish page:\n{text}"
         );
+    }
+
+    /// A two-section PE image: `.text` and a section with a long name (`/4`,
+    /// debug data), both with their raw bytes.
+    fn tiny_pe(text: &[u8], debug: &[u8]) -> Vec<u8> {
+        let mut v = vec![0u8; 0x200];
+        v[0x3c] = 0x80;
+        v[0x80..0x84].copy_from_slice(b"PE\0\0");
+        v[0x86] = 2; // two sections
+        v[0x88..0x8c].copy_from_slice(&7u32.to_le_bytes()); // time stamp
+        for (i, (name, bytes)) in [(&b".text"[..], text), (&b"/4"[..], debug)]
+            .iter()
+            .enumerate()
+        {
+            let at = 0x80 + 24 + 40 * i;
+            let raw_at = v.len() as u32;
+            v[at..at + name.len()].copy_from_slice(name);
+            let len = (bytes.len() as u32).to_le_bytes();
+            v[at + 8..at + 12].copy_from_slice(&len);
+            v[at + 12..at + 16].copy_from_slice(&(0x1000 * (i as u32 + 1)).to_le_bytes());
+            v[at + 16..at + 20].copy_from_slice(&len);
+            v[at + 20..at + 24].copy_from_slice(&raw_at.to_le_bytes());
+            v.extend_from_slice(bytes);
+        }
+        v
+    }
+
+    #[test]
+    fn pe_loaded_sections_skips_debug_data_only() {
+        let a = pe_loaded_sections(&tiny_pe(b"code", b"names")).unwrap();
+        assert_eq!(a.0, 7, "the time stamp");
+        let text = (".text".to_owned(), 0x1000, 4, b"code".to_vec());
+        assert_eq!(a.1, vec![text]);
+        let b = pe_loaded_sections(&tiny_pe(b"code", b"other names")).unwrap();
+        assert_eq!(a.1, b.1, "debug data does not count");
+        let c = pe_loaded_sections(&tiny_pe(b"c0de", b"names")).unwrap();
+        assert_ne!(a.1, c.1, "a changed byte of code counts");
+        assert!(pe_loaded_sections(b"MZ").is_err());
+        let cut = tiny_pe(b"code", b"names");
+        assert!(pe_loaded_sections(&cut[..cut.len() - 9]).is_err());
+    }
+
+    /// The host's own `libstdc++-6.dll`, when the mingw tools are there.
+    #[test]
+    fn strip_dll_keeps_what_windows_loads_and_is_reproducible() {
+        let Ok(src) = find_mingw_dll("libstdc++-6.dll") else {
+            return;
+        };
+        if mingw_tool("x86_64-w64-mingw32-strip").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rl-dist-strip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.dll"), dir.join("b.dll"));
+        strip_dll(&src, &a).unwrap();
+        strip_dll(&src, &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        assert!(file_len(&a).unwrap() * 4 < file_len(&src).unwrap());
+        let before = pe_loaded_sections(&std::fs::read(&src).unwrap()).unwrap();
+        let after = pe_loaded_sections(&std::fs::read(&a).unwrap()).unwrap();
+        assert_eq!(before, after, "time stamp and loaded sections");
+        assert!(strip_dll(&dir.join("none.dll"), &b).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

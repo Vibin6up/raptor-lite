@@ -98,8 +98,41 @@ pub fn select(code: &str) -> bool {
     }
     CURRENT.store(i as u8, Ordering::Relaxed);
     let _ = slint::select_bundled_translation(code);
+    if SLINT_UP.load(Ordering::Relaxed) {
+        han_fonts(lang);
+    }
     true
 }
+
+/// The first component exists ([`sync_with_slint`]).
+static SLINT_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// P6-X154 (the owner's rc3j test): on Windows the system's answer for a
+/// Chinese character is one font, a Japanese one on most machines, and a
+/// character it lacks (U+7B80 in the language list) drew as a box. These
+/// families are asked one after the other, each character by the first that
+/// has it: a Chinese font first, for the Japanese interface a Japanese one.
+/// All are part of Windows; a missing one is skipped.
+#[cfg(windows)]
+fn han_fonts(lang: crate::config::Language) {
+    use slint::fontique_011::{fontique, shared_collection};
+    let chinese = ["Microsoft YaHei UI", "Microsoft YaHei"];
+    let japanese = ["Yu Gothic UI", "Yu Gothic", "Meiryo UI"];
+    let order: Vec<&str> = if lang.as_str() == "ja" {
+        japanese.into_iter().chain(chinese).collect()
+    } else {
+        chinese.into_iter().chain(japanese).collect()
+    };
+    let mut fonts = shared_collection();
+    let ids: Vec<_> = order.iter().filter_map(|n| fonts.family_id(n)).collect();
+    if !ids.is_empty() {
+        let han = fontique::FallbackKey::new(fontique::Script::from_bytes(*b"Hani"), None);
+        fonts.set_fallbacks(han, ids.into_iter());
+    }
+}
+
+#[cfg(not(windows))]
+fn han_fonts(_lang: crate::config::Language) {}
 
 /// Re-apply the current language to the Slint texts. The bundled translation
 /// table registers when the FIRST component instance exists, so a language
@@ -110,6 +143,8 @@ pub fn select(code: &str) -> bool {
 pub fn sync_with_slint() {
     let lang = crate::config::Language::from_index(CURRENT.load(Ordering::Relaxed) as i32);
     let _ = slint::select_bundled_translation(lang.as_str());
+    SLINT_UP.store(true, Ordering::Relaxed);
+    han_fonts(lang);
 }
 
 /// Look the text up in the current language (the shared [`tr`] / [`tr_args`]

@@ -152,6 +152,7 @@ impl Session {
             .with_watch(WatchSet {
                 hash160s: vec![me],
                 outpoints: Vec::new(),
+                pubkeys: Vec::new(),
             })
             .with_catchup_range(Some((0, top)));
         spv.on_event(tip(top, hashes[top as usize])).unwrap();

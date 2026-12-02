@@ -1,0 +1,163 @@
+#
+# + its SQL + its watch_set use) and item 3 (balances' lazy newest header time)
+# Brings S8-7's item 2 (the watch cache keyed on `ledger.utxo_change_counter`)
+# Owns: home.slint (send-btn → KitOffButton + send-tip + global property + stretched slots),
+# P6-X156 — S8-7 onto train 7: scan batches stay cheap as the wallet grows.
+# P6-X157 (big imported wallet: a spend is booked in the main pass - pubkeys in the scan/mempool filters, schema v12 addresses.pubkey, delivery order)
+# P6-X157-f1 (C's review: a capped close holds a spend back, no held tx twice after a peer switch, a fork inside a session's reach ends it, tests)
+# P6-X157-f2 (F3 re-review L: a fork the reach passes inside a drive ends the session there, nothing handed above it; tests)
+# P6-X159: Home's Send is greyed during the first scan and says why (v1, GUI).
+# and item 4 (the 250 ms balance throttle with its owed settlement on every
+# are kept as-is; S8-7's versions of those, and their two query_tests, are
+# button.slint (fill-width so a KitButton fills a stretched slot — opt-in, default 0px),
+# dropped (train 7 already has equivalents).
+# off-button.slint (fill-width so a KitOffButton fills a stretched slot),
+# scan-ending path) on top of train 7. Train 7's own item 1 (watched_outpoints_on
+# ui_home.rs (the three card tests).
+# vm/mod.rs (sync_first_scan + write_home write Home.send-off-reason),
+.cards/P6-T7.owns
+.cards/P6-X146.owns
+.cards/P6-X148.owns
+.cards/P6-X156.owns
+.cards/P6-X157-f1.owns
+.cards/P6-X157-f2.owns
+.cards/P6-X157.owns
+.cards/P6-X159.owns
+.cards/P7-W1a.owns
+.cards/P7-W1b-f1.owns
+.cards/P7-W1b.owns
+.cards/P7-W1c.owns
+.cards/P7-W2.owns
+.cards/P7-W3-f2.owns
+.cards/P7-W3.owns
+CHANGELOG.md
+Cargo.lock
+RETRY-NOTES-p6-x159.md
+crates/rl-cli/src/cli.rs
+crates/rl-core/examples/badnet.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/core.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/growth_pause.rs
+crates/rl-core/tests/it/asset_issue_restore.rs
+crates/rl-core/tests/it/asset_meta.rs
+crates/rl-core/tests/it/fast_restore.rs
+crates/rl-core/tests/it/fork_rescan_crash.rs
+crates/rl-core/tests/it/hidden_catchup.rs
+crates/rl-core/tests/it/hidden_list.rs
+crates/rl-core/tests/it/live_scan.rs
+crates/rl-core/tests/it/mainnet_shape.rs
+crates/rl-core/tests/it/runtime.rs
+crates/rl-core/tests/it/scan_cancel.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/it/spv_startup.rs
+crates/rl-core/tests/it/x69_settle.rs
+crates/rl-core/tests/recheck_pause.rs
+crates/rl-gui/Cargo.toml
+crates/rl-gui/lang/cs/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/da/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/de/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/el/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/es/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/fi/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/fil/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/fr/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/hu/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/id/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/it/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/ja/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/ko/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/ms/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/nb/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/nl/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/pl/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/pt/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/ro/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/ru/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/sv/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/tr/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/uk/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/vi/LC_MESSAGES/rl-gui.po
+crates/rl-gui/lang/zh/LC_MESSAGES/rl-gui.po
+crates/rl-gui/src/i18n.rs
+crates/rl-gui/src/shots/onboarding_import_progress.rs
+crates/rl-gui/src/shots/sync_bar.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/asset_create.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/scan_steps.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/sync_bar.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_asset_create.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/icons.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/notice.slint
+crates/rl-gui/ui/components/off-button.slint
+crates/rl-gui/ui/components/select.slint
+crates/rl-gui/ui/components/sync-bar.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/asset-create.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-p2p/src/peer/transport.rs
+crates/rl-spv/examples/mempool_probe.rs
+crates/rl-spv/src/bin/scan_probe.rs
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/pow/verify.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/it/bloom_policy.rs
+crates/rl-spv/tests/it/mempool_two_peers.rs
+crates/rl-spv/tests/it/pow_policy.rs
+crates/rl-spv/tests/it/scan_core.rs
+crates/rl-spv/tests/it/scan_hardening.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-store/src/db.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v11_large_wallet_indexes.rs
+crates/rl-store/src/migrations/v12_address_pubkey.rs
+crates/rl-store/tests/it/migrations.rs
+crates/rl-wallet/Cargo.toml
+crates/rl-wallet/src/import/bdb.rs
+crates/rl-wallet/src/import/dumpwallet.rs
+crates/rl-wallet/src/import/errors.rs
+crates/rl-wallet/src/import/mod.rs
+crates/rl-wallet/src/import/wallet_crypt.rs
+crates/rl-wallet/src/import/wallet_dat.rs
+crates/rl-wallet/src/keys/watch_only.rs
+crates/rl-wallet/src/ledger/issue_query.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/src/ledger/query_tests.rs
+crates/rl-wallet/tests/data/wallet-regtest-encrypted.dat
+crates/rl-wallet/tests/data/wallet-regtest-plain.dat
+deps-allowlist.toml
+docs/PLAN.md
+docs/USER-GUIDE.md
+tools/regtest/make-encrypted-wallet.sh
+xtask/src/dist.rs

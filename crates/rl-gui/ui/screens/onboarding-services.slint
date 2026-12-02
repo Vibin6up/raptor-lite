@@ -14,7 +14,7 @@
 // save live in src/vm/onboarding_services.rs.
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
-import { KitButton, KitListRow, KitToggle, KitScrollbar } from "../components/kit.slint";
+import { KitButton, KitChip, KitFocusRing, KitToggle, KitScrollbar } from "../components/kit.slint";
 
 /// The services screen's view state (the VM writes; the form reads).
 export global OnboardingServices {
@@ -26,6 +26,8 @@ export global OnboardingServices {
     // complete. Read once when this screen's settings land.
     in property<bool> name-check: true;
     in property<int> ipfs-sel: 0; // 0 = ask, 1 = on, 2 = off (PLAN §6.10 default: ask)
+    // P6-X151: the previews' switch (`ipfs-sel` is not off).
+    in property<bool> ipfs-on: true;
     in property<string> error: "";
     in property<bool> save-in-flight: false;
     in property<bool> saved: false;
@@ -36,6 +38,9 @@ export global OnboardingServices {
     // has no array `length()`, so emptiness is computed in the VM).
     in property<[string]> import-warnings: [];
     in property<bool> has-import-warnings: false;
+    // P6-X148: the lines come from a Core wallet file. One of them always says
+    // to use only one of the two wallets, so nothing need be left behind.
+    in property<bool> import-of-core-file: false;
     callback fiat-price-changed(v: bool);
     callback update-check-changed(v: bool);
     // P6-X105: the name-check switch moved — written at once (the same door
@@ -305,23 +310,73 @@ export component OnboardingServicesScreen inherits FocusScope {
                         accessible-role: AccessibleRole.groupbox;
                         accessible-label: @tr("ipfs card");
 
+                        // P6-X151: the other cards' shape. The switch turns the
+                        // previews on or off; "Ask first" says whether an asset's
+                        // first one is asked about (on again = ask first).
                         VerticalLayout {
                             width: parent.width;
                             height: self.preferred-height;
-                            // P6-X136 item 4: tighter IPFS rows so Done fits at
-                            // 1024x700 (these rows had far more air than the rows
-                            // above); smaller windows still scroll as before.
                             spacing: Theme.s1;
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s3;
-                            padding-top: Theme.s2;
-                            padding-bottom: Theme.s2;
+                            padding: Theme.s3;
 
-                            ipfs-title-t := Text {
-                                text: @tr("IPFS asset previews");
-                                color: Theme.text;
-                                font-size: Theme.t-body;
-                                font-weight: 600;
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                ipfs-title-t := Text {
+                                    text: @tr("IPFS asset previews");
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    wrap: TextWrap.word-wrap;
+                                }
+
+                                // A chip that is a tab stop of its own: Space or
+                                // Return presses it, like a click.
+                                ipfs-ask := FocusScope {
+                                    private property<bool> keyboard-focus: false;
+                                    width: ipfs-ask-chip.width;
+                                    height: ipfs-ask-chip.height;
+                                    enabled: OnboardingServices.ipfs-sel != 2;
+                                    focus-gained(reason) => {
+                                        self.keyboard-focus = reason != FocusReason.pointer-click;
+                                    }
+                                    focus-lost(reason) => {
+                                        self.keyboard-focus = false;
+                                    }
+                                    key-pressed(event) => {
+                                        if (event.text == Key.Space || event.text == Key.Return) {
+                                            ipfs-ask-chip.clicked();
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+
+                                    KitFocusRing {
+                                        shown: ipfs-ask.has-focus && ipfs-ask.keyboard-focus;
+                                        target-width: ipfs-ask.width;
+                                        target-height: ipfs-ask.height;
+                                    }
+
+                                    ipfs-ask-chip := KitChip {
+                                        text: @tr("Ask first");
+                                        selected: OnboardingServices.ipfs-sel == 0;
+                                        disabled: OnboardingServices.ipfs-sel == 2;
+                                        clicked => {
+                                            OnboardingServices.ipfs-selected(OnboardingServices.ipfs-sel == 0 ? 1 : 0);
+                                        }
+                                    }
+                                }
+
+                                ipfs-toggle := KitToggle {
+                                    label: "";
+                                    accessible-label: @tr("IPFS asset previews");
+                                    checked <=> OnboardingServices.ipfs-on;
+                                    changed => {
+                                        OnboardingServices.ipfs-selected(self.checked ? 0 : 2);
+                                    }
+                                }
                             }
 
                             ipfs-note-t := Text {
@@ -329,33 +384,6 @@ export component OnboardingServicesScreen inherits FocusScope {
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 wrap: TextWrap.word-wrap;
-                            }
-
-                            ipfs-ask := KitListRow {
-                                title: @tr("Ask first");
-                                subtitle: @tr("a consent sheet on the first preview");
-                                selected: OnboardingServices.ipfs-sel == 0;
-                                clicked => {
-                                    OnboardingServices.ipfs-selected(0);
-                                }
-                            }
-
-                            ipfs-on := KitListRow {
-                                title: @tr("Always on");
-                                subtitle: @tr("fetch previews without asking");
-                                selected: OnboardingServices.ipfs-sel == 1;
-                                clicked => {
-                                    OnboardingServices.ipfs-selected(1);
-                                }
-                            }
-
-                            ipfs-off := KitListRow {
-                                title: @tr("Off");
-                                subtitle: @tr("never fetch previews");
-                                selected: OnboardingServices.ipfs-sel == 2;
-                                clicked => {
-                                    OnboardingServices.ipfs-selected(2);
-                                }
                             }
                         }
                     }
@@ -380,7 +408,9 @@ export component OnboardingServicesScreen inherits FocusScope {
                             padding: Theme.s3;
 
                             warn-title-t := Text {
-                                text: @tr("Your import left some items behind");
+                                text: OnboardingServices.import-of-core-file
+                                    ? @tr("About this import")
+                                    : @tr("Your import left some items behind");
                                 color: Theme.warning;
                                 font-size: Theme.t-body;
                                 font-weight: 600;
@@ -410,22 +440,6 @@ export component OnboardingServicesScreen inherits FocusScope {
                     accessible-label: @tr("Loading settings");
                 }
 
-                if OnboardingServices.error != "" : err-t := Text {
-                    text: OnboardingServices.error;
-                    color: Theme.danger;
-                    font-size: Theme.t-caption;
-                    wrap: TextWrap.word-wrap;
-                    width: parent.width;
-                }
-
-                done-btn := KitButton {
-                    text: OnboardingServices.saved ? @tr("Continue") : @tr("Done");
-                    disabled: OnboardingServices.save-in-flight
-                              || OnboardingServices.load-state == 0;
-                    clicked => {
-                        OnboardingServices.done-requested();
-                    }
-                }
             }
         }
 
@@ -440,5 +454,25 @@ export component OnboardingServicesScreen inherits FocusScope {
             viewport-y <=> steps-scroll.content-y;
         }
     }
+
+        // P6-X151 (the owner's test, 12-01): the error and Done stand below the
+        // cards, not among them, so they are on screen at every window size,
+        // however long the list is.
+        if OnboardingServices.error != "" : err-t := Text {
+            text: OnboardingServices.error;
+            color: Theme.danger;
+            font-size: Theme.t-caption;
+            wrap: TextWrap.word-wrap;
+            width: parent.width - Theme.s8;
+        }
+
+        done-btn := KitButton {
+            text: OnboardingServices.saved ? @tr("Continue") : @tr("Done");
+            disabled: OnboardingServices.save-in-flight
+                      || OnboardingServices.load-state == 0;
+            clicked => {
+                OnboardingServices.done-requested();
+            }
+        }
     }
 }

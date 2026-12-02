@@ -212,6 +212,9 @@ msgstr "Bu adda bir cüzdan zaten var. Başka bir ad seçin."
 msgid "About"
 msgstr "Hakkında"
 
+msgid "About this import"
+msgstr "Bu içe aktarma hakkında"
+
 msgid "About {} left"
 msgstr "Yaklaşık {} kaldı"
 
@@ -486,7 +489,7 @@ msgid "Block {}"
 msgstr "Blok {}"
 
 msgid "Block {} of {}"
-msgstr "{} / {} blok"
+msgstr "Blok {} / {}"
 
 msgid "Blocks"
 msgstr "Bloklar"
@@ -563,9 +566,6 @@ msgstr "Birkaç blok yeniden kontrol ediliyor"
 msgid "Checking for spent coins"
 msgstr "Harcanmış coinler kontrol ediliyor"
 
-msgid "Checking for spent coins, {} of {}"
-msgstr "Harcanmış coinler kontrol ediliyor, {} / {}"
-
 msgid "Checking payment {} of {}"
 msgstr "{} / {} ödeme kontrol ediliyor"
 
@@ -619,6 +619,9 @@ msgstr "Dışa aktardığınızda, bu cüzdanın seçili döneme ait tüm işlem
 
 msgid "Close"
 msgstr "Kapat"
+
+msgid "Close Raptoreum Core before you import. Use only one of the two wallets afterwards: coins that Core receives on new keys are not seen here."
+msgstr "İçe aktarmadan önce Raptoreum Core'u kapatın. Sonrasında iki cüzdandan yalnızca birini kullanın: Core'un yeni anahtarlarla aldığı coin'ler burada görünmez."
 
 msgid "Close anyway"
 msgstr "Yine de kapat"
@@ -763,6 +766,9 @@ msgstr "İşlem kimliğini kopyala"
 
 msgid "Copy {}"
 msgstr "Kopyala: {}"
+
+msgid "Core wallet file"
+msgstr "Core cüzdan dosyası"
 
 msgid "Could not open the explorer: {}"
 msgstr "Gezgin açılamadı: {}"
@@ -956,9 +962,6 @@ msgstr "Blok başlıklarını indir"
 msgid "Downloading headers"
 msgstr "Başlıklar indiriliyor"
 
-msgid "Downloading headers, {}"
-msgstr "Başlıklar indiriliyor, {}"
-
 msgid "Downloading older headers"
 msgstr "Eski başlıklar indiriliyor"
 
@@ -1072,6 +1075,9 @@ msgstr "Yedek alınırken kullanılan parolayı girin."
 
 msgid "Enter the path to your dumpwallet file"
 msgstr "dumpwallet komutunun oluşturduğu dosyanın yolunu girin"
+
+msgid "Enter the path to your wallet.dat file"
+msgstr "wallet.dat dosyanızın yolunu girin"
 
 msgid "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
 msgstr "İki Faktörlü Kimlik Doğrulama (2FA) özelliğini açarken kaydettiğiniz sıfırlama kodunu ve parolanızı girin. Bu işlem 2FA'yı kapatır. Cüzdan kilitli kalır."
@@ -1432,6 +1438,9 @@ msgstr "En son sürüm: {}  ·  güncelleme mevcut"
 
 msgid "Leave"
 msgstr "Ayrıl"
+
+msgid "Leave empty if the wallet has none"
+msgstr "Cüzdanın parolası yoksa boş bırakın"
 
 msgid "Leave onboarding?"
 msgstr "Kurulumdan ayrılmak istiyor musunuz?"
@@ -2114,6 +2123,15 @@ msgstr "Raptoreum Klasik"
 msgid "Raptoreum Core dumpwallet output"
 msgstr "Raptoreum Core dumpwallet çıktısı"
 
+msgid "Raptoreum Core had this file open when it was copied, so its newest keys can be missing. Close Raptoreum Core and import the file again to be sure."
+msgstr "Kopyalandığı sırada bu dosya Raptoreum Core'da açıktı; bu yüzden en yeni anahtarları eksik olabilir. Emin olmak için Raptoreum Core'u kapatıp dosyayı yeniden içe aktarın."
+
+msgid "Raptoreum Core password"
+msgstr "Raptoreum Core parolası"
+
+msgid "Raptoreum Core's wallet.dat"
+msgstr "Raptoreum Core'un wallet.dat dosyası"
+
 msgid "Raptoreum peers only. A key or wallet with a long history can take an hour or more."
 msgstr "Yalnızca Raptoreum eş düğümleri kullanılır. Uzun işlem geçmişi olan bir anahtarın veya cüzdanın taranması bir saat veya daha uzun sürebilir."
 
@@ -2198,6 +2216,9 @@ msgstr "Cüzdanı geri yükle"
 msgid "Restore cancelled — your words were cleared"
 msgstr "Geri yükleme iptal edildi — girilen kurtarma kelimeleri temizlendi"
 
+msgid "Restore from a Core wallet file"
+msgstr "Core cüzdan dosyasından geri yükle"
+
 msgid "Restore from a backup file"
 msgstr "Yedek dosyasından geri yükle"
 
@@ -2281,9 +2302,6 @@ msgstr "Bu cüzdan için blokları tara"
 
 msgid "Scan paused"
 msgstr "Tarama duraklatıldı"
-
-msgid "Scanned {} blocks"
-msgstr "{} blok tarandı"
 
 msgid "Scanning blocks"
 msgstr "Bloklar taranıyor"
@@ -2867,6 +2885,9 @@ msgstr "Cüzdan kilitli — önce kilidini açın"
 msgid "The wallet is still locked"
 msgstr "Cüzdan hâlâ kilitli"
 
+msgid "The wallet is still syncing. All your activity appears once it is synced."
+msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronize olduğunda tüm etkinliğiniz görünür."
+
 msgid "The wallet is still syncing. Consolidation can start once it is synced"
 msgstr "Cüzdan hâlâ senkronize ediliyor. Birleştirme, senkronize olduğunda başlayabilir"
 
@@ -2875,6 +2896,9 @@ msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronize olduğunda birleştirme b
 
 msgid "The wallet is still syncing. Wait for sync to finish, then mint."
 msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronizasyon tamamlanınca basım yapın."
+
+msgid "The wallet is still syncing. You can create an asset once it is synced."
+msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronize olduğunda varlık oluşturabilirsiniz."
 
 msgid "The wallet is still syncing. You can mint once it is synced."
 msgstr "Cüzdan hâlâ senkronize ediliyor. Senkronizasyon tamamlanınca basım yapabilirsiniz."
@@ -2972,6 +2996,9 @@ msgstr "Blok gezgini tarayıcınızda açılır. Site bu işlemi veya adresi ve 
 msgid "This password is too common. Choose another."
 msgstr "Bu parola çok yaygın. Başka bir parola seçin."
 
+msgid "This password is too weak for Raptor Lite. Choose a new one below."
+msgstr "Bu parola Raptor Lite için çok zayıf. Aşağıda yeni bir parola seçin."
+
 msgid "This payment link asks for an amount of zero"
 msgstr "Bu ödeme bağlantısı sıfır tutar istiyor"
 
@@ -3034,6 +3061,12 @@ msgstr "Bu cüzdanda şu benzersiz {} bulunmuyor: {}."
 
 msgid "This wallet doesn't own this asset, so it can't mint it."
 msgstr "Bu cüzdan varlığın sahibi olmadığı için basım yapamaz."
+
+msgid "This wallet file has no password. Leave this field empty and choose a new password below."
+msgstr "Bu cüzdan dosyasının parolası yok. Bu alanı boş bırakın ve aşağıda yeni bir parola seçin."
+
+msgid "This wallet file is locked. Enter its password."
+msgstr "Bu cüzdan dosyası kilitli. Parolasını girin."
 
 msgid "This wallet has no coins it can send right now."
 msgstr "Bu cüzdanda şu an gönderilebilecek coin yok."
@@ -3326,8 +3359,14 @@ msgstr "En fazla 1 ondalık basamak kullanın"
 msgid "Use at most {} decimal places"
 msgstr "En fazla {} ondalık basamak kullanın"
 
+msgid "Use only one of the two wallets from now on: coins that Raptoreum Core receives on new keys are not seen here."
+msgstr "Bundan sonra iki cüzdandan yalnızca birini kullanın: Raptoreum Core'un yeni anahtarlarla aldığı coin'ler burada görünmez."
+
 msgid "Use this address"
 msgstr "Bu adresi kullan"
+
+msgid "Use this password for Raptor Lite too"
+msgstr "Bu parolayı Raptor Lite için de kullan"
 
 msgid "Used"
 msgstr "Kullanıldı"
@@ -3487,6 +3526,9 @@ msgstr "Kelimeleri not edin"
 
 msgid "Write them down now; you can see them again later in Settings → Security with your password."
 msgstr "Kelimeleri şimdi not edin. Daha sonra Ayarlar → Güvenlik bölümünde parolanızı girerek tekrar görebilirsiniz."
+
+msgid "Wrong Raptoreum Core password"
+msgstr "Yanlış Raptoreum Core parolası"
 
 msgid "Wrong password"
 msgstr "Yanlış parola"
@@ -4009,6 +4051,9 @@ msgstr "onay bekleniyor"
 
 msgid "waiting for confirmation time"
 msgstr "Onay zamanı bekleniyor"
+
+msgid "wallet.dat file path"
+msgstr "wallet.dat dosya yolu"
 
 msgid "watch-only — can see balances, cannot send"
 msgstr "yalnızca izleme — bakiyeleri görebilir, ödeme gönderemez"
