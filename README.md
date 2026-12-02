@@ -16,8 +16,6 @@ Status: **1.0.0**; see [CHANGELOG.md](CHANGELOG.md).
 - Release builds: [docs/RELEASE.md](docs/RELEASE.md) (`cargo xtask dist`, the release tree, signing)
 - Security policy: [SECURITY.md](SECURITY.md) (how to report a vulnerability, supported versions)
 - Threat model: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) (what the wallet proves and trusts, known limits)
-- Built by a two-GPU Hermes swarm (`worker-gpu0` = lane A chain, `worker-gpu1` = lane B wallet/app);
-  workers follow `AGENTS.md` (created by card P0-01).
 
 License: MIT (added by P0-01). Made with Slint.
 Built by 6up Labs: https://www.6uplabs.com
