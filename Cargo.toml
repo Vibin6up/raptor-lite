@@ -74,7 +74,8 @@ argon2 = "0.6"
 chacha20poly1305 = "0.11"
 zeroize = "1.9"
 thiserror = "2"
-tracing = "0.1"
+# P6-X160 (bloat audit T1-5): no `attributes` (zero `#[instrument]` uses).
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 serde = "1"
 # P4-B4-1: `default-features = false` keeps reqwest's default `default-tls`
 # (native-tls/OpenSSL) out of the wallet build — only the allowlisted
@@ -85,7 +86,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 slint = { version = "=1.18.1", features = ["unstable-winit-030"] }
 slint-build = "=1.18.1"
 i-slint-backend-testing = "=1.18.1"
-qrcode = "0.14"
+# P6-X160 (T1-6): the encoder only; qr.rs paints the modules itself.
+qrcode = { version = "0.14", default-features = false }
 # P5 S0 (the owner's sign-off 14): ui-shots PNGs, IPFS preview decoding, Receive's Copy, gui.toml.
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
@@ -102,10 +104,8 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "w
 # (Android), perf-inline (binary size).
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 toml = "1.1"
-directories = "6"
 cc = "1.10"
 proptest = "1.12"
-insta = "1.49"
 # Pinned in P0-01 at the then-current release (verified on crates.io 2026-10-25):
 rayon = "1.12.0"
 ruint = "1.21.1"
@@ -114,7 +114,8 @@ clap = "4.6.7"
 assert_cmd = "2.2.2"
 tokio-rustls = "0.26.6"
 serde_json = "1.0.154"
-tracing-subscriber = "0.3.23"
+# P6-X160 (T1-7): no `ansi` (rl-cli sets with_ansi(false)); tracing-log stays for WarnCapture.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "smallvec", "tracing-log"] }
 
 # Line tables only in dev/test builds (the owner, 11-10): crash backtraces keep file:line, but the full DWARF
 # debug info (78% of an rl-gui test binary: 367 of 473 MB) is dropped, cutting build/link disk writes and

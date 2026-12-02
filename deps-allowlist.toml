@@ -47,7 +47,7 @@ zeroize = { version = "1.9" }
 # expanded key schedule on drop (card secret rule).
 aes = { version = "0.9.3", features = ["zeroize"] }
 thiserror = { version = "2" }
-tracing = { version = "0.1" }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 serde = { version = "1" }
 # P4-B4-1: default-features=false in the workspace spec — reqwest's
 # `default-tls` (native-tls/OpenSSL) must not enter the build; only the
@@ -59,7 +59,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 slint = { version = "=1.18.1", features = ["unstable-winit-030"] }
 slint-build = { version = "=1.18.1" }
 i-slint-backend-testing = { version = "=1.18.1" }
-qrcode = { version = "0.14" }
+qrcode = { version = "0.14", default-features = false }
 # P5 S0 (the owner's sign-off 14, 11-07): ui-shots PNGs, IPFS preview decoding, Receive's Copy,
 # gui.toml. All four were already in Cargo.lock through Slint.
 png = { version = "0.18" }
@@ -77,10 +77,8 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "w
 # Windows only. Unlicense OR MIT.
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 toml = { version = "1.1" }
-directories = { version = "6" }
 cc = { version = "1.10" }
 proptest = { version = "1.12" }
-insta = { version = "1.49" }
 
 # Pinned in P0-01 at the then-current release (verified 2026-10-25):
 rayon = { version = "1.12.0" }
@@ -90,4 +88,4 @@ clap = { version = "4.6.7" }
 assert_cmd = { version = "2.2.2" }
 tokio-rustls = { version = "0.26.6" }
 serde_json = { version = "1.0.154" }
-tracing-subscriber = { version = "0.3.23" }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "smallvec", "tracing-log"] }
