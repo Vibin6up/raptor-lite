@@ -214,11 +214,28 @@ pub const LAG_SECS: u32 = 30;
 pub struct WatchSet {
     /// Hash160 of each watched pubkey.
     pub hash160s: Vec<Hash160>,
-    /// Our unspent outpoints (`txid ‖ vout`, wire bytes).
+    /// Our unspent outpoints (`txid ‖ vout`, wire bytes) — the client-side
+    /// match set; it keeps EVERY coin, keyed or not.
     pub outpoints: Vec<OutPoint>,
     /// Each watched key's serialized pubkey (33 or 65 bytes, the form its
     /// address hashes; P6-X157).
     pub pubkeys: Vec<Vec<u8>>,
+    /// The outpoints the filters may leave out (P6-X168): a coin paid to a
+    /// P2PKH address whose pubkey is in `pubkeys` in this build. Its spend
+    /// pushes that pubkey in its scriptSig and Core's matcher
+    /// (`CBloomFilter::IsRelevantAndUpdate`) tests every scriptSig push, so
+    /// the filters catch the spend without the outpoint element. Why the
+    /// skip exists: BIP37 caps a filter at 36,000 bytes
+    /// ([`BloomFilter::MAX_BLOOM_FILTER_SIZE`]); a 128k-coin restore puts
+    /// ~32k outpoints per share, the cap hands k=5 and a ~1.4 % per-element
+    /// false-positive rate (~70 % of median txs, ~99 % of mean txs
+    /// delivered as noise) instead of the 2 % budget — while the spends the
+    /// outpoints were for are already delivered by the pubkeys (rc3l run,
+    /// the owner's big-wallet restore; the owner, 12-02). Always a subset
+    /// of `outpoints`. Only the scan loads skip them; the mempool split
+    /// keeps them on two holders (P6-X168-R C2). Defaults to empty, so
+    /// every existing constructor and test keeps today's behaviour.
+    pub keyed: HashSet<OutPoint>,
 }
 
 impl WatchSet {
@@ -502,6 +519,12 @@ pub fn canonical_order(key: &PartitionKey, endpoints: &[String]) -> Vec<usize> {
 ///   ([`pubkey_share_of`]), so no filter holds both forms of one key. With
 ///   two peers both then hold one form of each key (a pubkey's holder can
 ///   hash it): accepted, the spends must be caught (owner decision 12-01).
+/// - A keyed outpoint (P6-X168, [`WatchSet::keyed`]) lands in **no** share:
+///   its spend is caught by the key's pubkey (which this load does carry),
+///   so the element stays out of every scan filter. The share count, the
+///   decoy padding, the HMAC split and the pubkey rule are unchanged —
+///   they simply see fewer real elements. The mempool split
+///   ([`mempool_load_in`]) keeps every outpoint on its two holders.
 /// - Every share is padded with random decoy hash160s up to the fullest
 ///   share's real-element count, so all shares carry the same element count
 ///   and the real/decoy ratio is not observable from size.
@@ -544,6 +567,12 @@ pub fn partition<I: Clone, R: RandomSource>(
         shares[share_of(key, h.as_bytes(), n)].hash160s.push(*h);
     }
     for o in &set.outpoints {
+        // P6-X168: a keyed outpoint's spend is caught by its pubkey (in a
+        // share of this load), so the element never enters a filter — that
+        // is what keeps a 128k-coin watch under the 36,000-byte cap.
+        if set.keyed.contains(o) {
+            continue;
+        }
         let bytes = outpoint_bytes(o);
         shares[share_of(key, &bytes, n)].outpoints.push(*o);
     }
@@ -693,6 +722,11 @@ pub fn mempool_load_in<R: RandomSource>(
         }
     }
     for o in &watch.outpoints {
+        // P6-X168-R C2: keyed outpoints stay in the mempool filters. Their
+        // pubkey sits on one mempool peer only, so without the outpoint a
+        // spend (a no-change send from another device) would reach the
+        // wallet through one relay and never get a second. The cap the
+        // skip fixes is a scan-load problem ([`partition`]).
         if n == 2 {
             let bytes = outpoint_bytes(o);
             shares[share_of(key, &bytes, n)].outpoints.push(*o);
@@ -834,6 +868,8 @@ mod x157_tests {
                 })
                 .collect(),
             pubkeys,
+            // P6-X157's tests exercise today's split: nothing keyed.
+            keyed: HashSet::new(),
         }
     }
 
@@ -955,6 +991,163 @@ mod x157_tests {
                     fullest.max(MIN_SCAN_FILTER_ELEMENTS as usize)
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod x168_tests {
+    //! P6-X168: the filters leave out the outpoints the pubkeys already catch.
+
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use rl_primitives::hash::Hash256;
+
+    const KEY: PartitionKey = [0x5c; 32];
+
+    /// One synthetic 33-byte pubkey for index `i` (distinct for every `i`).
+    fn pk(i: u32) -> Vec<u8> {
+        let mut b = [0u8; 32];
+        b[..4].copy_from_slice(&i.to_le_bytes());
+        [vec![0x02], b.to_vec()].concat()
+    }
+
+    /// A coin (outpoint) paid to the address of key `i`, distinct for every
+    /// `i`.
+    fn coin(i: u32) -> OutPoint {
+        let mut t = [0u8; 32];
+        t[..4].copy_from_slice(&i.to_le_bytes());
+        t[4] = 0x68; // never a test txid
+        OutPoint {
+            txid: Hash256::from_stored(t),
+            vout: i,
+        }
+    }
+
+    /// `n` keys with their hash160s in order plus `outs` coins, coin `i` paid
+    /// to key `(i % n)`'s address (a wallet of `n` keys holding `outs` coins).
+    fn wallet(n: u32, outs: u32) -> (Vec<Hash160>, Vec<Vec<u8>>, Vec<OutPoint>) {
+        let pubkeys: Vec<Vec<u8>> = (0..n).map(pk).collect();
+        let hash160s: Vec<Hash160> = pubkeys
+            .iter()
+            .map(|p| Hash160::from_stored(hash160(p)))
+            .collect();
+        let outpoints: Vec<OutPoint> = (0..outs).map(coin).collect();
+        (hash160s, pubkeys, outpoints)
+    }
+
+    fn set(
+        hash160s: Vec<Hash160>,
+        outpoints: Vec<OutPoint>,
+        pubkeys: Vec<Vec<u8>>,
+        keyed: HashSet<OutPoint>,
+    ) -> WatchSet {
+        WatchSet {
+            hash160s,
+            outpoints,
+            pubkeys,
+            keyed,
+        }
+    }
+
+    /// The split: 1,000 P2PKH coins all keyed give scan shares with 0
+    /// outpoints and the same hash160s and pubkeys as the unkeyed split; a
+    /// mixed set puts only the unkeyed outpoints in the filters. Same three
+    /// cases for the mempool split.
+    #[test]
+    fn x168_keyed_outpoints_stay_out_of_the_split() {
+        let (h, pks, coins) = wallet(1000, 1000);
+        let all = coins.iter().copied().collect::<HashSet<_>>();
+        let half: HashSet<OutPoint> = coins.iter().take(500).copied().collect();
+        let unkeyed_half: HashSet<OutPoint> = coins.iter().skip(500).copied().collect();
+
+        let keyed = set(h.clone(), coins.clone(), pks.clone(), all.clone());
+        let unkeyed = set(h.clone(), coins.clone(), pks.clone(), HashSet::new());
+        let mixed = set(h, coins, pks, half);
+        let peers: Vec<usize> = (0..4).collect();
+
+        // --- scan split ---
+        let a = partition(&keyed, &peers, &KEY, &mut StdRng::seed_from_u64(1)).unwrap();
+        let b = partition(&unkeyed, &peers, &KEY, &mut StdRng::seed_from_u64(1)).unwrap();
+        let placed: usize = b.iter().map(|s| s.outpoints.len()).sum();
+        assert_eq!(placed, 1000, "unkeyed: every coin in exactly one share");
+        for (x, y) in a.iter().zip(&b) {
+            assert!(x.outpoints.is_empty(), "keyed: a share holds no outpoint");
+            assert_eq!(x.hash160s, y.hash160s, "same hash160s as before");
+            assert_eq!(x.pubkeys, y.pubkeys, "same pubkeys as before");
+            assert_eq!(
+                x.real_count(),
+                y.real_count() - y.outpoints.len(),
+                "fewer reals"
+            );
+        }
+        let c = partition(&mixed, &peers, &KEY, &mut StdRng::seed_from_u64(2)).unwrap();
+        let got: HashSet<OutPoint> = c.iter().flat_map(|s| s.outpoints.iter()).copied().collect();
+        assert_eq!(
+            got, unkeyed_half,
+            "only the unkeyed outpoints in the filters"
+        );
+
+        // --- mempool split (two holders per element with >2 peers) ---
+        let m1 = mempool_load(&keyed, 4, &KEY, &mut StdRng::seed_from_u64(3));
+        let m2 = mempool_load(&unkeyed, 4, &KEY, &mut StdRng::seed_from_u64(3));
+        let placed: usize = m2.shares.iter().map(|s| s.outpoints.len()).sum();
+        assert_eq!(placed, 2000, "unkeyed: each coin on its two holders");
+        // P6-X168-R C2: keyed coins keep both mempool holders.
+        for (x, y) in m1.shares.iter().zip(&m2.shares) {
+            assert_eq!(x.outpoints, y.outpoints, "keyed: same mempool outpoints");
+            assert_eq!(x.hash160s, y.hash160s);
+            assert_eq!(x.pubkeys, y.pubkeys);
+        }
+        let m3 = mempool_load(&mixed, 4, &KEY, &mut StdRng::seed_from_u64(4));
+        let got: HashSet<OutPoint> = m3
+            .shares
+            .iter()
+            .flat_map(|s| s.outpoints.iter())
+            .copied()
+            .collect();
+        assert_eq!(got, all, "a mixed set keeps every mempool outpoint");
+        // Two peers keep the one-share split; keyed coins stay there too.
+        let (h2, pks2, coins2) = wallet(1000, 1000);
+        let all2 = coins2.iter().copied().collect::<HashSet<_>>();
+        let keyed2 = set(h2, coins2, pks2, all2);
+        let m4 = mempool_load(&keyed2, 2, &KEY, &mut StdRng::seed_from_u64(5));
+        let placed2: usize = m4.shares.iter().map(|s| s.outpoints.len()).sum();
+        assert_eq!(placed2, 1000, "keyed: the two-peer split keeps them too");
+    }
+
+    /// The cap: a watch of 130,000 keyed coins over 2,000 keyed addresses
+    /// (hash160 + pubkey each) on 4 peers — every share's filter fits under
+    /// the 36,000-byte cap at `per_element_fp_rate(4)`; the same set unkeyed
+    /// does not. Sized through the existing sizing code, not hand math.
+    #[test]
+    fn x168_a_130k_coin_watch_stays_under_the_bip37_cap() {
+        let (h, pks, coins) = wallet(2000, 130_000);
+        let all = coins.iter().copied().collect::<HashSet<_>>();
+        let keyed = set(h.clone(), coins.clone(), pks.clone(), all);
+        let unkeyed = set(h, coins, pks, HashSet::new());
+        let peers: Vec<usize> = (0..4).collect();
+
+        let a = load(&keyed, &peers, &KEY, &mut StdRng::seed_from_u64(9)).unwrap();
+        let fa: Vec<BloomFilter> = a.filters();
+        for (i, f) in fa.iter().enumerate() {
+            assert!(
+                f.data().len() < BloomFilter::MAX_BLOOM_FILTER_SIZE as usize,
+                "keyed share {i} is {len} bytes",
+                len = f.data().len()
+            );
+        }
+
+        let b = load(&unkeyed, &peers, &KEY, &mut StdRng::seed_from_u64(9)).unwrap();
+        let fb: Vec<BloomFilter> = b.filters();
+        for (i, f) in fb.iter().enumerate() {
+            assert_eq!(
+                f.data().len(),
+                BloomFilter::MAX_BLOOM_FILTER_SIZE as usize,
+                "unkeyed share {i} hits the cap ({len} bytes)",
+                len = f.data().len()
+            );
         }
     }
 }

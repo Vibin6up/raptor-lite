@@ -160,6 +160,7 @@ fn watch_set() -> WatchSet {
             txid: Hash256::from_stored([7u8; 32]),
             vout: 0,
         }],
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     }
 }
@@ -1151,6 +1152,7 @@ fn constructor_edges() {
             WatchSet {
                 hash160s: Vec::new(),
                 outpoints: Vec::new(),
+                keyed: Default::default(),
                 pubkeys: Vec::new(),
             },
             PART_KEY,
@@ -1381,6 +1383,7 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
     let watch = WatchSet {
         hash160s: vec![Hash160::from_stored([1u8; 20])],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
 
@@ -1567,6 +1570,7 @@ fn no_minted_outpoints_no_second_pass() {
             txid: Hash256::from_stored([7u8; 32]),
             vout: 0,
         }],
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
 
@@ -2901,6 +2905,7 @@ fn paid_chain(nblocks: u64, n: u8, at: &[u64]) -> (WatchSet, Vec<Block>, Vec<Has
     let watch = WatchSet {
         hash160s: hash160s.into_iter().map(Hash160::from_stored).collect(),
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     };
     (watch, chain_with_extras(nblocks, &extras), txids)
@@ -4266,4 +4271,112 @@ fn x162_a_plain_tx_message_still_delivers() {
         .expect("the matched tx is delivered");
     assert_eq!(got_tx, tx);
     assert_eq!(got_id, got_tx.txid());
+}
+
+/// P6-X168-R C1: pass 2 replaces the watch's outpoints with every receive
+/// pass 1 delivered, including a coin the watch already had and keyed.
+/// That coin stays keyed, so neither pass 2 nor the hardening passes load
+/// its outpoint; the coin first minted in this session is loaded. Before
+/// the fix pass 2 cleared `keyed`, and a big wallet's later passes hit the
+/// BIP37 cap again.
+#[test]
+fn x168_pass_2_keeps_a_keyed_redelivered_coin_out_of_its_filters() {
+    let pay = |nlocktime: u32| RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: Vec::new(),
+        outputs: vec![TxOut {
+            value: 1_000_000_000,
+            script: p2pkh_script(&[1u8; 20]),
+        }],
+        nlocktime,
+        extra_payload: Vec::new(),
+    };
+    // The watched, keyed coin (paid at h=1, re-delivered by pass 1) and a
+    // new receive at h=3 whose spend at h=4 arms pass 2.
+    let old = pay(101);
+    let funding = pay(111);
+    let spend = RawTx {
+        version: 3,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: funding.txid(),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 990_000_000,
+            script: p2pkh_script(&[9u8; 20]),
+        }],
+        nlocktime: 222,
+        extra_payload: Vec::new(),
+    };
+    let keyed_coin = OutPoint {
+        txid: old.txid(),
+        vout: 0,
+    };
+    let new_coin = OutPoint {
+        txid: funding.txid(),
+        vout: 0,
+    };
+    let mut extras: Vec<Vec<RawTx>> = vec![Vec::new(); 8];
+    extras[1].push(old.clone());
+    extras[3].push(funding.clone());
+    extras[4].push(spend.clone());
+    let header_blocks = chain_with_extras(8, &extras);
+    let (a, alog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let (b, blog) = FilterPeer::new(chain_with_extras(8, &extras));
+    let watch = WatchSet {
+        hash160s: vec![Hash160::from_stored([1u8; 20])],
+        outpoints: vec![keyed_coin],
+        keyed: [keyed_coin].into_iter().collect(),
+        pubkeys: Vec::new(),
+    };
+    let mut scanner = rl_spv::scan::Scanner::new(
+        mem_headers(&header_blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    assert!(
+        sink.0
+            .iter()
+            .any(|ev| matches!(ev, ScanEvent::Tx { tx, .. } if tx.txid() == spend.txid())),
+        "pass 2 still finds the spend"
+    );
+
+    let wire = |o: &OutPoint| {
+        let mut e = Encoder::new();
+        o.encode(&mut e).unwrap();
+        e.finish()
+    };
+    let (k, n) = (wire(&keyed_coin), wire(&new_coin));
+    let mut later: Vec<BloomFilter> = Vec::new();
+    for log in [&alog, &blog] {
+        let g = log.lock().unwrap();
+        assert!(g.filters.len() >= 2, "pass 1 + pass 2 at least");
+        for bytes in &g.filters {
+            let f = BloomFilter::from_bytes(bytes).unwrap();
+            assert!(!f.contains(&k), "no load holds the keyed coin's outpoint");
+        }
+        later.extend(
+            g.filters[1..2]
+                .iter()
+                .map(|b| BloomFilter::from_bytes(b).unwrap()),
+        );
+    }
+    assert!(
+        later.iter().any(|f| f.contains(&n)),
+        "pass 2 loads the coin first minted in this session"
+    );
 }

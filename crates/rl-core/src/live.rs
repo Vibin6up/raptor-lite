@@ -1472,6 +1472,7 @@ mod tests {
         *side.last_watch.lock().unwrap() = WatchSet {
             hash160s: vec![rl_primitives::hash::Hash160::of(&[7u8; 20])],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         };
 

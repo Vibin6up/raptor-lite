@@ -96,6 +96,7 @@ impl WalletWatch for AppearWallet {
         Ok(WatchSet {
             hash160s: vec![self.hash],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

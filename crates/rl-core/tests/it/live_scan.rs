@@ -198,6 +198,7 @@ impl WalletWatch for GapWallet {
         Ok(WatchSet {
             hash160s,
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

@@ -205,6 +205,7 @@ impl WalletWatch for SpyWallet {
         Ok(WatchSet {
             hash160s: vec![self.payee],
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }
@@ -936,6 +937,7 @@ impl WalletWatch for GrowWallet {
         Ok(WatchSet {
             hash160s,
             outpoints: Vec::new(),
+            keyed: Default::default(),
             pubkeys: Vec::new(),
         })
     }

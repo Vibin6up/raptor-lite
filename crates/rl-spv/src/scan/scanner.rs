@@ -1618,6 +1618,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // load.
         let mut watch = self.watch.clone();
         watch.outpoints = self.minted.clone();
+        // P6-X168: `minted` holds every receive pass 1 delivered,
+        // including coins the watch already had and keyed (P6-X168-R C1).
+        // Those stay keyed: they were classified against this snapshot,
+        // whose pubkeys the pass-2 load still carries. Only the keyed
+        // outpoints outside `minted` go with the replacement. A coin first
+        // minted in this session is keyed only if a watch growth classified
+        // it before pass 2; its pubkey is then in this load (P6-X168-f1 R F1).
+        watch.keyed.retain(|o| self.minted_set.contains(o));
         tlog!(
             "TRACE second-pass lo={lo} hi={} minted={} outpoints={}",
             self.tip,
@@ -1975,7 +1983,19 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             }
             self.watch.outpoints.push(*o);
-            added.push(e.finish());
+            if new.keyed.contains(o) {
+                // P6-X168: a keyed outpoint is never sent — its pubkey
+                // is in this same growth (sent above like a hash160) or
+                // already in the filters, and it stays out of every
+                // later load in this session too (the spend is caught
+                // by the pubkey). A growth of keyed outpoints alone
+                // sends nothing and triggers no rescan: nothing its
+                // spend could have matched is missing from the old
+                // filters.
+                self.watch.keyed.insert(*o);
+            } else {
+                added.push(e.finish());
+            }
         }
         if added.is_empty() {
             return Ok(());
@@ -3479,6 +3499,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 }
             }
             for i in &tx.inputs {
+                // P6-X168-R C3: a keyed outpoint sat in no main-pass
+                // filter, so it has no holder to blame; the spend's pubkey
+                // push (in `spent_keys`) names the peer that held it.
+                if self.watch.keyed.contains(&i.prev_out) {
+                    continue;
+                }
                 if self.watch_outpoints_set.contains(&i.prev_out)
                     || self.minted_set.contains(&i.prev_out)
                 {

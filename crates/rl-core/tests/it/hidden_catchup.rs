@@ -1195,6 +1195,7 @@ fn an_incoming_future_three_blocks_back_is_found_and_mined() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -1270,6 +1271,7 @@ fn a_payment_beyond_the_window_is_not_fetched_and_the_warning_names_the_range() 
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 5)))
@@ -1345,6 +1347,7 @@ fn a_hidden_tx_paying_someone_else_is_ignored() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -1400,6 +1403,7 @@ fn a_normal_tx_in_a_fetched_block_is_not_applied_twice() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -1479,6 +1483,7 @@ fn a_height_in_both_plans_is_fetched_once() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -1549,6 +1554,7 @@ fn a_full_catchup_block_that_fails_verification_is_ignored_and_retried() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -1640,6 +1646,7 @@ fn an_asset_payment_via_the_p2pkh_prefix_is_found() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -1961,6 +1968,7 @@ fn the_batch_path_books_the_same_events_as_the_one_by_one_path() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 19)));
@@ -1997,6 +2005,7 @@ fn the_batch_path_books_the_same_events_as_the_one_by_one_path() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 19)))
@@ -2070,6 +2079,7 @@ fn a_corrupt_block_from_the_batch_path_fails_verification_and_retries() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 3)))
@@ -2149,6 +2159,7 @@ fn a_deadline_after_batch_two_of_five_leaves_batches_one_and_two_booked() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 80)))
@@ -2253,6 +2264,7 @@ fn an_own_hidden_tx_in_batch_two_is_mined_after_the_cut_short_pass() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 80)))
@@ -2343,6 +2355,7 @@ fn a_deadline_already_past_fetches_nothing_and_returns_at_once() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, 80)))
@@ -2427,6 +2440,7 @@ fn a_deadline_cut_tail_is_replanned_by_the_next_session() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, T1)))
@@ -2483,6 +2497,7 @@ fn a_deadline_cut_tail_is_replanned_by_the_next_session() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((T1, TIP)))
@@ -2568,6 +2583,7 @@ fn a_completed_pass_clears_the_key_and_session_two_does_not_refetch_the_tail() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, T1)))
@@ -2652,6 +2668,7 @@ fn a_completed_pass_clears_the_key_and_session_two_does_not_refetch_the_tail() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((T1, TIP)))
@@ -2713,6 +2730,7 @@ fn a_pass_killed_after_the_freeze_is_planned_again_next_session() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((0, T1)))
@@ -2748,6 +2766,7 @@ fn a_pass_killed_after_the_freeze_is_planned_again_next_session() {
     .with_watch(WatchSet {
         hash160s: vec![h160],
         outpoints: Vec::new(),
+        keyed: Default::default(),
         pubkeys: Vec::new(),
     })
     .with_catchup_range(Some((T1, TIP)))
