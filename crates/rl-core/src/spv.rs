@@ -13696,7 +13696,7 @@ pub(crate) mod tests {
                 }
             },
             {
-                let __x162 = pay.clone();
+                let __x162 = fp1.clone();
                 SpvEvent::ScanTx {
                     txid: __x162.txid(),
                     tx: __x162,
@@ -13705,7 +13705,7 @@ pub(crate) mod tests {
                 }
             },
             {
-                let __x162 = pay.clone();
+                let __x162 = fp2.clone();
                 SpvEvent::ScanTx {
                     txid: __x162.txid(),
                     tx: __x162,
@@ -13714,7 +13714,7 @@ pub(crate) mod tests {
                 }
             },
             {
-                let __x162 = pay.clone();
+                let __x162 = fp3.clone();
                 SpvEvent::ScanTx {
                     txid: __x162.txid(),
                     tx: __x162,
