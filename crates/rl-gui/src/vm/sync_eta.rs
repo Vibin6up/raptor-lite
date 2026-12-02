@@ -1,8 +1,13 @@
 //! The sync bar's time-left estimate (P6-X110, owner decision 11-29): a pure
 //! struct fed `(now_ms, fraction)` per sync line. The rate comes from the last
 //! 60 s (at least 20 s and two points); one update moves the time left by at
-//! most 20 % (a reset or a stall starts over); 90 s without progress means "no
-//! estimate". The clock is the caller's, and may stand still or step back.
+//! most 20 % (a reset starts over). P6-X166 (the owner, 12-02, rc3l: a stretch
+//! of full blocks made the estimate vanish, then come back at ~100 h): the pace
+//! changes only when the fraction moves, so a slowdown or a stall keeps the
+//! last estimate on the line; after a gap the flat repeats leave the window and
+//! the kept pace carries on (20 % per update); only 10 min without progress
+//! means "no estimate". The clock is the caller's, and may stand still or step
+//! back.
 
 use std::collections::VecDeque;
 
@@ -13,9 +18,16 @@ pub const WINDOW_MS: i64 = 60_000;
 /// 10 s a mainnet scan first said 3 h 37 min, then 37 min, P6-X111-f1.)
 pub const MIN_SPAN_MS: i64 = 20_000;
 
-/// No fraction progress for this long: no time left again (and the
-/// rate is cleared, so the next movement after the stall is not an outlier).
-pub const STALL_MS: i64 = 90_000;
+/// No fraction progress for this long: no time left again (and the rate is
+/// cleared, so the movement after it starts a new estimate). P6-X166: 10 min,
+/// up from 90 s; a shorter stall keeps the last estimate on the line.
+pub const STALL_MS: i64 = 600_000;
+
+/// Progress after at least this long without any drops the flat repeats fed
+/// during the gap from the window (P6-X166): with them, the window's rate is
+/// diluted by the stretch and the line jumps to a wild number (rc3l: ~100 h,
+/// then falling to 5 h).
+pub const RESUME_GAP_MS: i64 = MIN_SPAN_MS;
 
 /// One update moves the time left by at most this fraction (a reset or a
 /// stall clears the rate first).
@@ -85,11 +97,13 @@ impl SyncEta {
             self.reset();
         }
 
+        // How long since the last progress (none before the first).
+        let gap = self
+            .last_progress_ms
+            .map(|last| now_ms.saturating_sub(last));
         // A stall clears the rate first: the movement after it is a new
         // phase of work, not an outlier on the old rate.
-        if let Some(last) = self.last_progress_ms
-            && now_ms.saturating_sub(last) >= STALL_MS
-        {
+        if gap.is_some_and(|g| g >= STALL_MS) {
             self.rate = None;
         }
 
@@ -98,6 +112,14 @@ impl SyncEta {
         // impossible anyway).
         let progress = f > self.highest_fraction;
         if progress {
+            // P6-X166: after a gap the flat repeats fed during it leave the
+            // window (the samples up to the last progress stay), so the
+            // stretch cannot dilute the pace into a wild number.
+            if let Some(last) = self.last_progress_ms
+                && gap.is_some_and(|g| g >= RESUME_GAP_MS)
+            {
+                self.window.retain(|p| p.t <= last);
+            }
             self.last_progress_ms = Some(now_ms);
             self.highest_fraction = f;
         }
@@ -113,19 +135,18 @@ impl SyncEta {
             self.window.pop_front();
         }
 
-        // The window's rate, once it is old enough and has two points.
-        match (self.window.front(), self.window.back()) {
-            (Some(first), Some(last)) if last.t.saturating_sub(first.t) >= MIN_SPAN_MS => {
-                let span_secs = last.t.saturating_sub(first.t) as f64 / 1000.0;
-                if last.f <= first.f {
-                    // A flat window carries no pace: back to estimating.
-                    self.rate = None;
-                } else {
-                    let raw = (last.f - first.f) / span_secs;
-                    self.rate = Some(clamp_jump(self.rate, raw));
-                }
-            }
-            _ => self.rate = None,
+        // The window's rate, once it is old enough and has two points. P6-X166:
+        // only progress moves the pace; a re-feed, a young window or a flat
+        // one keeps the pace there is (none at the start, after a reset or
+        // after a full stall).
+        if progress
+            && let (Some(first), Some(last)) = (self.window.front(), self.window.back())
+            && last.t.saturating_sub(first.t) >= MIN_SPAN_MS
+            && last.f > first.f
+        {
+            let span_secs = last.t.saturating_sub(first.t) as f64 / 1000.0;
+            let raw = (last.f - first.f) / span_secs;
+            self.rate = Some(clamp_jump(self.rate, raw));
         }
     }
 
@@ -270,41 +291,80 @@ mod tests {
         let _ = slow.secs_left(50_000, 0.0);
     }
 
+    /// P6-X166: a stall keeps the last estimate on the line (it used to go
+    /// blank after 90 s); only `STALL_MS` (10 min) without progress clears it.
     #[test]
-    fn stall_returns_to_estimating() {
+    fn a_stall_keeps_the_last_estimate_until_ten_minutes() {
         let mut eta = SyncEta::new();
         drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
-        assert!(eta.secs_left(20_000, 0.2).is_some());
-        // No progress for 91 s (same fraction, kept feeding the clock).
+        let before = eta.secs_left(20_000, 0.2);
+        assert_eq!(before, Some(80));
+        // No progress for 91 s (same fraction, kept feeding the clock): the
+        // re-feeds move nothing.
         for t in (21_000..=111_000).step_by(1_000) {
             eta.feed(t, 0.2);
+            assert_eq!(eta.secs_left(t, 0.2), before, "at {t}");
         }
+        // Ten minutes without progress: no estimate.
+        for t in (112_000..20_000 + STALL_MS).step_by(1_000) {
+            eta.feed(t, 0.2);
+        }
+        assert_eq!(eta.secs_left(20_000 + STALL_MS - 1_000, 0.2), before);
+        eta.feed(20_000 + STALL_MS, 0.2);
         assert_eq!(
-            eta.secs_left(111_000, 0.2),
+            eta.secs_left(20_000 + STALL_MS, 0.2),
             None,
-            "90 s without progress is estimating again"
+            "10 min without progress is estimating again"
         );
     }
 
+    /// P6-X166, the rc3l case: after a stall shorter than `STALL_MS` the pace
+    /// carries on from before it. The flat repeats leave the window, so the
+    /// line never jumps to a diluted number (it read ~100 h on mainnet).
     #[test]
-    fn progress_after_a_stall_estimates_again() {
+    fn progress_after_a_stall_carries_the_old_pace_on() {
         let mut eta = SyncEta::new();
-        drive(&mut eta, 0, 15_000, 1_000, 0.0, 0.01);
-        for t in (16_000..=106_000).step_by(1_000) {
-            eta.feed(t, 0.15);
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
+        assert_eq!(eta.secs_left(20_000, 0.2), Some(80));
+        for t in (21_000..=111_000).step_by(1_000) {
+            eta.feed(t, 0.2);
         }
-        assert_eq!(eta.secs_left(106_000, 0.15), None);
-        // Movement resumes: the 60 s window still holds the stalled tail, so
-        // the rate is diluted by the flat stretch — estimating again, and
-        // conservative (the stall is counted against the pace, never forgiven
-        // mid-window).
-        drive(&mut eta, 107_000, 117_000, 1_000, 0.151, 0.01);
-        let after = eta.secs_left(117_000, 0.251);
-        assert!(after.is_some(), "a resumed pace estimates again: {after:?}");
-        assert!(
-            after.expect("checked") > 400,
-            "the stalled tail dilutes the window — far beyond the clean 75 s"
-        );
+        // Movement resumes at the old pace: the estimate follows it at once.
+        let mut f = 0.21;
+        for t in (112_000..=122_000).step_by(1_000) {
+            eta.feed(t, f);
+            let left = eta.secs_left(t, f).expect("never blank");
+            assert!(left <= 80, "never a wild number: {left} s at {t}");
+            f += 0.01;
+        }
+        assert_eq!(eta.secs_left(122_000, 0.31), Some(69), "0.69 at 0.01/s");
+        // A slower pace after the stall moves the line at most 20 % per update.
+        let mut eta = SyncEta::new();
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
+        for t in (21_000..=111_000).step_by(1_000) {
+            eta.feed(t, 0.2);
+        }
+        let mut prev = eta.secs_left(111_000, 0.2).expect("kept") as f64;
+        let mut f = 0.2;
+        for t in (112_000..=160_000).step_by(4_000) {
+            f += 0.004; // a tenth of the old pace
+            eta.feed(t, f);
+            let left = eta.secs_left(t, f).expect("never blank") as f64;
+            assert!(left <= prev * 1.25 + 1.0, "{left} after {prev} at {t}");
+            prev = left;
+        }
+    }
+
+    /// After a full stall (`STALL_MS`) the pace starts over: the next phase is
+    /// new work, so its own pace stands, not a clamped step off the old one.
+    #[test]
+    fn after_ten_minutes_the_pace_starts_over() {
+        let mut eta = SyncEta::new();
+        drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
+        let t0 = 20_000 + STALL_MS;
+        drive(&mut eta, t0, t0 + 25_000, 1_000, 0.201, 0.0005);
+        let left = eta.secs_left(t0 + 25_000, 0.2135).expect("a new pace");
+        assert!(left > 1_000, "the new, slow pace stands as-is: {left} s");
     }
 
     #[test]
@@ -344,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_window_carries_no_pace() {
+    fn a_flat_window_keeps_the_last_pace() {
         let mut eta = SyncEta::new();
         drive(&mut eta, 0, 20_000, 1_000, 0.0, 0.01);
         assert!(eta.secs_left(20_000, 0.2).is_some());
@@ -353,9 +413,9 @@ mod tests {
         for t in (21_000..=81_000).step_by(1_000) {
             eta.feed(t, 0.2);
         }
-        // Under 90 s without progress the line is not the stall wording, but
-        // the window no longer carries a pace either — estimating.
-        assert_eq!(eta.secs_left(81_000, 0.2), None);
+        // P6-X166: the re-feeds move nothing, so the last pace stands (it used
+        // to go back to estimating here).
+        assert_eq!(eta.secs_left(81_000, 0.2), Some(80));
     }
 
     #[test]
