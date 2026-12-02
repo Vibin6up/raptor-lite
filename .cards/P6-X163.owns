@@ -1,0 +1,8 @@
+# P6-X163: the Rust-side texts come from one compact table (the .po files stay
+# the source of truth; Slint's bundled table and build.rs are untouched).
+crates/rl-gui/src/i18n.rs
+crates/rl-gui/lang/rust-table.bin
+xtask/src/main.rs
+xtask/src/checks.rs
+xtask/src/gate.rs
+.cards/P6-X163.owns

@@ -26,6 +26,7 @@
 //!   upstream-watch                      Appendix D watchlist (develop vs pinned 458a069)
 //!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
 //!   ui-shots [--screen `<name>`]           P5-T2: headless PNGs of every screen → ui-shots/ in the cargo build dir (target/ by default)
+//!   i18n-table check | write                 P6-X163: rust-table.bin vs the 25 .po files (check drift / regenerate the table)
 
 mod bench;
 mod checks;
@@ -211,6 +212,18 @@ fn run(args: &[String]) -> Result<(), String> {
                 Ok(())
             }
             _ => Err("usage: cargo xtask vectors lock|check".into()),
+        },
+        // P6-X163: the embedded Rust-side table and the `.po` files agree.
+        "i18n-table" => match rest.first().map(String::as_str) {
+            Some("check") => {
+                checks::i18n_table_check()?;
+                Ok(())
+            }
+            Some("write") => {
+                checks::i18n_table_write()?;
+                Ok(())
+            }
+            _ => Err("usage: cargo xtask i18n-table check|write".into()),
         },
         "regtest" => dispatch::regtest(rest),
         "gen-checkpoints" => dispatch::run_bin("rl-spv", "gen_checkpoints", rest),

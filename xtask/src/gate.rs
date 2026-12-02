@@ -183,6 +183,8 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             step("unsafe-check", checks::unsafe_check)?;
             // P6-V30: COIN and the dust limit are written in one module.
             step("amount literals", checks::amount_literals_check)?;
+            // P6-X163: the embedded Rust-side table and the .po files agree.
+            step("i18n table", checks::i18n_table_check)?;
             step("ignore/todo drift", || {
                 checks::ignore_diff(&root, Some(card.as_str()))
             })?;
@@ -1323,6 +1325,8 @@ pub fn workspace_gate() -> Result<(), String> {
     step("deps-check", checks::deps_check)?;
     step("unsafe-check", checks::unsafe_check)?;
     step("amount literals", checks::amount_literals_check)?;
+    // P6-X163: the embedded Rust-side table and the .po files agree.
+    step("i18n table", checks::i18n_table_check)?;
     step("vector suite", checks::vectors_check)?;
     // P6-V38 (finding 070 item 4): no "not wired yet" skip any more — a
     // missing tools/regtest/rl_env.py fails this step (dispatch::regtest).
