@@ -855,6 +855,30 @@ struct ScanSession {
     bans_persisted: std::collections::BTreeSet<String>,
     /// P6-X107: how the session changes its peers.
     switch: SwitchState,
+    /// P6-X157-f1: the session's cursor into [`FOLLOWED_FORKS`] and the
+    /// lowest fork read from it that lies above the scanner's reach (the
+    /// session's headers are a copy taken at its start, so it must not scan
+    /// up to that fork; see [`LiveNet::forked_under`]).
+    forks: ForkWatch,
+}
+
+/// P6-X157-f1: see [`ScanSession::forks`].
+#[derive(Clone, Copy, Debug, Default)]
+struct ForkWatch {
+    /// How many entries of [`FOLLOWED_FORKS`] the session has read.
+    seen: usize,
+    /// The lowest fork read so far, still above the scanner's reach.
+    ahead: Option<u64>,
+}
+
+impl ForkWatch {
+    /// A watch that starts reading at the forks followed from now on.
+    fn now() -> Self {
+        Self {
+            seen: followed_forks_len(),
+            ahead: None,
+        }
+    }
 }
 
 /// P6-X107: how a running scan session changes its peers (see
@@ -1328,11 +1352,12 @@ impl ScanSink for BatchSink<'_> {
 /// so a spend booked first was dropped and the balance ran high until the
 /// re-check found it.
 ///
-/// - Unless `all` (the last batch, or one closed by the event cap), a `Tx`
-///   above `frontier` stays in `events` for the next batch: every height up
-///   to the frontier has all its matched txs delivered, a higher one may
-///   still owe the coin a spend in it needs. Nothing is lost: the resume
-///   point is the frontier, so a session torn down re-scans those heights.
+/// - Unless `all` (the last batch, or one whose held-back txs alone reach
+///   [`SCAN_BATCH_MAX_EVENTS`], see [`HeldCount`]), a `Tx` above
+///   `frontier` stays in `events` for the next batch: every height up to the
+///   frontier has all its matched txs delivered, a higher one may still owe
+///   the coin a spend in it needs. Nothing is lost: the resume point is the
+///   frontier, so a session torn down re-scans those heights.
 /// - The `Tx` events handed over are sorted by height (stable); within a
 ///   height a tx that spends another's output comes after it (a block lists
 ///   its txs in that order). The other events keep their places.
@@ -1418,6 +1443,73 @@ fn delivery_order(events: &mut Vec<ScanEvent>, frontier: u64, all: bool) -> Vec<
         cells[i] = Some(ev);
     }
     cells.into_iter().flatten().collect()
+}
+
+/// P6-X157-f1: how many of the open batch's events a close holds back (the
+/// `Tx` events above `frontier`, see [`delivery_order`]).
+fn held_back(events: &[ScanEvent], frontier: u64) -> usize {
+    events
+        .iter()
+        .filter(|ev| matches!(ev, ScanEvent::Tx { height, .. } if *height > frontier))
+        .count()
+}
+
+/// P6-X157-f1: whether the open batch is full ([`SCAN_BATCH_MAX_EVENTS`],
+/// P6-X64a), counted per drive (see [`HeldCount::capped`]).
+///
+/// The cap counts what a close can hand over: the events at or below the
+/// frontier. The txs held back above it count apart, so the ones a capped
+/// close left behind never close the next batch at once with nothing new.
+/// When the held-back txs alone reach the cap, the batch is full too, and
+/// then its close hands everything (the bound on the open batch wins over
+/// the order there).
+#[derive(Default)]
+struct HeldCount {
+    /// The events counted so far, and the frontier they were counted at.
+    counted: Option<(usize, u64)>,
+    /// How many of them are held back.
+    held: usize,
+}
+
+impl HeldCount {
+    /// Whether `events` fill the batch at `frontier`. Below the cap nothing
+    /// is counted; above it only the new events are, until the frontier
+    /// moves (at most once per block).
+    fn capped(&mut self, events: &[ScanEvent], frontier: u64) -> bool {
+        if events.len() < SCAN_BATCH_MAX_EVENTS {
+            return false;
+        }
+        self.held = match self.counted {
+            Some((len, f)) if f == frontier && len <= events.len() => {
+                self.held + held_back(&events[len..], frontier)
+            }
+            _ => held_back(events, frontier),
+        };
+        self.counted = Some((events.len(), frontier));
+        self.held >= SCAN_BATCH_MAX_EVENTS || events.len() - self.held >= SCAN_BATCH_MAX_EVENTS
+    }
+}
+
+/// P6-X157-f1: the forks the header store followed in this process, by store
+/// directory, in order (appended by [`LiveNet::truncate_follow`]; a fork is
+/// rare, so the list stays short). A scan session reads the ones after its
+/// own cursor at each batch boundary (see [`LiveNet::forked_under`]).
+static FOLLOWED_FORKS: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+/// P6-X157-f1: the length of [`FOLLOWED_FORKS`] (a new session's cursor).
+fn followed_forks_len() -> usize {
+    FOLLOWED_FORKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
+}
+
+/// P6-X157-f1: note a fork the header store at `dir` followed.
+fn note_followed_fork(dir: &Path, fork: u64) {
+    FOLLOWED_FORKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((dir.to_path_buf(), fork));
 }
 
 #[cfg(test)]
@@ -4855,13 +4947,32 @@ impl LiveNet {
             // that covers the session's set (the wallet's gap window only
             // grows within a pass) continues the running session — the new
             // elements are handed to it, not torn down for a rebuild.
-            match slot.take() {
-                Some(mut sess)
-                    if sess.store_dir == self.store_dir
+            // P6-X157-f1: a session the header store's fork reached is not
+            // continued either (see `forked_under`): its held-back txs and
+            // its headers belong to the replaced blocks. The new session
+            // starts at the same point (`start`, the frontier + 1), so every
+            // block it dropped is fetched again from the new chain.
+            let kept = slot
+                .take()
+                .filter(|sess| {
+                    sess.store_dir == self.store_dir
                         && sess.endpoints == self.endpoints
                         && sess.next_start == start
-                        && (sess.watch == *watch || Self::watch_covers(&sess.watch, watch)) =>
-                {
+                        && (sess.watch == *watch || Self::watch_covers(&sess.watch, watch))
+                })
+                .and_then(|mut sess| match Self::forked_under(&mut sess) {
+                    Some(fork) => {
+                        eprintln!(
+                            "live scan: the headers followed a fork at {fork}, inside the scan's reach {}: \
+                             the scan starts again from {start}",
+                            sess.scanner.reach()
+                        );
+                        None
+                    }
+                    None => Some(sess),
+                });
+            match kept {
+                Some(mut sess) => {
                     // P6-F011 (fable 011 — step 1): a grown (superset)
                     // watch continues the session: the new elements go
                     // out by `filteradd` to their share peers, and the
@@ -4897,7 +5008,7 @@ impl LiveNet {
                     }
                     outcome
                 }
-                _ => {
+                None => {
                     let (batch, sess) = self.start_session(watch, start)?;
                     slot.set(sess);
                     Ok(batch)
@@ -4926,6 +5037,36 @@ impl LiveNet {
             && inner.pubkeys.iter().all(|p| outer_p.contains(p.as_slice()))
     }
 
+    /// P6-X157-f1: a fork the header store followed since the session's last
+    /// boundary, at or below what its scanner has asked for: `Some(fork)`,
+    /// and the session must not go on.
+    ///
+    /// The session scans the headers it copied at its start, so after a fork
+    /// its blocks from the fork up are the replaced ones: the txs it holds
+    /// back from them, and what is still in flight, would be booked as mined
+    /// on blocks that are gone. A fork below its frontier already moves the
+    /// caller's resume point (the session is rebuilt anyway); one between the
+    /// frontier and the scanner's reach is caught here. A fork above the
+    /// reach (a tip reorg far ahead of a long scan) keeps the session: none
+    /// of the replaced blocks was asked for. It is kept in mind, and the
+    /// session ends at the first boundary where its reach has passed it.
+    fn forked_under(sess: &mut ScanSession) -> Option<u64> {
+        {
+            let forks = FOLLOWED_FORKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for (dir, fork) in forks.iter().skip(sess.forks.seen) {
+                if *dir == sess.store_dir {
+                    sess.forks.ahead = Some(sess.forks.ahead.map_or(*fork, |a| a.min(*fork)));
+                }
+            }
+            sess.forks.seen = forks.len();
+        }
+        sess.forks
+            .ahead
+            .filter(|&fork| fork <= sess.scanner.reach())
+    }
+
     /// Drive the open batch to its boundary: step the scanner until the
     /// contiguous frontier covers [`SCAN_PERSIST_BLOCKS`] fully-scanned
     /// blocks or every pass is done, then close the batch. (P6-A2d: the
@@ -4934,6 +5075,7 @@ impl LiveNet {
     /// cut mid-batch loses at most the last < 500 fully-scanned
     /// blocks.)
     fn drive_batch(&self, sess: &mut ScanSession) -> Result<LiveScanBatch, LiveError> {
+        let mut count = HeldCount::default();
         loop {
             // The sink borrows `sess.events` mutably, so it is scoped to
             // the step — the borrow ends with the block, before the
@@ -4976,14 +5118,23 @@ impl LiveNet {
             // out-of-order progress crosses it; the close reports the
             // frontier as-is (a persistence ahead of the mark is safe —
             // every block below it is fully scanned and booked).
-            let capped = sess.events.len() >= SCAN_BATCH_MAX_EVENTS;
-            if done || blocks_done >= SCAN_PERSIST_BLOCKS || capped {
-                return Ok(self.close_batch(sess, done, capped));
+            //
+            // P6-X157-f1: the cap counts what the close can hand over (see
+            // `HeldCount`); the later passes deliver at or below the
+            // frontier (it is at the tip once the main pass is done), so for
+            // them that is every event, as before.
+            if done
+                || blocks_done >= SCAN_PERSIST_BLOCKS
+                || count.capped(&sess.events, sess.frontier)
+            {
+                return Ok(self.close_batch(sess, done));
             }
             // P6-X107: a peer that says nothing lets no batch complete, so
             // no boundary comes by.
             if sess.scanner.has_silent() {
                 self.switch_peers(sess, false);
+                // A switch drops events: count afresh.
+                count = HeldCount::default();
             }
         }
     }
@@ -5132,6 +5283,13 @@ impl LiveNet {
         sess.scanner = scanner;
         sess.scanner.set_reserve(fastest(&sess.switch.bench));
         sess.peer_eps = eps;
+        // P6-X157-f1: the new scanner delivers every height above the
+        // frontier again, so a tx the old one delivered there (held back by
+        // the last close, or still in the open batch) would be handed twice.
+        // Its own delivery replaces it, as after a session torn down there.
+        let frontier = sess.frontier;
+        sess.events
+            .retain(|ev| !matches!(ev, ScanEvent::Tx { height, .. } if *height > frontier));
     }
 
     /// P6-X107 5b: the trailing peers of `sess` (the slowest first, with what
@@ -5589,7 +5747,7 @@ impl LiveNet {
     /// take its events, and — on the final batch — persist the session's
     /// bans to the address book (P3-H7, F22, the same persistence the
     /// one-shot scan did at its end).
-    fn close_batch(&self, sess: &mut ScanSession, done: bool, capped: bool) -> LiveScanBatch {
+    fn close_batch(&self, sess: &mut ScanSession, done: bool) -> LiveScanBatch {
         // A withheld entry lands in the scanner's list before its
         // height's Progress, so every entry at or below the frontier is
         // already present; a higher entry (its height still processing)
@@ -5607,9 +5765,12 @@ impl LiveNet {
             sess.handed.insert(*w);
         }
         // P6-X157: the batch hands its txs over in block order, up to the
-        // frontier (see `delivery_order`). The rest stay for the next batch;
-        // the last batch and one closed by the event cap hand everything.
-        let events = delivery_order(&mut sess.events, sess.frontier, done || capped);
+        // frontier (see `delivery_order`). The rest stay for the next batch.
+        // P6-X157-f1: a batch closed by the event cap holds them back too (a
+        // spend there may still owe its coin); only the last batch, and one
+        // whose held-back txs alone reach the cap, hand everything.
+        let all = done || held_back(&sess.events, sess.frontier) >= SCAN_BATCH_MAX_EVENTS;
+        let events = delivery_order(&mut sess.events, sess.frontier, all);
         // P4F-14 (finding 024): bans persist at EVERY batch boundary,
         // not just the final one — a session that errors mid-scan keeps
         // them in the address book (`ScanSession::drop` is the last line
@@ -5678,6 +5839,10 @@ impl LiveNet {
         if control.stopped() {
             return Err(LiveError::Cancelled);
         }
+        // P6-X157-f1: the session watches the forks followed from here on —
+        // read before its headers are copied, so a fork in between is one it
+        // sees.
+        let forks = ForkWatch::now();
         // P4F-15 (finding 031): the session's store comes from the
         // round's shared pool — a long-lived owner (the session lives
         // across batches), so a taken handle: zero re-reads when the
@@ -5800,6 +5965,7 @@ impl LiveNet {
                 bench,
                 ..SwitchState::default()
             },
+            forks,
         };
         // Drive the first batch before handing the session back: a
         // finished (or failed, `?` above) first batch leaves none
@@ -6682,6 +6848,9 @@ impl LiveNet {
     ) -> Result<(), LiveError> {
         // P6-X27: the note goes to disk before any header is dropped.
         Self::record_fork_followed(&self.store_dir, fork)?;
+        // P6-X157-f1: and a scan session of this store learns of it at its
+        // next batch boundary (`forked_under`).
+        note_followed_fork(&self.store_dir, fork);
         let policy = self.policy()?;
         // 021: cancel the orphaned audits of the branch we are
         // abandoning BEFORE truncating (decision 3).
@@ -9028,6 +9197,7 @@ mod tests {
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
             switch: SwitchState::default(),
+            forks: ForkWatch::default(),
         };
 
         let mut batches = Vec::new();
@@ -9070,7 +9240,7 @@ mod tests {
     // P6-X64a — capped scan batches; no redundant minted pass
     // ----------------------------------------------------------------
 
-    use crate::scan::scanner::p2pkh_hash160;
+    use crate::scan::scanner::{p2pkh_hash160, script_pushes};
     use rl_primitives::hash::sha256;
     use rl_primitives::tx::{OutPoint, TxOut};
     use std::collections::HashMap;
@@ -9189,6 +9359,11 @@ mod tests {
             }
             for input in &tx.inputs {
                 if filter.contains(&policy::outpoint_bytes(&input.prev_out)) {
+                    return true;
+                }
+                // P6-X157-f1: Core also tests every scriptSig push (a spend's
+                // pubkey).
+                if script_pushes(&input.script_sig).any(|d| filter.contains(d)) {
                     return true;
                 }
             }
@@ -9343,6 +9518,7 @@ mod tests {
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
             switch: SwitchState::default(),
+            forks: ForkWatch::default(),
         };
 
         let mut batches = Vec::new();
@@ -9516,6 +9692,7 @@ mod tests {
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
             switch: SwitchState::default(),
+            forks: ForkWatch::default(),
         };
 
         let mut batches = Vec::new();
@@ -9663,6 +9840,7 @@ mod tests {
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
             switch: SwitchState::default(),
+            forks: ForkWatch::default(),
         };
 
         let mut batches = Vec::new();
@@ -9796,6 +9974,7 @@ mod tests {
             scanner,
             bans_persisted: std::collections::BTreeSet::new(),
             switch: SwitchState::default(),
+            forks: ForkWatch::default(),
         };
 
         // Batch 1: the first 500 fully-scanned blocks close and persist.
@@ -9932,6 +10111,7 @@ mod tests {
                 .unwrap(),
                 bans_persisted: std::collections::BTreeSet::new(),
                 switch: SwitchState::default(),
+                forks: ForkWatch::default(),
             }
         };
         let drive_to_done = |net: &LiveNet, sess: &mut ScanSession, ledger: &mut Ledger| {
@@ -10003,6 +10183,7 @@ mod tests {
                 scanner,
                 bans_persisted: std::collections::BTreeSet::new(),
                 switch: SwitchState::default(),
+                forks: ForkWatch::default(),
             };
 
             // Batch 1: the first 500 fully-scanned blocks close and persist.
@@ -10151,6 +10332,7 @@ mod tests {
                 .unwrap(),
                 bans_persisted: std::collections::BTreeSet::new(),
                 switch: SwitchState::default(),
+                forks: ForkWatch::default(),
             }
         };
         let drive_to_done = |net: &LiveNet, sess: &mut ScanSession, ledger: &mut Ledger| {
@@ -10220,6 +10402,7 @@ mod tests {
                 scanner,
                 bans_persisted: std::collections::BTreeSet::new(),
                 switch: SwitchState::default(),
+                forks: ForkWatch::default(),
             };
 
             // Batch 1: the first 500 fully-scanned blocks close and
@@ -10652,6 +10835,8 @@ mod tests {
         peers: ScriptedPeers,
         paid: BTreeSet<Hash256>,
         seen: BTreeSet<Hash256>,
+        /// P6-X157-f1: every tx the batches handed, in order (txid, height).
+        handed: Vec<(Hash256, u64)>,
         withheld: Vec<(Hash256, u64)>,
         next: u64,
     }
@@ -10669,12 +10854,36 @@ mod tests {
         }
 
         fn over(tag: &str, hosts: &[(&str, Option<Pace>)], nblocks: u64) -> Self {
+            Self::keyed(tag, hosts, nblocks, None)
+        }
+
+        /// P6-X157-f1: with `key`, the wallet's key is that pubkey (the
+        /// payments go to its hash160, the watch holds both) and every 200th
+        /// block from 100 holds a spend by it.
+        fn keyed(
+            tag: &str,
+            hosts: &[(&str, Option<Pace>)],
+            nblocks: u64,
+            key: Option<&[u8]>,
+        ) -> Self {
             let dir = repro_temp_dir(tag);
-            let mine = Hash160::from_stored([11u8; 20]);
+            let mine = key.map_or(Hash160::from_stored([11u8; 20]), |k| {
+                Hash160::from_stored(rl_primitives::hash::hash160(k))
+            });
             let mut extras = vec![Vec::new(); nblocks as usize];
             let mut paid = BTreeSet::new();
             for h in (200..=nblocks).step_by(200) {
-                let tx = pays_at(h);
+                let tx = repro_receive_tx(10_000_000 + h as u32, mine);
+                paid.insert(tx.txid());
+                extras[(h - 1) as usize].push(tx);
+            }
+            for h in (100..=nblocks).step_by(200) {
+                let Some(k) = key else { break };
+                let prev = OutPoint {
+                    txid: Hash256::from_stored([7u8; 32]),
+                    vout: h as u32,
+                };
+                let tx = x157_spend(prev, k, h as u32);
                 paid.insert(tx.txid());
                 extras[(h - 1) as usize].push(tx);
             }
@@ -10766,7 +10975,7 @@ mod tests {
                 watch: WatchSet {
                     hash160s: vec![mine],
                     outpoints: Vec::new(),
-                    pubkeys: Vec::new(),
+                    pubkeys: key.map(|k| vec![k.to_vec()]).unwrap_or_default(),
                 },
                 paces,
                 clock_ms,
@@ -10774,6 +10983,7 @@ mod tests {
                 peers,
                 paid,
                 seen: BTreeSet::new(),
+                handed: Vec::new(),
                 withheld: Vec::new(),
                 next: 1,
             }
@@ -10792,8 +11002,9 @@ mod tests {
             self.next = b.scanned + 1;
             self.withheld.extend(b.withheld);
             for ev in b.events {
-                if let ScanEvent::Tx { tx, .. } = ev {
+                if let ScanEvent::Tx { tx, height, .. } = ev {
                     self.seen.insert(tx.txid());
+                    self.handed.push((tx.txid(), height));
                 }
             }
             b.done
@@ -12486,5 +12697,584 @@ mod tests {
         assert_eq!(note(), "45");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ----------------------------------------------------------------
+    // P6-X157-f1 — a spend is handed after its coin; held-back txs
+    // ----------------------------------------------------------------
+
+    /// P6-X157-f1: a spend of `prev` by the key `pubkey` (a P2PKH scriptSig:
+    /// a dummy signature, then the key), paying a script nobody watches.
+    fn x157_spend(prev: OutPoint, pubkey: &[u8], seed: u32) -> RawTx {
+        let mut script_sig = vec![71u8];
+        script_sig.extend_from_slice(&[0x30; 71]);
+        script_sig.push(pubkey.len() as u8);
+        script_sig.extend_from_slice(pubkey);
+        RawTx {
+            version: 3,
+            tx_type: 0,
+            inputs: vec![rl_primitives::tx::TxIn {
+                prev_out: prev,
+                script_sig,
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value: 1_000,
+                script: vec![0x51],
+            }],
+            nlocktime: seed,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    /// P6-X157-f1: a test key (33 bytes) and its hash160.
+    fn x157_key(tag: u8) -> (Vec<u8>, Hash160) {
+        let mut key = vec![0x02];
+        key.extend_from_slice(&[tag; 32]);
+        let h = Hash160::from_stored(rl_primitives::hash::hash160(&key));
+        (key, h)
+    }
+
+    /// P6-X157-f1: every `filteradd` element, with the peer it went to.
+    type PeerAdds = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
+
+    /// P6-X157-f1: what the peers of one test share.
+    #[derive(Clone, Default)]
+    struct OrderLog {
+        /// The txs served by any peer, in order.
+        served: Arc<Mutex<Vec<Hash256>>>,
+        adds: PeerAdds,
+    }
+
+    /// P6-X157-f1: a scan peer that matches like Core (an output's P2PKH
+    /// hash160, an input's outpoint or any scriptSig push in its filter),
+    /// plus the `always` txs, which every peer lists. A block's matched txs
+    /// come right behind it. While its filter lacks `fast_if` it sends a
+    /// block only every `lag` polls; with it, at once. `hold` waits until the
+    /// peer has nothing else to send. A `blind` peer ignores scriptSig pushes
+    /// until it has been asked for the tip (it keeps such a match from the
+    /// main pass, and shows it to a later one).
+    struct OrderPeer {
+        id: usize,
+        blocks: Vec<ReproBlock>,
+        by_txid: HashMap<Hash256, RawTx>,
+        always: Arc<HashSet<Hash256>>,
+        filter: Option<BloomFilter>,
+        fast_if: Vec<u8>,
+        lag: usize,
+        polls: usize,
+        due: usize,
+        hold: Option<u64>,
+        held: Option<bool>,
+        blind: bool,
+        pending: std::collections::VecDeque<ScanMessage>,
+        log: OrderLog,
+    }
+
+    impl OrderPeer {
+        fn new(
+            id: usize,
+            blocks: &[ReproBlock],
+            by_txid: &HashMap<Hash256, RawTx>,
+            fast_if: &[u8],
+            log: &OrderLog,
+        ) -> Self {
+            Self {
+                id,
+                blocks: blocks.to_vec(),
+                by_txid: by_txid.clone(),
+                always: Arc::default(),
+                filter: None,
+                fast_if: fast_if.to_vec(),
+                lag: 1,
+                polls: 0,
+                due: 0,
+                hold: None,
+                held: None,
+                blind: false,
+                pending: std::collections::VecDeque::new(),
+                log: log.clone(),
+            }
+        }
+
+        fn matches(&self, tx: &RawTx, pushes: bool) -> bool {
+            if self.always.contains(&tx.txid()) {
+                return true;
+            }
+            let Some(f) = self.filter.as_ref() else {
+                return false;
+            };
+            tx.outputs
+                .iter()
+                .any(|o| p2pkh_hash160(&o.script).is_some_and(|h| f.contains(h.as_bytes())))
+                || tx.inputs.iter().any(|i| {
+                    f.contains(&policy::outpoint_bytes(&i.prev_out))
+                        || (pushes && script_pushes(&i.script_sig).any(|d| f.contains(d)))
+                })
+        }
+
+        /// Queue block `h` and its matched txs.
+        fn queue(&mut self, h: u64, pushes: bool) {
+            let b = &self.blocks[(h - 1) as usize];
+            let txs: Vec<RawTx> = b
+                .ids
+                .iter()
+                .filter_map(|id| self.by_txid.get(id))
+                .filter(|t| self.matches(t, pushes))
+                .cloned()
+                .collect();
+            let mask: Vec<bool> = b
+                .ids
+                .iter()
+                .map(|id| txs.iter().any(|t| t.txid() == *id))
+                .collect();
+            let pmt = PartialMerkleTree::build(&b.ids, &mask);
+            let mut e = Encoder::new();
+            pmt.encode(&mut e).unwrap();
+            let raw = e.finish();
+            let mut d = Decoder::new(&raw);
+            self.pending
+                .push_back(ScanMessage::MerkleBlock(MerkleBlock {
+                    header: repro_header_bytes(&b.header),
+                    mtree: WirePmt::decode(&mut d).unwrap(),
+                }));
+            self.pending.extend(txs.into_iter().map(ScanMessage::Tx));
+        }
+
+        fn fast(&self) -> bool {
+            self.filter
+                .as_ref()
+                .is_some_and(|f| f.contains(&self.fast_if))
+        }
+    }
+
+    impl ScanPeer for OrderPeer {
+        fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
+            self.filter = Some(filter.clone());
+            Ok(())
+        }
+
+        fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            let tip = self.blocks.len() as u64;
+            let pushes = !self.blind;
+            for &h in heights {
+                if self.hold == Some(h) && self.held.is_none() {
+                    self.held = Some(pushes);
+                    continue;
+                }
+                self.queue(h, pushes);
+            }
+            if heights.contains(&tip) {
+                self.blind = false;
+            }
+            Ok(())
+        }
+
+        fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+            for id in txids {
+                if let Some(t) = self.by_txid.get(id) {
+                    self.pending.push_back(ScanMessage::Tx(t.clone()));
+                }
+            }
+            Ok(())
+        }
+
+        fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
+            let mut adds = self.log.adds.lock().unwrap();
+            for item in items {
+                adds.push((self.id, item.clone()));
+                if let Some(f) = self.filter.as_mut() {
+                    f.insert(item);
+                }
+            }
+            Ok(())
+        }
+
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            self.polls += 1;
+            if self.pending.is_empty()
+                && let Some(h) = self.hold.take()
+                && let Some(pushes) = self.held.take()
+            {
+                self.queue(h, pushes);
+            }
+            let block = matches!(self.pending.front(), Some(ScanMessage::MerkleBlock(_)));
+            if block && !self.fast() && self.polls < self.due {
+                return Some(ScanMessage::Inv(Vec::new()));
+            }
+            let msg = self.pending.pop_front()?;
+            match &msg {
+                ScanMessage::MerkleBlock(_) => self.due = self.polls + self.lag,
+                ScanMessage::Tx(t) => self.log.served.lock().unwrap().push(t.txid()),
+                _ => {}
+            }
+            Some(msg)
+        }
+
+        fn exhausted(&self) -> bool {
+            false
+        }
+    }
+
+    /// P6-X157-f1: a session over `blocks` (a fresh store in `dir`) with
+    /// `peers`, the partition key fixed.
+    fn x157_session(
+        dir: &Path,
+        blocks: &[ReproBlock],
+        peers: Vec<Box<dyn ScanPeer>>,
+        watch: &WatchSet,
+    ) -> (LiveNet, ScanSession) {
+        let mut store = Store::open_cold(dir, 1).unwrap();
+        for b in blocks {
+            store.append(&b.header).unwrap();
+        }
+        let scanner = Scanner::new(
+            StoreHeaders {
+                store: Rc::new(store),
+            },
+            peers,
+            watch.clone(),
+            [9u8; 32],
+            StdRng::seed_from_u64(1),
+            Box::new(|| 1_700_000_000),
+            1,
+            ScanControl::default(),
+        )
+        .unwrap();
+        let net = LiveNet::new(
+            Chain::Regtest,
+            dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let sess = ScanSession {
+            store_dir: dir.to_path_buf(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: watch.clone(),
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+            bans_persisted: BTreeSet::new(),
+            switch: SwitchState::default(),
+            forks: ForkWatch::now(),
+        };
+        (net, sess)
+    }
+
+    /// P6-X157-f1: the txids of a batch's `Tx` events, in order.
+    fn x157_txids(events: &[ScanEvent]) -> Vec<Hash256> {
+        events
+            .iter()
+            .filter_map(|ev| match ev {
+                ScanEvent::Tx { tx, .. } => Some(tx.txid()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn x157_pos(list: &[Hash256], id: Hash256) -> usize {
+        list.iter()
+            .position(|t| *t == id)
+            .unwrap_or_else(|| panic!("{} is not in the list", id.to_display_hex()))
+    }
+
+    /// P6-X157-f1 (F4): two peers, the coin at 10 on the hash160's peer, its
+    /// spend at 13 on the pubkey's peer, which serves first. The batch hands
+    /// the coin before the spend (the close's order, not just the pure
+    /// `delivery_order`). A key that joins mid-scan sends its pubkey to one
+    /// peer, never the one that gets its hash160.
+    #[test]
+    fn x157_f1_two_peers_hand_the_coin_before_its_spend() {
+        let dir = repro_temp_dir("x157f1-order");
+        let (key, h) = x157_key(21);
+        let coin = repro_receive_tx(30_000_000, h);
+        let spend = x157_spend(
+            OutPoint {
+                txid: coin.txid(),
+                vout: 0,
+            },
+            &key,
+            1,
+        );
+        let mut extras = vec![Vec::new(); 1200];
+        extras[9].push(coin.clone());
+        extras[12].push(spend.clone());
+        let (blocks, by_txid) = repro_chain_extras(1200, 1, &extras);
+        let watch = WatchSet {
+            hash160s: vec![h],
+            outpoints: Vec::new(),
+            pubkeys: vec![key.clone()],
+        };
+        let log = OrderLog::default();
+        let peers = (0..2)
+            .map(|i| {
+                let mut p = OrderPeer::new(i, &blocks, &by_txid, &key, &log);
+                p.lag = 4;
+                Box::new(p) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let (net, mut sess) = x157_session(&dir, &blocks, peers, &watch);
+        let b = net.drive_batch(&mut sess).unwrap();
+        let served = log.served.lock().unwrap().clone();
+        assert!(
+            x157_pos(&served, spend.txid()) < x157_pos(&served, coin.txid()),
+            "the pubkey's peer serves the spend first"
+        );
+        let handed = x157_txids(&b.events);
+        assert!(
+            x157_pos(&handed, coin.txid()) < x157_pos(&handed, spend.txid()),
+            "the batch hands the coin before its spend"
+        );
+
+        let (key2, h2) = x157_key(22);
+        let grown = WatchSet {
+            hash160s: vec![h, h2],
+            outpoints: Vec::new(),
+            pubkeys: vec![key.clone(), key2.clone()],
+        };
+        log.adds.lock().unwrap().clear();
+        sess.scanner.extend_watch(&grown).unwrap();
+        let adds = log.adds.lock().unwrap().clone();
+        let to = |e: &[u8]| -> Vec<usize> {
+            adds.iter()
+                .filter(|(_, a)| a.as_slice() == e)
+                .map(|(p, _)| *p)
+                .collect()
+        };
+        let (to_key, to_hash) = (to(&key2), to(h2.as_bytes()));
+        assert_eq!(to_key.len(), 1, "the new pubkey goes to one peer: {adds:?}");
+        assert_eq!(to_hash.len(), 1, "its hash160 goes to one peer: {adds:?}");
+        assert_ne!(to_key, to_hash, "never the same one");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-X157-f1 (F4): a spend matched only by its pubkey (its coin is in no
+    /// filter) that the main pass never got is a real catch for the defence:
+    /// it touches the watch. The peers keep it from the main pass and list it
+    /// when the defence asks again.
+    #[test]
+    fn x157_f1_the_defence_judges_a_spend_by_its_pubkey() {
+        const N: u64 = 2100;
+        let dir = repro_temp_dir("x157f1-defence");
+        let (key, h) = x157_key(23);
+        let spend = x157_spend(
+            OutPoint {
+                txid: Hash256::from_stored([5u8; 32]),
+                vout: 0,
+            },
+            &key,
+            2,
+        );
+        let mut extras = vec![Vec::new(); N as usize];
+        extras[2049].push(spend.clone());
+        let (blocks, by_txid) = repro_chain_extras(N, 1, &extras);
+        let watch = WatchSet {
+            hash160s: vec![h],
+            outpoints: Vec::new(),
+            pubkeys: vec![key.clone()],
+        };
+        let log = OrderLog::default();
+        let peers = (0..2)
+            .map(|i| {
+                let mut p = OrderPeer::new(i, &blocks, &by_txid, &key, &log);
+                p.blind = true;
+                Box::new(p) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let (net, mut sess) = x157_session(&dir, &blocks, peers, &watch);
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            let b = net.drive_batch(&mut sess).unwrap();
+            events.extend(b.events);
+            if b.done {
+                break;
+            }
+        }
+        assert!(
+            x157_txids(&events).contains(&spend.txid()),
+            "the defence delivers the spend"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                ScanEvent::Warning { message } if message.contains("touches watched material")
+            )),
+            "the defence judges it a catch, not a false positive"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-X157-f1 (F1): the event cap closes a batch while the coin at 420
+    /// is still out (its block comes last) and the spend at 421 is already
+    /// in. The capped close holds the spend back; the batch with the coin
+    /// hands both, the coin first. What it held back does not fill the next
+    /// batch.
+    #[test]
+    fn x157_f1_a_capped_close_holds_the_spend_back() {
+        const N: u64 = 2000;
+        const COIN_AT: u64 = 420;
+        let dir = repro_temp_dir("x157f1-cap");
+        let (key, h) = x157_key(24);
+        let coin = repro_receive_tx(31_000_000, h);
+        let spend = x157_spend(
+            OutPoint {
+                txid: coin.txid(),
+                vout: 0,
+            },
+            &key,
+            3,
+        );
+        let mut extras = vec![Vec::new(); N as usize];
+        let mut always = HashSet::new();
+        for at in 1..COIN_AT {
+            for i in 0..14u32 {
+                let t = repro_make_tx(40_000_000 + (at as u32) * 100 + i);
+                always.insert(t.txid());
+                extras[(at - 1) as usize].push(t);
+            }
+        }
+        extras[(COIN_AT - 1) as usize].push(coin.clone());
+        extras[COIN_AT as usize].push(spend.clone());
+        let (blocks, by_txid) = repro_chain_extras(N, 1, &extras);
+        let always = Arc::new(always);
+        let watch = WatchSet {
+            hash160s: vec![h],
+            outpoints: Vec::new(),
+            pubkeys: vec![key.clone()],
+        };
+        let log = OrderLog::default();
+        let peers = (0..2)
+            .map(|i| {
+                let mut p = OrderPeer::new(i, &blocks, &by_txid, &key, &log);
+                p.lag = 40;
+                p.always = Arc::clone(&always);
+                p.hold = Some(COIN_AT);
+                Box::new(p) as Box<dyn ScanPeer>
+            })
+            .collect();
+        let (net, mut sess) = x157_session(&dir, &blocks, peers, &watch);
+        let first = net.drive_batch(&mut sess).unwrap();
+        assert!(
+            !first.done && first.scanned < COIN_AT - 1,
+            "the cap closes the first batch below the coin (at {})",
+            first.scanned
+        );
+        assert!(
+            !x157_txids(&first.events).contains(&spend.txid())
+                && x157_txids(&sess.events).contains(&spend.txid()),
+            "the spend is in, and held back"
+        );
+        assert!(
+            !HeldCount::default().capped(&sess.events, sess.frontier),
+            "what the close held back does not fill the next batch"
+        );
+        let mut handed = x157_txids(&first.events);
+        for _ in 0..20 {
+            let b = net.drive_batch(&mut sess).unwrap();
+            handed.extend(x157_txids(&b.events));
+            if b.done || handed.contains(&spend.txid()) {
+                break;
+            }
+        }
+        assert!(
+            x157_pos(&handed, coin.txid()) < x157_pos(&handed, spend.txid()),
+            "the coin is handed before its spend"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-X157-f1 (F2): the quick peer's matches above the frontier wait at
+    /// the first boundary; the session changes its peers there, and the new
+    /// scanner delivers those heights again. No tx is handed twice. The key's
+    /// hash160 and pubkey sit on different peers, so the quick one holds a
+    /// match every 200 blocks whatever the split.
+    #[test]
+    fn x157_f1_a_peer_switch_hands_no_held_tx_twice() {
+        let (key, _) = x157_key(25);
+        let mut rig = SwitchRig::keyed(
+            "x157f1-switch",
+            &[(A, Some(QUICK)), (B, Some(SLOW)), (C, None)],
+            SWITCH_BLOCKS,
+            Some(&key),
+        );
+        assert!(!rig.batch());
+        let held = SCAN_SESSION.with(|slot| {
+            let sess = slot.take().unwrap();
+            let n = held_back(&sess.events, sess.frontier);
+            slot.set(Some(sess));
+            n
+        });
+        assert!(held > 0, "the boundary holds txs back");
+        rig.revive(C, QUICK);
+        assert!(!rig.batch());
+        assert_eq!(rig.connected(), [A, C], "{:?}", rig.dials());
+        let mut once = BTreeSet::new();
+        let twice: Vec<&(Hash256, u64)> = rig.handed.iter().filter(|t| !once.insert(**t)).collect();
+        assert!(twice.is_empty(), "handed twice: {twice:?}");
+    }
+
+    /// P6-X157-f1 (F3): a fork the headers followed reaches a session only
+    /// where it has asked for blocks. A tip fork above its reach keeps it
+    /// (and another store's fork is none of its business) until the reach
+    /// passes the fork; a fork between its frontier and its reach ends it.
+    #[test]
+    fn x157_f1_a_fork_inside_the_reach_ends_the_session() {
+        const N: u64 = 6000;
+        let (key, h) = x157_key(26);
+        let (blocks, by_txid) = repro_chain_extras(N, 1, &vec![Vec::new(); N as usize]);
+        let watch = WatchSet {
+            hash160s: vec![h],
+            outpoints: Vec::new(),
+            pubkeys: vec![key.clone()],
+        };
+        let session = |dir: &Path| {
+            let log = OrderLog::default();
+            let peers = (0..2)
+                .map(|i| {
+                    Box::new(OrderPeer::new(i, &blocks, &by_txid, &key, &log)) as Box<dyn ScanPeer>
+                })
+                .collect();
+            x157_session(dir, &blocks, peers, &watch)
+        };
+
+        let dir = repro_temp_dir("x157f1-tipfork");
+        let (net, mut sess) = session(&dir);
+        let b = net.drive_batch(&mut sess).unwrap();
+        let reach = sess.scanner.reach();
+        assert!(reach > b.scanned && reach + 1000 < N, "reach {reach}");
+        assert_eq!(LiveNet::forked_under(&mut sess), None);
+        note_followed_fork(&dir, N - 2);
+        note_followed_fork(Path::new("/elsewhere"), 1);
+        assert_eq!(
+            LiveNet::forked_under(&mut sess),
+            None,
+            "a tip fork above the reach keeps the session"
+        );
+        while sess.scanner.reach() < N - 2 {
+            assert!(!net.drive_batch(&mut sess).unwrap().done);
+        }
+        assert_eq!(
+            LiveNet::forked_under(&mut sess),
+            Some(N - 2),
+            "the session ends once its reach has passed the fork"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        let dir = repro_temp_dir("x157f1-fork");
+        let (net, mut sess) = session(&dir);
+        net.drive_batch(&mut sess).unwrap();
+        assert!(sess.scanner.reach() > sess.frontier + 5);
+        note_followed_fork(&dir, sess.frontier + 5);
+        assert_eq!(
+            LiveNet::forked_under(&mut sess),
+            Some(sess.frontier + 5),
+            "a fork inside the reach ends the session"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

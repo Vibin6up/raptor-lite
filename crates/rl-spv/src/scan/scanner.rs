@@ -713,6 +713,10 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// and `handle_tx`'s scriptSig check for a spend matched by its key).
     watch_pubkeys_set: HashSet<Vec<u8>>,
     minted_set: HashSet<OutPoint>,
+    /// P6-X157-f1: the highest height any pass has requested (0 before the
+    /// first request): every block this scanner has delivered, or may still
+    /// deliver from what is in flight, is at or below it.
+    reach: u64,
     /// Heights fully confirmed under the CURRENT pass's loads. Reset when
     /// any later pass begins; [`Self::progress`] stays global so no
     /// height is reported twice and progress never goes backwards.
@@ -982,6 +986,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             watch_hash160s_set,
             watch_pubkeys_set,
             minted_set: HashSet::new(),
+            reach: 0,
             pass_done: BTreeSet::new(),
             // The first requests below run `request_batch`, which
             // brings the counter up with the mask (P6-F013).
@@ -2121,6 +2126,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             batch.heights.first().copied().unwrap_or(0),
             batch.heights.last().copied().unwrap_or(0),
         );
+        if let Some(&top) = batch.heights.last() {
+            self.reach = self.reach.max(top);
+        }
         // Defence heights confirm against the defence peers only;
         // everything else against the live set.
         let mask = self.defence_mask();
@@ -3033,6 +3041,12 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// P6-X107: the scan's upper bound.
     pub(crate) fn tip(&self) -> u64 {
         self.tip
+    }
+
+    /// P6-X157-f1: the highest height any pass has requested so far (0
+    /// before the first request). A block above it was never asked for.
+    pub(crate) fn reach(&self) -> u64 {
+        self.reach
     }
 
     /// P6-X107: the scan's clock.
